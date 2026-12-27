@@ -46,6 +46,23 @@ Ryzen 9 9950X3D, Windows 11, MSVC 14.52, `release`. Ölçüm sırasında makined
 
 **ECS neden tutmadı:** 16 KB'lık bir chunk'a 680 satır sığıyor, işlemci her chunk'ta dizileri okumaya baştan başlıyor. Fark 100.000 entity'de yaklaşık 2 mikrosaniye. 32 KB'lık chunk %6-10, 64 KB'lık chunk %5-9 geride kaldı. Büyük chunk az entity'li archetype'larda bellek harcar, bu yüzden boyut değiştirilmedi.
 
+**Çok çekirdekte fark kalmıyor.** Aynı döngü 8, 16 ve 32 worker'a dağıtılınca ECS'in süresi, aynı büyüklükte parçalara bölünen düz diziye göre 100.000 entity'de %6 kısa, 1.000.000 entity'de %1-2 uzun (üç turun ortancası). Bu kadar hafif bir döngüde süreyi dağıtma maliyeti ve bellek belirliyor.
+
+Kalabalık örneği 16, 32 ve 64 KB'lık chunk'larla, adım süresi milisaniye, beş turun ortancası:
+
+| Ajan | Thread | 16 KB | 32 KB | 64 KB |
+|---:|---:|---:|---:|---:|
+| 10.000 | 1 | 0,575 | 0,574 | 0,568 |
+| 10.000 | 8 | 0,120 | 0,120 | 0,135 |
+| 10.000 | 16 | 0,081 | 0,088 | 0,114 |
+| 10.000 | 32 | 0,078 | 0,091 | 0,140 |
+| 100.000 | 1 | 6,240 | 6,181 | 6,107 |
+| 100.000 | 8 | 1,068 | 1,082 | 1,098 |
+| 100.000 | 16 | 0,667 | 0,667 | 0,677 |
+| 100.000 | 32 | 0,632 | 0,637 | 0,636 |
+
+Büyük chunk tek thread'de en çok %2 kazandırıyor, 10.000 ajanda 32 thread'de ise 32 KB %17, 64 KB %79 yavaşlatıyor. Parça büyüklüğü chunk sayısıyla verildiği için chunk'la birlikte büyüdü, ayrıca ayarlanmadı: olası neden, daha az parçanın çekirdeklere iyi bölünmemesi. 16 KB kalıyor.
+
 Hedefi olmayan ölçümler:
 
 - Boş iş 8 worker'da 268 ns, 32 worker'da 399 ns.
