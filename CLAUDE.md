@@ -73,6 +73,7 @@ Bunları Claude önerdi, Fatih henüz onaylamadı. Varsayılan alınıyorlar, 27
 - `claude -p`, krediye bağlı Console organizasyonunun API anahtarıyla çalışınca krediden harcar. Uzun ve tarifi net işleri buna ver: testleriyle bir modül, bir benchmark'ı hızlandırma, gece kod taraması.
 - Her `claude -p` çalıştırmasına `--max-budget-usd` ile üst sınır koy.
 - İşler medium eforla çalışıyor. 1. aşamada yetti: on iki işin dokuzu ilk seferde derlendi ve testleri geçti. Fatih'in kararı: kod zayıf kalırsa max efor ve UltraCode. Zayıf olup olmadığını bağımsız inceleme söyler.
+- Fatih, CLI işlerinin alt ajan açmasına, max efora ve UltraCode'a izin verdi (27 Aralık). İş dosyasında `"ultracode": true`. Harcama sınırları değişmedi: iş başına 10 $, 31 günde 180 $. 1. aşamadaki 26 inceleme ajanı API fiyatıyla yaklaşık 200 $ tuttu, yani böyle bir inceleme krediye sığmaz. Az ajan aç, kapsamlarını dar tut.
 - `claude -p` işlerini Fatih'e girdirme. `.claude-runner\inbox` klasörüne iş dosyası bırak, Windows oturumu açılınca arka planda başlayan çalıştırıcı işler. Biçim: `tools/claude-runner/README.md`. Çalıştırıcıyı Claude başlatmaz, çünkü masaüstü uygulamasından başlayan işler krediden düşmüyor.
 - API anahtarı çalıştırıcı için Fatih'in bilgisayarında Windows şifrelemesiyle saklanır, anahtarı yalnızca Fatih girer. Depoya, bu dosyaya ya da sohbete yazılmaz. Claude anahtar dosyasını açmaz.
 - Kullanılmayan kredi her fatura döneminin sonunda silinir.

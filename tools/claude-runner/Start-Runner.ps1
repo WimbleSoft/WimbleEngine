@@ -106,7 +106,7 @@ function Write-Status([string]$State, $JobId) {
 function Read-Job([string]$Path) {
     $job = [IO.File]::ReadAllText($Path, $utf8) | ConvertFrom-Json
     if ($job -isnot [Management.Automation.PSCustomObject]) { throw 'İş tek bir JSON nesnesi olmalı.' }
-    $allowed = 'prompt', 'maxBudgetUsd', 'mode', 'model', 'timeoutMinutes'
+    $allowed = 'prompt', 'maxBudgetUsd', 'mode', 'model', 'effort', 'ultracode', 'timeoutMinutes'
     foreach ($p in $job.PSObject.Properties) {
         if ($allowed -cnotcontains $p.Name) { throw "Bilinmeyen alan: $($p.Name)" }
     }
@@ -123,14 +123,27 @@ function Read-Job([string]$Path) {
     if ('read', 'edit' -cnotcontains $mode) { throw 'mode "read" ya da "edit" olmalı.' }
 
     $model = Get-Field $job 'model'
-    if ($null -ne $model -and "$model" -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9.\-]*\z') { throw 'model geçersiz.' }
+    if ($null -ne $model -and ($model -isnot [string] -or $model -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9.\-]*\z')) { throw 'model geçersiz.' }
+
+    $ultracode = Get-Field $job 'ultracode'
+    if ($null -eq $ultracode) { $ultracode = $false }
+    if ($ultracode -isnot [bool]) { throw 'ultracode true ya da false olmalı.' }
+
+    $effort = Get-Field $job 'effort'
+    if ($null -eq $effort -and $ultracode) { $effort = 'max' }
+    if ($null -ne $effort -and ($effort -isnot [string] -or 'low', 'medium', 'high', 'xhigh', 'max' -cnotcontains $effort)) {
+        throw 'effort low, medium, high, xhigh ya da max olmalı.'
+    }
 
     $timeout = Get-Field $job 'timeoutMinutes'
     if ($null -eq $timeout) { $timeout = 60 }
     $timeout = [double]$timeout
     if (-not ($timeout -gt 0 -and $timeout -le 480)) { throw 'timeoutMinutes 0 ile 480 arasında olmalı.' }
 
-    return [pscustomobject]@{ prompt = $prompt; budget = $budget; mode = $mode; model = $model; timeout = $timeout }
+    return [pscustomobject]@{
+        prompt = $prompt; budget = $budget; mode = $mode; model = $model
+        effort = $effort; ultracode = $ultracode; timeout = $timeout
+    }
 }
 
 function Get-CliArguments($Job) {
@@ -139,16 +152,34 @@ function Get-CliArguments($Job) {
         '--max-budget-usd', $Job.budget.ToString('0.####', $inv),
         '--setting-sources', 'project', '--strict-mcp-config', '--no-chrome',
         '--permission-prompts', 'none')
+    $tools = 'Read,Glob,Grep'
+    $denied = @()
     if ($Job.mode -eq 'edit') {
-        # İşler çalıştırıcıyı ya da kuyruğu değiştiremez.
+        $list += @('--permission-mode', 'acceptEdits')
+        $tools += ',Edit,Write'
+        # İşler çalıştırıcıyı, kuyruğu ya da sonraki işlerin izinlerini belirleyen dosyaları değiştiremez.
         $root = '//' + $repo.Substring(0, 1).ToLowerInvariant() + $repo.Substring(2).Replace('\', '/')
-        $list += @('--permission-mode', 'acceptEdits', '--tools', 'Read,Glob,Grep,Edit,Write',
-            '--disallowedTools', "Edit($root/tools/claude-runner/**),Edit($root/.claude-runner/**)")
+        $denied += 'tools/claude-runner', '.claude-runner', '.claude' | ForEach-Object { "Edit($root/$_/**)" }
     } else {
-        $list += @('--permission-mode', 'dontAsk', '--tools', 'Read,Glob,Grep')
+        $list += @('--permission-mode', 'dontAsk')
     }
+    if ($Job.ultracode) {
+        $tools += ',Agent,Workflow'
+        # Alt ajanlar da --tools ile sınırlı. Yasaklar ikinci engel: hiçbir ajan kabuk açamaz, read işinde dosya yazamaz.
+        $denied += 'Bash', 'PowerShell', 'Monitor', 'Agent(isolation:*)'
+        if ($Job.mode -eq 'read') { $denied += 'Edit', 'Write' }
+        # Workflow, -p altında izin kuralı ister. Worktree yasağı Workflow içindeki ajanlara işlemez, orada kanca durdurur.
+        $list += @('--allowedTools', 'Workflow',
+            '--settings', ('{"ultracode":true,"workflowSizeGuideline":"small",' +
+                '"hooks":{"WorktreeCreate":[{"hooks":[{"type":"command","command":"exit 1"}]}]}}'),
+            '--append-system-prompt', ('No agent in this job has a shell. Worktree isolation is blocked: all agents work in ' +
+                'this folder, so give agents that edit in parallel separate files. Run at most 3 agents at the same time.'))
+    }
+    $list += @('--tools', $tools)
+    if ($denied) { $list += @('--disallowedTools', ($denied -join ',')) }
+    if ($Job.effort) { $list += @('--effort', $Job.effort) }
     if ($Job.model) { $list += @('--model', $Job.model) }
-    return ($list | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    return ($list | ForEach-Object { '"' + $_.Replace('"', '\"') + '"' }) -join ' '
 }
 
 function Stop-Tree($Process) {
@@ -169,6 +200,13 @@ function Invoke-Job($Job, [string]$Id) {
     $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = $utf8
     $psi.StandardErrorEncoding = $utf8
+    if ($Job.ultracode) {
+        # CLI arkadaki ajanları varsayılan olarak Claude'un son turundan 10 dakika sonra keser ve yaptıklarını atar.
+        $psi.EnvironmentVariables['CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS'] = ([Math]::Ceiling($Job.timeout * 60000)).ToString($inv)
+        # Bütçe dolduğunda yolda olan her istek sınırı aşar: aynı anda en çok 3 ajan, iç içe ajan yok.
+        $psi.EnvironmentVariables['CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS'] = '3'
+        $psi.EnvironmentVariables['CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH'] = '1'
+    }
 
     $process = [Diagnostics.Process]::Start($psi)
     $timedOut = $false
@@ -283,18 +321,25 @@ try {
         $cli = $null
         if ($run) { $cli = ConvertFrom-CliOutput $run.stdout }
         $cost = Get-Field $cli 'total_cost_usd'
-        # Maliyet bilinmiyorsa kayıt tam bütçede kalır.
-        if ($null -ne $cost) { Set-Spend $spendKey ([double]$cost) }
-        $script:lastStatus = [DateTime]::MinValue
-
         $subtype = Get-Field $cli 'subtype'
-        $ok = $run -and $cli -and -not $run.timedOut -and $run.exitCode -eq 0 -and
+        # Sınır dolunca CLI arkadaki ajanları durdurur. Sonuç yarımdır ama CLI yine de başarı bildirebilir.
+        $cut = $job.ultracode -and $run -and $run.stderr -match 'Budget limit reached|Background tasks still running'
+        $ok = $run -and $cli -and -not $run.timedOut -and -not $cut -and $run.exitCode -eq 0 -and
             -not (Get-Field $cli 'is_error') -and $subtype -eq 'success'
         if (-not $ok -and -not $failure) {
             if ($run.timedOut) { $failure = 'Süre doldu.' }
             elseif (-not $cli) { $failure = 'CLI çıktısı okunamadı.' }
+            elseif ($cut) { $failure = 'Ajanlar işi bitirmeden durduruldu.' }
             else { $failure = "CLI hatası: $subtype" }
         }
+
+        # Maliyet bilinmiyorsa kayıt tam bütçede kalır. Çöken iş 0 bildirebilir, durdurulan ajanların harcaması eksik kalabilir.
+        if ($null -ne $cost) {
+            $booked = [double]$cost
+            if (-not $ok -and ($job.ultracode -or $subtype -eq 'error_during_execution')) { $booked = [Math]::Max($booked, $job.budget) }
+            Set-Spend $spendKey $booked
+        }
+        $script:lastStatus = [DateTime]::MinValue
 
         Complete-Job $active $id ([ordered]@{
             id = $id
@@ -307,6 +352,7 @@ try {
             sessionId = Get-Field $cli 'session_id'
             subtype = $subtype
             result = Get-Field $cli 'result'
+            earlierResults = Get-Field $cli 'earlier_results'
             permissionDenials = Get-Field $cli 'permission_denials'
             stdout = $(if ($run -and -not $cli) { $run.stdout } else { $null })
             stderr = $(if ($run) { $run.stderr } else { $null })

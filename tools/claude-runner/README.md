@@ -46,16 +46,29 @@ Elle başlatılınca pencere açık kaldığı sürece çalışır, Ctrl+C ile d
 | `maxBudgetUsd` | Zorunlu. |
 | `mode` | `read` (varsayılan) yalnızca okur. `edit` depodaki dosyaları da değiştirir. İkisi de kabuk komutu çalıştıramaz. |
 | `model` | İsteğe bağlı. |
+| `effort` | İsteğe bağlı: `low`, `medium`, `high`, `xhigh`, `max`. Yazılmazsa modelin varsayılanı geçerli, bu modele göre değişir. |
+| `ultracode` | İsteğe bağlı, `true` ise iş alt ajan ve Workflow kullanır. `effort` yazılmazsa `max` olur. |
 | `timeoutMinutes` | İsteğe bağlı, varsayılan 60. |
 
 Başka alan içeren iş reddedilir.
 
+### UltraCode
+
+Fatih 27 Aralık 2026'da işlerin alt ajan açmasına, max efora ve UltraCode'a izin verdi.
+
+- Alt ajanlar da işin sınırları içinde kalır: kabuk açamazlar, `read` işinde dosya değiştiremezler, harcamaları `maxBudgetUsd`'den düşer.
+- Bir Workflow'da aynı anda en çok 3 ajan çalışır. Tek tek açılan ajanlarda bu yalnızca talimat, CLI zorlamaz. Ajanlar kendi alt ajanlarını açamaz.
+- Worktree kapalı, bütün ajanlar aynı klasörde çalışır. Aynı anda düzenleyen ajanlara ayrı dosyalar ver.
+- Bütçe dolunca CLI çalışan ajanları durdurur. İş yarım kalır, o ana kadarki dosya değişiklikleri kalır. Yolda olan istekler yüzünden sınır birkaç dolar aşılabilir.
+- 1. aşamadaki 26 inceleme ajanı API fiyatıyla ajan başına ortalama 8 $ tuttu (1-18 $). Tek ajan bir işin 10 $'lık sınırını doldurabilir. Ajan sayısını ve her birinin kapsamını iş metninde sınırla.
+- Uzun sürer, `timeoutMinutes` değerini yüksek tut. Süre dolarsa sonuç kaybolur ve harcama tam bütçe sayılır.
+
 ## Sonuç
 
-- `.claude-runner\results\<kimlik>.json`: `state` (`done`, `failed`, `rejected`), `result`, `costUsd`, `error`.
+- `.claude-runner\results\<kimlik>.json`: `state` (`done`, `failed`, `rejected`), `result`, `costUsd`, `error`. UltraCode işinde `result` yalnızca son yanıttır, öncekiler `earlierResults` içinde.
 - `.claude-runner\status.json`: çalıştırıcının durumu. En geç 30 saniyede bir yenilenir; `updatedAt` eskiyse çalıştırıcı kapanmıştır.
 
-`costUsd` CLI'ın tahminidir ve bütçe sınırı az miktarda aşılabilir. Gerçek harcama Console'da görünür. Maliyeti okunamayan iş, toplam sınırdan tam bütçesiyle düşülür.
+`costUsd` CLI'ın tahminidir ve bütçe sınırı az miktarda aşılabilir. Gerçek harcama Console'da görünür. Maliyeti okunamayan ya da çöken iş ve yarım kalan UltraCode işi, toplam sınırdan en az tam bütçesiyle düşülür.
 
 31 günlük harcama `.claude-runner\spend.json` dosyasında tutulur. Anahtar kuyruğa, sonuçlara ya da depoya yazılmaz.
 

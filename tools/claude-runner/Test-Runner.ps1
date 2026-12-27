@@ -21,9 +21,12 @@ class P {
     var o = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)); o.AutoFlush = true;
     if (input.StartsWith("SLEEP")) Thread.Sleep(60000);
     if (input.StartsWith("GARBAGE")) { o.Write("not json " + Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY")); return 1; }
-    bool bad = input.StartsWith("ISERROR");
-    o.Write("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":" + (bad ? "true" : "false") +
-      ",\"total_cost_usd\":0.25,\"session_id\":\"s1\",\"result\":" + Q(input + "|" + string.Join(" ", a)) + "}");
+    bool crash = input.StartsWith("CRASH"), bad = crash || input.StartsWith("ISERROR");
+    if (input.StartsWith("CUT")) Console.Error.Write("Budget limit reached");
+    string env = " |wait=" + Environment.GetEnvironmentVariable("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS") + "|agents=" +
+      Environment.GetEnvironmentVariable("CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS") + "|depth=" + Environment.GetEnvironmentVariable("CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH");
+    o.Write("{\"type\":\"result\",\"subtype\":\"" + (crash ? "error_during_execution" : "success") + "\",\"is_error\":" + (bad ? "true" : "false") +
+      ",\"total_cost_usd\":" + (crash ? "0" : "0.25") + ",\"session_id\":\"s1\",\"earlier_results\":[\"first answer\"],\"result\":" + Q(input + "|" + string.Join(" ", a) + env) + "}");
     return 0;
   }
 }
@@ -82,8 +85,13 @@ try {
     Assert 'read düzenleme aracı almaz' ($a.result -like '*--tools Read,Glob,Grep*' -and $a.result -notlike '*Write*')
     $b = Get-Result 'b-edit'
     Assert 'edit kabuk aracı almaz' ($b.result -like '*--tools Read,Glob,Grep,Edit,Write *' -and $b.result -notlike '*Bash*' -and $b.result -notlike '*PowerShell*')
-    Assert 'edit çalıştırıcıyı değiştiremez' ($b.result -like '*/tools/claude-runner/`*`**')
+    Assert 'edit çalıştırıcıyı ve izin dosyalarını değiştiremez' ($b.result -like
+        '*--disallowedTools Edit(//*/tools/claude-runner/`*`*),Edit(//*/.claude-runner/`*`*),Edit(//*/.claude/`*`*) *')
+    Assert 'edit yalnızca düzenlemeyi kendiliğinden onaylar' ($b.result -like
+        '*--setting-sources project --strict-mcp-config *--permission-prompts none --permission-mode acceptEdits *')
     Assert 'model geçer' ($b.result -like '*--model sonnet*')
+    $agents = 'Agent|Workflow|--effort|ultracode|(wait|agents|depth)=\d'
+    Assert 'alt ajan istenmeden açılmaz' (($a.result + $b.result) -cnotmatch $agents)
     Assert 'bozuk çıktı başarısız sayılır' ((Get-Result 'c-garbage').state -eq 'failed')
     Assert 'is_error başarısız sayılır' ((Get-Result 'd-error').state -eq 'failed')
     Assert 'süre sınırı işler' ((Get-Result 'e-timeout').error -eq 'Süre doldu.')
@@ -107,6 +115,46 @@ try {
     Add-Job 'o-expired' '{"prompt":"x","maxBudgetUsd":3}'
     & $runner -QueueRoot $queue -ClaudePath $fake -ExitWhenEmpty -TotalBudgetUsd 5
     Assert '31 günden eski harcama düşer' ((Get-Result 'o-expired').state -eq 'done')
+
+    Add-Job 'q-effort' '{"prompt":"x","maxBudgetUsd":1,"effort":"high"}'
+    Add-Job 'r-ultra-read' '{"prompt":"x","maxBudgetUsd":1,"ultracode":true}'
+    Add-Job 's-ultra-edit' '{"prompt":"x","maxBudgetUsd":1,"mode":"edit","ultracode":true,"effort":"xhigh","model":"sonnet"}'
+    Add-Job 't-ultra-off' '{"prompt":"x","maxBudgetUsd":1,"ultracode":false}'
+    Add-Job 'u-badeffort' '{"prompt":"x","maxBudgetUsd":1,"effort":"ultracode"}'
+    Add-Job 'v-arrayeffort' '{"prompt":"x","maxBudgetUsd":1,"effort":["max","low"]}'
+    Add-Job 'v-caseeffort' '{"prompt":"x","maxBudgetUsd":1,"effort":"Max"}'
+    Add-Job 'v-numbermodel' '{"prompt":"x","maxBudgetUsd":1,"model":5}'
+    Add-Job 'w-badultra' '{"prompt":"x","maxBudgetUsd":1,"ultracode":"true"}'
+    Add-Job 'x-ultrabudget' '{"prompt":"x","maxBudgetUsd":10.5,"ultracode":true}'
+    Add-Job 'y-ultra-cut' '{"prompt":"CUT","maxBudgetUsd":2,"ultracode":true,"timeoutMinutes":1.5}'
+    Add-Job 'z-crash' '{"prompt":"CRASH","maxBudgetUsd":3}'
+    & $runner -QueueRoot $queue -ClaudePath $fake -ExitWhenEmpty
+    $q = (Get-Result 'q-effort').result
+    Assert 'effort tek başına alt ajan açmaz' ($q -like '*--effort high*' -and $q.Replace('--effort', '') -cnotmatch $agents)
+    Assert 'önceki yanıtlar kaybolmaz' (@((Get-Result 'q-effort').earlierResults) -contains 'first answer')
+    $r = (Get-Result 'r-ultra-read').result
+    Assert 'ultracode max eforla ve alt ajanla çalışır' ($r -like '*--tools Read,Glob,Grep,Agent,Workflow *' -and
+        $r -like '*--effort max*' -and $r -like '*--allowedTools Workflow --settings {"ultracode":true,"workflowSizeGuideline":"small",*')
+    Assert 'ultracode read işinde dosya yazamaz' ($r -like '*--permission-mode dontAsk *' -and
+        $r -like '*--disallowedTools Bash,PowerShell,Monitor,Agent(isolation:`*),Edit,Write *')
+    Assert 'worktree açılamaz' ($r -like '*"hooks":{"WorktreeCreate":`[{"hooks":`[{"type":"command","command":"exit 1"}`]}`]}} *' -and
+        $r -like '*--append-system-prompt No agent in this job has a shell. Worktree isolation is blocked*')
+    Assert 'arkadaki ajanlar 10 dakikada kesilmez, sayıları sınırlı' ($r -like '*Run at most 3 agents at the same time.*' -and
+        $r.EndsWith('|wait=3600000|agents=3|depth=1'))
+    $s = (Get-Result 's-ultra-edit').result
+    Assert 'ultracode edit işinde kabuk yasak' ($s -like '*--tools Read,Glob,Grep,Edit,Write,Agent,Workflow *' -and
+        $s -like '*--permission-mode acceptEdits *' -and $s -like '*--disallowedTools Edit(//*/.claude/`*`*),Bash,PowerShell,Monitor,Agent(isolation:`*) *')
+    Assert 'effort ve model ultracode ile birlikte geçer' ($s -like '*--effort xhigh --model sonnet*')
+    Assert 'ultracode false alt ajan açmaz' ((Get-Result 't-ultra-off').result -cnotmatch $agents)
+    foreach ($id in 'u-badeffort', 'v-arrayeffort', 'v-caseeffort', 'v-numbermodel', 'w-badultra', 'x-ultrabudget') {
+        Assert "reddedilir: $id" ((Get-Result $id).state -eq 'rejected')
+    }
+    $booked = @{}
+    ([IO.File]::ReadAllText($ledger, $utf8) | ConvertFrom-Json).entries | ForEach-Object { $booked[($_.key -split '@')[0]] = $_.usd }
+    $cut = Get-Result 'y-ultra-cut'
+    Assert 'ajanları durdurulan iş bitmiş sayılmaz' ($cut.state -eq 'failed' -and $cut.result.EndsWith('|wait=90000|agents=3|depth=1'))
+    Assert 'yarım kalan ultracode işi tam bütçesiyle yazılır' ($booked['y-ultra-cut'] -eq 2 -and $booked['r-ultra-read'] -eq 0.25)
+    Assert 'çöken iş sıfır yazılmaz' ((Get-Result 'z-crash').state -eq 'failed' -and $booked['z-crash'] -eq 3)
 
     [IO.File]::WriteAllText($ledger, 'bozuk', $utf8)
     Add-Job 'p-corrupt' '{"prompt":"x","maxBudgetUsd":1}'
