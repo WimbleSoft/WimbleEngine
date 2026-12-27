@@ -1,0 +1,208 @@
+#include "support/heap_counter.h"
+#include "support/test.h"
+#include "wimble/core/log.h"
+#include "wimble/core/platform.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
+#include <vector>
+
+namespace wimble::test {
+
+namespace {
+
+// Kayıtlar statik kurulumda eklenir, bu yüzden hepsi derleme anında kurulmuş olmalı.
+constinit const Registration* g_registrations = nullptr;
+constinit std::atomic<u64> g_progress{0};
+constinit std::atomic<u64> g_watchdog_limit_ns{30'000'000'000};
+constinit std::atomic<const char*> g_current_case{"(none)"};
+constinit std::atomic<u32> g_watchdog_stop{0};
+const char* g_program = "";
+
+void watchdog() {
+    u64 seen = g_progress.load(std::memory_order_relaxed);
+    u64 seen_at = platform::now_ns();
+    while (g_watchdog_stop.load(std::memory_order_acquire) == 0) {
+        (void)platform::wait_on_address_for(g_watchdog_stop, 0, 100'000'000);
+        const u64 value = g_progress.load(std::memory_order_relaxed);
+        const u64 now = platform::now_ns();
+        if (value != seen) {
+            seen = value;
+            seen_at = now;
+        } else if (now - seen_at > g_watchdog_limit_ns.load(std::memory_order_relaxed)) {
+            log_error("watchdog: no progress for %llu ms, case=%s progress=%llu", (now - seen_at) / 1'000'000,
+                      g_current_case.load(std::memory_order_relaxed), value);
+            std::fflush(nullptr);
+            platform::terminate_process(3);
+        }
+    }
+}
+
+void run_case(const Registration& registration) {
+    g_current_case.store(registration.name, std::memory_order_relaxed);
+    progress();
+    registration.function();
+}
+
+std::vector<const Registration*> collect(CaseKind kind) {
+    std::vector<const Registration*> cases;
+    for (const Registration* it = g_registrations; it != nullptr; it = it->next) {
+        if (it->kind == kind) {
+            cases.push_back(it);
+        }
+    }
+    // Dosyalar arası statik kurulum sırası belirsiz, ada göre dizilir.
+    std::sort(cases.begin(), cases.end(), [](const Registration* a, const Registration* b) {
+        return std::strcmp(a->name, b->name) < 0;
+    });
+    return cases;
+}
+
+std::string temporary_path() {
+    char path[L_tmpnam];
+    if (std::tmpnam(path) == nullptr) {
+        fail(__FILE__, __LINE__, "tmpnam failed");
+    }
+    return path;
+}
+
+std::string read_and_remove(const std::string& path) {
+    std::string text;
+    if (std::FILE* const file = std::fopen(path.c_str(), "rb")) {
+        char buffer[4096];
+        for (usize count = std::fread(buffer, 1, sizeof(buffer), file); count != 0;
+             count = std::fread(buffer, 1, sizeof(buffer), file)) {
+            text.append(buffer, count);
+        }
+        std::fclose(file);
+        std::remove(path.c_str());
+    }
+    return text;
+}
+
+int run_child_case(const char* name) {
+    for (const Registration* const it : collect(CaseKind::child)) {
+        if (std::strcmp(it->name, name) == 0) {
+            run_case(*it);
+            return 0;
+        }
+    }
+    log_error("unknown child case: %s", name);
+    return 2;
+}
+
+int run_tests(const std::vector<const Registration*>& tests, unsigned long repeat) {
+    for (unsigned long turn = 0; turn < repeat; ++turn) {
+        for (const Registration* const it : tests) {
+            const u64 start = platform::now_ns();
+            run_case(*it);
+            std::printf("[ ok ] %s (%.1f ms)\n", it->name, static_cast<double>(platform::now_ns() - start) / 1e6);
+        }
+    }
+    std::printf("%zu tests passed, %lu round(s)\n", tests.size(), repeat);
+    return 0;
+}
+
+int usage() {
+    log_error("usage: wimble_tests [--filter name] [--list] [--repeat n]");
+    return 2;
+}
+
+int run(int argc, char** argv) {
+    const char* filter = "";
+    const char* child = nullptr;
+    bool list = false;
+    unsigned long repeat = 1;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view argument = argv[i];
+        const bool has_value = i + 1 < argc;
+        if (argument == "--list") {
+            list = true;
+        } else if (argument == "--filter" && has_value) {
+            filter = argv[++i];
+        } else if (argument == "--child" && has_value) {
+            child = argv[++i];
+        } else if (argument == "--repeat" && has_value) {
+            repeat = std::strtoul(argv[++i], nullptr, 10);
+            if (repeat == 0) {
+                return usage();
+            }
+        } else {
+            return usage();
+        }
+    }
+
+    std::vector<const Registration*> tests = collect(CaseKind::test);
+    std::erase_if(tests, [&](const Registration* it) { return std::strstr(it->name, filter) == nullptr; });
+    if (list) {
+        for (const Registration* const it : tests) {
+            std::printf("%s\n", it->name);
+        }
+        return 0;
+    }
+    if (child == nullptr && tests.empty()) {
+        log_error("no test matches '%s'", filter);
+        return 1;
+    }
+
+    std::thread watchdog_thread(watchdog);
+    const int result = child != nullptr ? run_child_case(child) : run_tests(tests, repeat);
+    g_watchdog_stop.store(1, std::memory_order_release);
+    platform::wake_one(g_watchdog_stop);
+    watchdog_thread.join();
+    return result;
+}
+
+} // namespace
+
+Registration::Registration(const char* case_name, TestFunction case_function, CaseKind case_kind)
+    : name(case_name), function(case_function), kind(case_kind), next(g_registrations) {
+    g_registrations = this;
+}
+
+void progress() {
+    g_progress.fetch_add(1, std::memory_order_relaxed);
+}
+
+void set_watchdog_limit(u64 limit_ns) {
+    g_watchdog_limit_ns.store(limit_ns, std::memory_order_relaxed);
+}
+
+void fail(const char* file, int line, const std::string& message) {
+    log_error("[FAIL] %s\n  at %s:%d\n  %s", g_current_case.load(std::memory_order_relaxed), file, line,
+              message.c_str());
+    std::fflush(nullptr);
+    platform::terminate_process(1);
+}
+
+ChildResult run_child(const char* name, u64 affinity_mask) {
+    const std::string output_path = temporary_path();
+    const std::string error_path = temporary_path();
+
+    // cmd /c ilk ve son tırnağı atar, bu yüzden komutun tamamı bir kez daha tırnaklanır.
+    std::string command = "\"";
+    if (affinity_mask != 0) {
+        char prefix[64];
+        std::snprintf(prefix, sizeof(prefix), "start \"\" /b /wait /affinity %llX ", affinity_mask);
+        command += prefix;
+    }
+    command += "\"" + std::string(g_program) + "\" --child " + name;
+    command += " >\"" + output_path + "\" 2>\"" + error_path + "\"\"";
+
+    std::fflush(nullptr);
+    progress();
+    const int exit_code = std::system(command.c_str());
+    progress();
+    return {exit_code, read_and_remove(output_path), read_and_remove(error_path)};
+}
+
+} // namespace wimble::test
+
+int main(int argc, char** argv) {
+    wimble::test::configure_crt();
+    wimble::test::g_program = argv[0];
+    return wimble::test::run(argc, argv);
+}

@@ -1,1 +1,3 @@
 .claude-runner/
+/build/
+/.tools/
