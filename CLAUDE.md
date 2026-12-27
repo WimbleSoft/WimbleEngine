@@ -4,13 +4,15 @@ Sıfırdan yazılan, üretim seviyesinde bir 3D oyun motoru. Bu dosya 27 Aralık
 
 ## Durum
 
-- Henüz kod yok.
-- Fatih "başla" demeden kod yazma, program kurma.
-- "Başla" deyince önce araçları kontrol et (Visual Studio C++ bileşenleri, Windows SDK, CMake, Git, Vulkan SDK) ve eksikleri söyle. Sonra 1. aşamaya geç.
+- 27 Aralık 2026: Fatih C++'ı seçti ve 1. aşamayı başlattı. İşin sözleşmesi: `docs/asama-1.md`.
+- 2. aşama onaylanmadı. Yeni bir aşamaya Fatih "başla" demeden geçme.
+- Bir program ya da kütüphane indirmeden önce Fatih'e sor.
+- Kurulu: Visual Studio 2026 C++ (MSVC 14.52), Windows SDK 10.0.26100, Git. CMake 4.3 ve Ninja Visual Studio'nun içinde, PATH'te değil. Kurulu değil: Vulkan SDK (2. aşamada gerekecek).
 
 ## Fatih'in kararları
 
 - Motor sıfırdan yazılacak, kodu Claude yazacak.
+- Çekirdek dili C++.
 - En önemli hedef verim: CPU, RAM ve GPU'yu Unity ve Unreal gibi motorlardan daha verimli kullanmak.
 - 3D. Grafik API'leri: DirectX, Vulkan, OpenGL.
 - Platformlar: PC, PlayStation, Xbox. Linux da olabilir.
@@ -21,13 +23,12 @@ Sıfırdan yazılan, üretim seviyesinde bir 3D oyun motoru. Bu dosya 27 Aralık
 
 ## Onay bekleyen öneriler
 
-Bunları Claude önerdi, Fatih henüz onaylamadı. 1. maddeyi kod yazmadan önce sor. Diğerlerini varsayılan al, ama ilk mesajında söyle.
+Bunları Claude önerdi, Fatih henüz onaylamadı. Varsayılan alınıyorlar, 27 Aralık'ta Fatih'e yazıldı.
 
-1. **Dil: C++ çekirdek.** PlayStation ve Xbox SDK'ları C/C++ için yapılmış ve GC yok. Karşı görüş: ekip C# biliyor. Alternatif, C# çekirdek ve NativeAOT. Bunun Xbox'ta örnekleri var, PS5'te kamuya açık örnek bulunamadı.
-2. **Hedef tür: kalabalık ve yoğun simülasyonlu açık dünya.** Fatih'in GTA 6 örneğinden çıkarıldı.
-3. **Grafik sırası: önce Vulkan ve DX12.** OpenGL'i Fatih istedi, Claude önermiyor: verime katkısı yok, bakım yükü getiriyor. Onayı olmadan kapsamdan çıkarma, sona bırak.
-4. **Başarı ölçütü:** aynı sahne, aynı ekran kartı, eşit görüntü kalitesi, daha az milisaniye. Aydınlatmada rakip Lumen.
-5. **Hazır kütüphaneler:** pencere ve girdi için SDL3, fizik için Jolt, ses için FMOD ya da Wwise, shader derlemek için DXC. Fatih bunların da sıfırdan yazılmasını isterse süre tahminleri uzar.
+1. **Hedef tür: kalabalık ve yoğun simülasyonlu açık dünya.** Fatih'in GTA 6 örneğinden çıkarıldı.
+2. **Grafik sırası: önce Vulkan ve DX12.** OpenGL'i Fatih istedi, Claude önermiyor: verime katkısı yok, bakım yükü getiriyor. Onayı olmadan kapsamdan çıkarma, sona bırak.
+3. **Başarı ölçütü:** aynı sahne, aynı ekran kartı, eşit görüntü kalitesi, daha az milisaniye. Aydınlatmada rakip Lumen.
+4. **Hazır kütüphaneler:** pencere ve girdi için SDL3, fizik için Jolt, ses için FMOD ya da Wwise, shader derlemek için DXC. Fatih bunların da sıfırdan yazılmasını isterse süre tahminleri uzar.
 
 ## Mimari ilkeler (öneri)
 
