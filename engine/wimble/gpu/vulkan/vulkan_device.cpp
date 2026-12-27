@@ -257,8 +257,8 @@ bool VulkanDevice::create_frame_objects() {
         VkCommandBufferAllocateInfo commands{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
         commands.commandPool = command_pools_[i];
         commands.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        commands.commandBufferCount = 1;
-        if (!succeeded(vk.vkAllocateCommandBuffers(context_.device, &commands, &command_buffers_[i]),
+        commands.commandBufferCount = 2;
+        if (!succeeded(vk.vkAllocateCommandBuffers(context_.device, &commands, command_buffers_[i]),
                        "vkAllocateCommandBuffers")) {
             return false;
         }
@@ -700,7 +700,7 @@ void VulkanDevice::begin_frame() {
 CommandList& VulkanDevice::begin_commands() {
     WIMBLE_CHECK(frame_is_open() && !list_used_, "one command list per open frame");
     require(context_.vk.vkResetCommandPool(context_.device, command_pools_[slot()], 0), "vkResetCommandPool");
-    list_.begin(command_buffers_[slot()]);
+    list_.begin(command_buffers_[slot()][0], command_buffers_[slot()][1]);
     list_used_ = true;
     mark_commands_recorded();
     return list_;
@@ -714,41 +714,56 @@ bool VulkanDevice::acquire_window_image() {
 void VulkanDevice::end_frame() {
     close_frame();
 
+    // İlki sahne, ikincisi pencereye kopya. Semafor bir gönderimin bütün komutlarını bekletebildiği için ayrılar:
+    // yalnızca kopya ekranı bekler.
+    VkSubmitInfo2 submits[2] = {};
+    VkCommandBufferSubmitInfo commands[2] = {};
+    for (u32 i = 0; i < 2; ++i) {
+        commands[i].sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
+        submits[i].sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
+        submits[i].pCommandBufferInfos = &commands[i];
+    }
+
+    written_queries_[slot()] = 0;
+    if (list_used_) {
+        list_.end();
+        written_queries_[slot()] = query_count();
+        commands[0].commandBuffer = list_.get();
+        submits[0].commandBufferInfoCount = 1;
+    }
+
     VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     VkSemaphoreSubmitInfo signals[2] = {};
     signals[0].sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
     signals[0].semaphore = frame_semaphore_;
     signals[0].value = frame();
     signals[0].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    VkCommandBufferSubmitInfo commands{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
-    VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-    submit.pWaitSemaphoreInfos = &wait;
-    submit.pCommandBufferInfos = &commands;
-    submit.signalSemaphoreInfoCount = 1;
-    submit.pSignalSemaphoreInfos = signals;
-
-    written_queries_[slot()] = 0;
-    if (list_used_) {
-        list_.end();
-        written_queries_[slot()] = query_count();
-        commands.commandBuffer = list_.get();
-        submit.commandBufferInfoCount = 1;
-    }
     const bool has_image = swapchain_.has_image();
     if (has_image) {
-        // Pencere görüntüsüne yalnızca kopya dokunur, karenin kalanı ekranı beklemez.
+        commands[1].commandBuffer = list_.get_window();
+        submits[1].commandBufferInfoCount = 1;
         wait.semaphore = swapchain_.acquire_semaphore(slot());
         wait.stageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-        submit.waitSemaphoreInfoCount = 1;
+        submits[1].waitSemaphoreInfoCount = 1;
+        submits[1].pWaitSemaphoreInfos = &wait;
         signals[1].sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
         signals[1].semaphore = swapchain_.submit_semaphore();
         signals[1].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        submit.signalSemaphoreInfoCount = 2;
     }
-    require(context_.vk.vkQueueSubmit2(context_.queue, 1, &submit, VK_NULL_HANDLE), "vkQueueSubmit2");
+    // Karenin semaforunu son gönderim tetikler. Tetikleme kuyrukta önce gelen her şeyi, yani ilkini de bekler.
+    const u32 submit_count = has_image ? 2u : 1u;
+    VkSubmitInfo2& last = submits[submit_count - 1];
+    last.signalSemaphoreInfoCount = submit_count;
+    last.pSignalSemaphoreInfos = signals;
+    require(context_.vk.vkQueueSubmit2(context_.queue, submit_count, submits, VK_NULL_HANDLE), "vkQueueSubmit2");
     if (has_image) {
         // DX12'deki gibi, ekrana verme çağrısının tamamı bekleme sayılır.
-        timed_wait([this] { require(swapchain_.present(), "vkQueuePresentKHR"); });
+        VkResult result = VK_SUCCESS;
+        timed_wait([this, &result] { result = swapchain_.present(); });
+        if (result != VK_ERROR_OUT_OF_DATE_KHR) {
+            require(result, "vkQueuePresentKHR");
+            mark_presented();
+        }
     }
 }
 

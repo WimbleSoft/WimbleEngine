@@ -11,10 +11,13 @@ class VulkanCommandList final : public CommandList {
 public:
     void init(VulkanDevice& device, const Functions& vk);
 
-    // Karenin ilk zaman damgası begin'de, sonuncusu end'de alınır. commands sıfırlanmış olmalı.
-    void begin(VkCommandBuffer commands);
+    // Karenin ilk zaman damgası begin'de, sonuncusu end'de alınır. İki buffer da sıfırlanmış olmalı.
+    // Pencereye dokunan komutlar window_commands'a yazılır: yalnızca onlar ekranı bekler ve ölçüme girmezler.
+    void begin(VkCommandBuffer commands, VkCommandBuffer window_commands);
     void end();
     [[nodiscard]] VkCommandBuffer get() const { return commands_; }
+    // Yalnızca copy_to_window görüntü aldıysa kaydedilmiştir.
+    [[nodiscard]] VkCommandBuffer get_window() const { return window_commands_; }
 
     void copy_buffer(BufferHandle dest, u64 dest_offset, BufferHandle source, u64 source_offset, u64 bytes) override;
     void copy_texture_to_buffer(BufferHandle dest, TextureHandle source) override;
@@ -34,12 +37,18 @@ public:
     void end_zone(u32 zone) override;
 
 private:
+    // Render pass'in dışında ve copy_to_window'dan önce.
+    [[nodiscard]] bool can_record() const { return !in_render_pass_ && !copied_to_window_; }
+    void begin_buffer(VkCommandBuffer commands) const;
+    void end_buffer(VkCommandBuffer commands) const;
     void write_timestamp(u32 query);
-    void barrier(const VkImageMemoryBarrier2& image);
+    void barrier(VkCommandBuffer commands, const VkImageMemoryBarrier2& image) const;
 
     VulkanDevice* device_ = nullptr;
     const Functions* vk_ = nullptr;
-    VkCommandBuffer commands_ = VK_NULL_HANDLE; // açık karenin
+    // Açık karenin.
+    VkCommandBuffer commands_ = VK_NULL_HANDLE;
+    VkCommandBuffer window_commands_ = VK_NULL_HANDLE;
     bool copied_to_window_ = false;
     bool in_render_pass_ = false;
 };

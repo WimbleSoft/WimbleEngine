@@ -102,8 +102,7 @@ bool Dx12CommandList::init(Dx12Device& device, ID3D12Device10* api) {
 }
 
 void Dx12CommandList::begin(ID3D12CommandAllocator* allocator) {
-    const HRESULT result = list_->Reset(allocator, nullptr);
-    WIMBLE_CHECK(SUCCEEDED(result), "command list reset failed, 0x%08lX", static_cast<unsigned long>(result));
+    device_->require(list_->Reset(allocator, nullptr), "ID3D12GraphicsCommandList::Reset");
     copied_to_window_ = false;
     write_timestamp(0);
     device_->bind_root(list_.get());
@@ -112,12 +111,13 @@ void Dx12CommandList::begin(ID3D12CommandAllocator* allocator) {
 
 void Dx12CommandList::end() {
     WIMBLE_ASSERT(!in_render_pass_, "a render pass was not ended");
-    write_timestamp(1);
+    if (!copied_to_window_) {
+        write_timestamp(1);
+    }
     const u32 first = device_->slot() * max_queries;
     list_->ResolveQueryData(device_->query_heap(), D3D12_QUERY_TYPE_TIMESTAMP, first, device_->query_count(),
                             device_->query_results(), u64{first} * sizeof(u64));
-    const HRESULT result = list_->Close();
-    WIMBLE_CHECK(SUCCEEDED(result), "command list close failed, 0x%08lX", static_cast<unsigned long>(result));
+    device_->require(list_->Close(), "ID3D12GraphicsCommandList::Close");
 }
 
 void Dx12CommandList::write_timestamp(u32 query) {
@@ -126,14 +126,14 @@ void Dx12CommandList::write_timestamp(u32 query) {
 
 void Dx12CommandList::copy_buffer(BufferHandle dest, u64 dest_offset, BufferHandle source, u64 source_offset,
                                   u64 bytes) {
-    WIMBLE_ASSERT(!in_render_pass_);
+    WIMBLE_ASSERT(can_record());
     WIMBLE_ASSERT(dest_offset + bytes <= device_->buffer_info(dest).bytes);
     WIMBLE_ASSERT(source_offset + bytes <= device_->buffer_info(source).bytes);
     list_->CopyBufferRegion(device_->resource(dest), dest_offset, device_->resource(source), source_offset, bytes);
 }
 
 void Dx12CommandList::copy_texture_to_buffer(BufferHandle dest, TextureHandle source) {
-    WIMBLE_ASSERT(!in_render_pass_);
+    WIMBLE_ASSERT(can_record());
     const TextureInfo& texture = device_->texture_info(source);
     const ReadbackLayout layout = readback_layout(texture.width, texture.height);
     WIMBLE_ASSERT(layout.bytes <= device_->buffer_info(dest).bytes, "readback buffer is too small");
@@ -151,7 +151,7 @@ void Dx12CommandList::copy_texture_to_buffer(BufferHandle dest, TextureHandle so
 void Dx12CommandList::copy_to_window(TextureHandle source) {
     const Swapchain& swapchain = device_->swapchain();
     WIMBLE_ASSERT(swapchain.exists(), "the device has no window");
-    WIMBLE_ASSERT(!in_render_pass_ && !copied_to_window_);
+    WIMBLE_ASSERT(can_record());
     const TextureInfo& texture = device_->texture_info(source);
     WIMBLE_CHECK(swapchain.has_size(texture.width, texture.height), "the image is %ux%u, not the size of the window",
                  texture.width, texture.height);
@@ -160,6 +160,8 @@ void Dx12CommandList::copy_to_window(TextureHandle source) {
                                    D3D12_BARRIER_LAYOUT_PRESENT};
     constexpr TextureScope copy_dest{D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_ACCESS_COPY_DEST,
                                      D3D12_BARRIER_LAYOUT_COPY_DEST};
+    // Pencereye kopya Vulkan'da ayrı gönderilir ve ölçülmez, burada da karenin süresi ondan önce biter.
+    write_timestamp(1);
     ID3D12Resource* const back_buffer = swapchain.back_buffer();
     barrier(texture_barrier(back_buffer, present, copy_dest));
     list_->CopyResource(back_buffer, device_->resource(source));
@@ -176,7 +178,7 @@ void Dx12CommandList::barrier(const D3D12_TEXTURE_BARRIER& texture) {
 }
 
 void Dx12CommandList::transition(BufferHandle buffer, BufferUse before, BufferUse after) {
-    WIMBLE_ASSERT(!in_render_pass_);
+    WIMBLE_ASSERT(can_record());
     // İşlemcinin okuması karenin fence'iyle sıralanır, DX12 ayrıca geçiş istemez.
     if (before == BufferUse::host_read || after == BufferUse::host_read) {
         return;
@@ -199,13 +201,13 @@ void Dx12CommandList::transition(BufferHandle buffer, BufferUse before, BufferUs
 }
 
 void Dx12CommandList::transition(TextureHandle texture, TextureUse before, TextureUse after) {
-    WIMBLE_ASSERT(!in_render_pass_);
+    WIMBLE_ASSERT(can_record());
     WIMBLE_ASSERT(after != TextureUse::undefined);
     barrier(texture_barrier(device_->resource(texture), scope_of(before), scope_of(after)));
 }
 
 void Dx12CommandList::begin_render_pass(const RenderPassDesc& pass) {
-    WIMBLE_ASSERT(!in_render_pass_, "render passes cannot be nested");
+    WIMBLE_ASSERT(can_record(), "render passes cannot be nested or follow copy_to_window");
     const TextureInfo& color = device_->texture_info(pass.color.texture);
     WIMBLE_ASSERT(color.format != Format::d32);
     D3D12_RENDER_PASS_RENDER_TARGET_DESC color_desc{};
@@ -279,14 +281,14 @@ void Dx12CommandList::draw_indexed(u32 index_count, u32 instance_count) {
 }
 
 u32 Dx12CommandList::begin_zone(const char* name) {
-    WIMBLE_ASSERT(!in_render_pass_);
+    WIMBLE_ASSERT(can_record());
     const u32 zone = device_->open_zone(name);
     write_timestamp(zone_begin_query(zone));
     return zone;
 }
 
 void Dx12CommandList::end_zone(u32 zone) {
-    WIMBLE_ASSERT(!in_render_pass_);
+    WIMBLE_ASSERT(can_record());
     device_->close_zone(zone);
     write_timestamp(zone_end_query(zone));
 }

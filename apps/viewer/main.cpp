@@ -10,10 +10,10 @@
 #include "wimble/image/png.h"
 #include "wimble/jobs/job_system.h"
 #include "wimble/memory/arena.h"
+#include "wimble/memory/budget.h"
 #include "wimble/window/window.h"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -45,14 +45,30 @@ struct Options {
     const char* stats_path = nullptr;
 };
 
-bool parse_number(const char* text, u32 lowest, u32 highest, u32& result) {
-    char* end = nullptr;
-    const unsigned long value = std::strtoul(text, &end, 10);
-    if (end == text || *end != '\0' || value < lowest || value > highest) {
+// strtoul kullanılmaz: eksi işaretini kabul edip sayıyı başa sarar.
+bool parse_number(std::string_view text, u32 lowest, u32 highest, u32& result) {
+    u64 value = 0;
+    for (const char c : text) {
+        if (c < '0' || c > '9') {
+            return false;
+        }
+        value = value * 10 + static_cast<u64>(c - '0');
+        if (value > highest) {
+            return false;
+        }
+    }
+    if (text.empty() || value < lowest) {
         return false;
     }
     result = static_cast<u32>(value);
     return true;
+}
+
+// Unutulan değerin yerine sonraki seçeneğin adı dosya adı sayılmasın.
+bool parse_path(const char* text, const char*& result) {
+    const std::string_view value = text;
+    result = text;
+    return !value.empty() && !value.starts_with("--");
 }
 
 bool parse_value(std::string_view name, const char* text, Options& options) {
@@ -91,12 +107,10 @@ bool parse_value(std::string_view name, const char* text, Options& options) {
         return parse_number(text, 1, 10'000'000, options.frames);
     }
     if (name == "--capture") {
-        options.capture_path = text;
-        return true;
+        return parse_path(text, options.capture_path);
     }
     if (name == "--stats") {
-        options.stats_path = text;
-        return true;
+        return parse_path(text, options.stats_path);
     }
     return false;
 }
@@ -107,7 +121,7 @@ bool parse_options(int argc, char** argv, Options& options) {
         if (name == "--headless") {
             options.headless = true;
         } else if (i + 1 == argc || !parse_value(name, argv[i + 1], options)) {
-            log_error("bad argument: %s", argv[i]);
+            log_error("bad argument: %s %s", argv[i], i + 1 == argc ? "" : argv[i + 1]);
             return false;
         } else {
             ++i;
@@ -317,14 +331,33 @@ gpu::TextureHandle create_target(gpu::Device& device, WindowSize size, gpu::Colo
                                   .name = "scene color"});
 }
 
+// Görüntü istenmişse PNG'nin belleği şu an bütçede var mı? Yoksa log yazar.
+bool capture_fits(const Options& options, WindowSize size) {
+    if (options.capture_path == nullptr) {
+        return true;
+    }
+    const usize bytes = png_file_bytes(size.width, size.height, PngFormat::rgba8);
+    const MemoryUsage usage = memory_usage(MemoryTag::samples);
+    const usize available = usage.limit - usage.current;
+    // Arena bütçeyi commit adımlarıyla harcar.
+    if (bytes == 0 || align_up(bytes, ArenaDesc{}.commit_step) > available) {
+        log_error("--capture: %ux%u is too large, the image must fit in the %zu MB left in the memory budget",
+                  size.width, size.height, available / mib);
+        return false;
+    }
+    return true;
+}
+
 // target son kareden copy_source kullanımında kalmış olmalı.
 bool write_capture(gpu::Device& device, gpu::TextureHandle target, WindowSize size, const char* path) {
     const gpu::ReadbackLayout layout = gpu::readback_layout(size.width, size.height);
     const gpu::BufferHandle readback =
         device.create_buffer({.bytes = layout.bytes, .memory = gpu::BufferMemory::readback, .name = "capture"});
     Arena scratch;
-    // PNG sıkıştırılmaz, dosya piksellerden biraz büyüktür.
-    if (!readback.valid() || !scratch.init({.tag = MemoryTag::samples, .reserve_bytes = 2 * layout.bytes + mib})) {
+    const usize file_bytes = png_file_bytes(size.width, size.height, PngFormat::rgba8);
+    // Pencere çalışırken büyütülmüş olabilir.
+    if (!readback.valid() || file_bytes == 0 ||
+        !scratch.init({.tag = MemoryTag::samples, .reserve_bytes = file_bytes})) {
         log_error("no memory for the capture");
         return false;
     }
@@ -362,7 +395,14 @@ int run(const Options& options, viewer::Scene& scene, usize upload_bytes, gpu::C
                       .window_width = size.width,
                       .window_height = size.height,
                       .vsync = options.vsync}) ||
-        !scene.init(*device) || !scene.resize(size.width, size.height)) {
+        !scene.init(*device)) {
+        return 1;
+    }
+    // main'deki denetimden sonra sahne de aynı bütçeden bellek aldı.
+    if (!capture_fits(options, size)) {
+        return 2;
+    }
+    if (!scene.resize(size.width, size.height)) {
         return 1;
     }
     gpu::TextureHandle target = create_target(*device, size, clear_color);
@@ -446,19 +486,20 @@ int run(const Options& options, viewer::Scene& scene, usize upload_bytes, gpu::C
     }
     add_gpu(last);
 
+    // Görüntüden önce: o yazılamazsa ölçüm kaybolmasın.
+    if (options.stats_path != nullptr) {
+        const std::string text = stats.to_json(options, *device, size);
+        if (!write_file(options.stats_path, text.data(), text.size())) {
+            log_error("cannot write %s", options.stats_path);
+            return 1;
+        }
+    }
     if (options.capture_path != nullptr) {
         if (last == 0) {
             log_error("nothing was drawn, %s is not written", options.capture_path);
             return 1;
         }
         if (!write_capture(*device, target, size, options.capture_path)) {
-            return 1;
-        }
-    }
-    if (options.stats_path != nullptr) {
-        const std::string text = stats.to_json(options, *device, size);
-        if (!write_file(options.stats_path, text.data(), text.size())) {
-            log_error("cannot write %s", options.stats_path);
             return 1;
         }
     }
@@ -476,6 +517,9 @@ int main(int argc, char** argv) {
         log_error("usage: wimble_viewer --api dx12|vulkan --scene triangle|crowd [--agents N] [--threads T]\n"
                   "  [--width W] [--height H] [--adapter N] [--vsync 0|1] [--frames N] [--headless]\n"
                   "  [--capture <png>] [--stats <json>]");
+        return 2;
+    }
+    if (!capture_fits(options, {options.width, options.height})) {
         return 2;
     }
     if (options.scene == "crowd") {

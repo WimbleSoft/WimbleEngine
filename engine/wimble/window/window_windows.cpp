@@ -66,6 +66,13 @@ LRESULT CALLBACK window_procedure(HWND handle, UINT message, WPARAM wparam, LPAR
                 return 0;
             }
             break;
+        case WM_SYSCOMMAND:
+            // Alt ve F10, olmayan menü çubuğunun döngüsüne girip çizimi dondururdu. Alt+Boşluk sistem menüsünü açar.
+            // Son dört bit Windows'undur.
+            if ((wparam & 0xFFF0) == SC_KEYMENU && lparam != ' ') {
+                return 0;
+            }
+            break;
         default:
             break;
         }
@@ -155,6 +162,8 @@ WindowEvents Window::poll_events() {
     // Pencereye göre süzülmez: sürücülerin bu thread'de açtığı gizli pencereler de mesaj bekler.
     MSG message;
     while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE) != 0) {
+        // Alt+Boşluk sistem menüsünü bunun ürettiği WM_SYSCHAR ile açar.
+        TranslateMessage(&message);
         DispatchMessageW(&message);
     }
     const WindowEvents events{state_.close_requested, state_.size != reported_size_, state_.escape_pressed};

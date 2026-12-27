@@ -38,6 +38,9 @@ private:
     gpu::DeviceOwner owner_;
 };
 
+// Makinede ikinci kart varsa iki API'nin de onu açtığını adından denetler. Yoksa testin atlandığını yazar.
+[[nodiscard]] bool has_second_adapter();
+
 struct Pixel {
     u8 r;
     u8 g;

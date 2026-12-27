@@ -124,7 +124,9 @@ enum class BufferUse : u8 {
 };
 
 enum class TextureUse : u8 {
-    undefined, // yalnızca önceki kullanım: eski içerik atılır, ilk pass load ile başlayamaz
+    // Yalnızca önceki kullanım: eski içerik atılır, ilk pass load ile başlayamaz. Kaynak aynı komut listesinde daha
+    // önce kullanılmamış olmalı: DX12 bu geçişte beklemez, sırayı yalnızca listelerin gönderilme sırası sağlar.
+    undefined,
     color_target,
     depth_target,
     shader_read, // vertex ve pixel shader
@@ -196,7 +198,7 @@ struct GpuZone {
 
 struct GpuTimings {
     u64 frame;
-    u64 total_ns; // komutların başından sonuna
+    u64 total_ns; // komutların başından sonuna, pencereye kopya hariç
     u32 zone_count;
     GpuZone zones[max_gpu_zones]; // başlama sırasıyla
 };

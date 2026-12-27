@@ -587,6 +587,7 @@ void Dx12Device::end_frame() {
         if (list_.copied_to_window()) {
             // Present'in kendi işlemci maliyeti beklemesinden ayrılamıyor, ikisi birlikte bekleme sayılır.
             timed_wait([this] { require(swapchain_.present(), "IDXGISwapChain::Present"); });
+            mark_presented();
         }
     }
     // Present'ten sonra: fence bitince arka görüntü de serbest kalmış olur, boyut o zaman değiştirilebilir.

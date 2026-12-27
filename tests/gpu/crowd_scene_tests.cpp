@@ -63,8 +63,8 @@ private:
     gpu::CommandList* list_;
 };
 
-gpu::DeviceDesc device_desc(gpu::Api api, u32 agents) {
-    return {.api = api, .upload_bytes = CrowdScene::upload_bytes(agents)};
+gpu::DeviceDesc device_desc(gpu::Api api, u32 agents, u32 adapter = 0) {
+    return {.api = api, .adapter = adapter, .upload_bytes = CrowdScene::upload_bytes(agents)};
 }
 
 Image capture_scene(gpu::Device& device, CrowdScene& scene, gpu::TextureHandle target, u32 width, u32 height) {
@@ -102,8 +102,8 @@ void require_same_on_any_worker_count(gpu::Api api) {
     }
 }
 
-Image draw_crowd(gpu::Api api, u32 width, u32 height) {
-    const test::GpuScope device(device_desc(api, agent_count));
+Image draw_crowd(gpu::Api api, u32 adapter, u32 width, u32 height) {
+    const test::GpuScope device(device_desc(api, agent_count, adapter));
     const gpu::TextureHandle target = test::create_color_target(*device, width, height, CrowdScene::sky_color);
     test::JobScope jobs(JobSystemDesc{.worker_count = 4});
     CrowdScene scene(*jobs, agent_count);
@@ -111,6 +111,16 @@ Image draw_crowd(gpu::Api api, u32 width, u32 height) {
     REQUIRE(scene.resize(width, height));
     (void)scene.advance(1);
     return capture_scene(*device, scene, target, width, height);
+}
+
+void require_same_on_both_apis(u32 adapter) {
+    const Image dx12 = draw_crowd(gpu::Api::dx12, adapter, 640, 360);
+    const Image vulkan = draw_crowd(gpu::Api::vulkan, adapter, 640, 360);
+    // Üstte gökyüzü, altta zemin ve kalabalık: iki boş görüntü de aynı olurdu.
+    constexpr gpu::Color sky = CrowdScene::sky_color;
+    REQUIRE(test::is_near(dx12.at(320, 0), test::srgb_byte(sky.r), test::srgb_byte(sky.g), test::srgb_byte(sky.b), 1));
+    REQUIRE_GT(test::largest_difference(dx12.at(320, 0), dx12.at(320, 350)), 20);
+    test::require_similar(dx12, vulkan);
 }
 
 std::vector<crowd::Transform> world_transforms(crowd::Simulation& simulation) {
@@ -134,13 +144,13 @@ TEST_CASE(crowd_scene_is_the_same_on_any_worker_count_vulkan) {
 }
 
 TEST_CASE(crowd_scene_is_the_same_on_both_apis) {
-    const Image dx12 = draw_crowd(gpu::Api::dx12, 640, 360);
-    const Image vulkan = draw_crowd(gpu::Api::vulkan, 640, 360);
-    // Üstte gökyüzü, altta zemin ve kalabalık: iki boş görüntü de aynı olurdu.
-    constexpr gpu::Color sky = CrowdScene::sky_color;
-    REQUIRE(test::is_near(dx12.at(320, 0), test::srgb_byte(sky.r), test::srgb_byte(sky.g), test::srgb_byte(sky.b), 1));
-    REQUIRE_GT(test::largest_difference(dx12.at(320, 0), dx12.at(320, 350)), 20);
-    test::require_similar(dx12, vulkan);
+    require_same_on_both_apis(0);
+}
+
+TEST_CASE(crowd_scene_is_drawn_by_the_second_adapter) {
+    if (test::has_second_adapter()) {
+        require_same_on_both_apis(1);
+    }
 }
 
 TEST_CASE(crowd_scene_draws_the_agent_where_it_stands) {

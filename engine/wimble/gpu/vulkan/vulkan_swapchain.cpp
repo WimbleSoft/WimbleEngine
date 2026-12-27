@@ -223,7 +223,6 @@ VkResult Swapchain::present() {
     has_image_ = false;
     if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
         stale_ = true;
-        return VK_SUCCESS;
     }
     return result;
 }

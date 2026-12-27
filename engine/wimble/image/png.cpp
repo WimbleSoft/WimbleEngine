@@ -122,27 +122,43 @@ struct StoredWriter {
     }
 };
 
+usize pixel_bytes(PngFormat format) {
+    return format == PngFormat::rgba8 ? 4 : 3;
+}
+
+// Filtre baytlarıyla birlikte pikseller.
+usize raw_size(u32 width, u32 height, PngFormat format) {
+    return (1 + usize{width} * pixel_bytes(format)) * height;
+}
+
+usize idat_size(usize raw_bytes) {
+    const usize block_count = (raw_bytes + max_block_bytes - 1) / max_block_bytes;
+    return zlib_header_bytes + raw_bytes + block_count * block_header_bytes + adler_bytes;
+}
+
 } // namespace
+
+usize png_file_bytes(u32 width, u32 height, PngFormat format) {
+    WIMBLE_ASSERT(width != 0 && height != 0);
+    if (1 + usize{width} * pixel_bytes(format) > max_chunk_bytes / height) {
+        return 0;
+    }
+    const usize idat_bytes = idat_size(raw_size(width, height, format));
+    return idat_bytes > max_chunk_bytes ? 0 : sizeof(signature) + 3 * chunk_overhead + ihdr_bytes + idat_bytes;
+}
 
 bool write_png(const char* path, const PngImage& image, Arena& scratch) {
     const bool has_alpha = image.format == PngFormat::rgba8;
-    const usize pixel_row_bytes = usize{image.width} * (has_alpha ? 4 : 3);
-    WIMBLE_ASSERT(image.width != 0 && image.height != 0);
+    const usize pixel_row_bytes = image.width * pixel_bytes(image.format);
     WIMBLE_ASSERT(image.row_bytes >= pixel_row_bytes);
 
-    const usize filtered_row_bytes = 1 + pixel_row_bytes;
-    if (filtered_row_bytes > max_chunk_bytes / image.height) {
+    const usize file_bytes = png_file_bytes(image.width, image.height, image.format);
+    if (file_bytes == 0) {
         log_error("png: %ux%u is too large", image.width, image.height);
         return false;
     }
-    const usize raw_bytes = filtered_row_bytes * image.height;
-    const usize block_count = (raw_bytes + max_block_bytes - 1) / max_block_bytes;
-    const usize idat_bytes = zlib_header_bytes + raw_bytes + block_count * block_header_bytes + adler_bytes;
-    if (idat_bytes > max_chunk_bytes) {
-        log_error("png: %ux%u is too large", image.width, image.height);
-        return false;
-    }
-    const usize file_bytes = sizeof(signature) + 3 * chunk_overhead + ihdr_bytes + idat_bytes;
+    const usize raw_bytes = raw_size(image.width, image.height, image.format);
+    const usize idat_bytes = idat_size(raw_bytes);
 
     const ArenaMark mark = scratch.mark();
     u8* const file = scratch.alloc_array<u8>(file_bytes);

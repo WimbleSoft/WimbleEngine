@@ -4,8 +4,58 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <string>
+#include <string_view>
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+
+#include <dxgi1_6.h>
+
+#pragma comment(lib, "dxgi.lib")
 
 namespace wimble::test {
+
+namespace {
+
+// Motorun sırası, ondan bağımsız: yazılım kartları sayılmaz, hızlı olan önce. Kart yoksa boş.
+std::string adapter_name(u32 wanted) {
+    IDXGIFactory6* factory = nullptr;
+    REQUIRE(SUCCEEDED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))));
+    std::string name;
+    u32 hardware_count = 0;
+    IDXGIAdapter1* adapter = nullptr;
+    for (UINT i = 0; name.empty() && SUCCEEDED(factory->EnumAdapterByGpuPreference(
+                                         i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter)));
+         ++i) {
+        DXGI_ADAPTER_DESC1 desc{};
+        REQUIRE(SUCCEEDED(adapter->GetDesc1(&desc)));
+        adapter->Release();
+        if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0 && hardware_count++ == wanted) {
+            char text[256] = {};
+            REQUIRE(WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, text, 256, nullptr, nullptr) != 0);
+            name = text;
+        }
+    }
+    factory->Release();
+    return name;
+}
+
+} // namespace
+
+bool has_second_adapter() {
+    const std::string name = adapter_name(1);
+    if (name.empty()) {
+        std::printf("       skipped: this machine has no second adapter\n");
+        return false;
+    }
+    for (const gpu::Api api : gpu_apis) {
+        const GpuScope device(gpu::DeviceDesc{.api = api, .adapter = 1});
+        REQUIRE_EQ(std::string_view(device->info().name), std::string_view(name));
+    }
+    return true;
+}
 
 gpu::TextureHandle create_color_target(gpu::Device& device, u32 width, u32 height, gpu::Color clear_color) {
     const gpu::TextureHandle target = device.create_texture(

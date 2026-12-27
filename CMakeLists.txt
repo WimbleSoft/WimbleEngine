@@ -168,4 +168,19 @@ endforeach()
 
 enable_testing()
 add_test(NAME wimble_tests COMMAND wimble_tests)
-set_tests_properties(wimble_tests PROPERTIES TIMEOUT 900 FAIL_REGULAR_EXPRESSION "\\[FAIL\\]")
+# "gpu validation:" device_base.cpp'deki onek: aygit kapanirken gelen mesaji programin kendisi denetleyemez.
+set_tests_properties(wimble_tests PROPERTIES TIMEOUT 900 FAIL_REGULAR_EXPRESSION "\\[FAIL\\];gpu validation:")
+
+if(WIMBLE_VIEWER_SOURCES)
+    set(WIMBLE_VIEWER_TEST "${CMAKE_COMMAND}" "-DVIEWER=$<TARGET_FILE:wimble_viewer>")
+    set(WIMBLE_VIEWER_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/viewer/viewer_test.cmake")
+    set(WIMBLE_VIEWER_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/viewer_tests")
+    foreach(api IN ITEMS dx12 vulkan)
+        add_test(NAME wimble_viewer_${api} COMMAND ${WIMBLE_VIEWER_TEST} -DCASE=draw -DAPI=${api}
+            "-DOUTPUT=${WIMBLE_VIEWER_OUTPUT}/${api}" -P "${WIMBLE_VIEWER_SCRIPT}")
+    endforeach()
+    add_test(NAME wimble_viewer_bad_arguments COMMAND ${WIMBLE_VIEWER_TEST} -DCASE=bad_arguments
+        "-DOUTPUT=${WIMBLE_VIEWER_OUTPUT}/bad_arguments" -P "${WIMBLE_VIEWER_SCRIPT}")
+    set_tests_properties(wimble_viewer_dx12 wimble_viewer_vulkan wimble_viewer_bad_arguments PROPERTIES
+        TIMEOUT 300 FAIL_REGULAR_EXPRESSION "gpu validation:")
+endif()

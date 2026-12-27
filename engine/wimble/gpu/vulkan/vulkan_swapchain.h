@@ -22,7 +22,8 @@ public:
 
     // slot'un önceki karesi GPU'da bitmiş olmalı. Görüntü alındı mı, has_image söyler.
     [[nodiscard]] VkResult acquire(u32 slot);
-    // Görüntü alınmışsa, submit_semaphore'u bekleyerek ekrana verir.
+    // Görüntü alınmışsa, submit_semaphore'u bekleyerek ekrana verir. Diğerlerinden farklı olarak eskimeyi de bildirir:
+    // VK_ERROR_OUT_OF_DATE_KHR dönerse kare gösterilmemiştir.
     [[nodiscard]] VkResult present();
 
     [[nodiscard]] bool exists() const { return surface_ != VK_NULL_HANDLE; }

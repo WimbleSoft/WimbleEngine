@@ -62,6 +62,40 @@ function Assert-LastExit([string]$Step) {
     }
 }
 
+# Yeni derlenen programi ilk okuyan dakikalarca bekliyor, buyuk olasilikla virus taramasindan. Calistirmak beklemez,
+# ama DX12 debug layer programin dosyasini okur ve testler gozcuye takilirdi. Bir kez okununca sorun kalmiyor.
+function Wait-ProgramsReadable([string[]]$Paths) {
+    $noticeSeconds = 5
+    $limitSeconds = 360
+    # Dosyayi acmak da bekleyebilir, bu yuzden sure siniri ancak ayri bir surecle konabilir.
+    $jobs = @(foreach ($path in $Paths) {
+        Start-Job -Name (Split-Path -Leaf $path) -ArgumentList $path -ScriptBlock {
+            param([string]$File)
+            $ErrorActionPreference = 'Stop'
+            $stream = [IO.File]::OpenRead($File)
+            try { $stream.CopyTo([IO.Stream]::Null) } finally { $stream.Dispose() }
+        }
+    })
+    $null = Wait-Job -Job $jobs -Timeout $noticeSeconds
+    $waiting = @($jobs | Where-Object { $_.State -notin 'Completed', 'Failed' })
+    if ($waiting) {
+        Write-Host ('Waiting until {0} can be read, probably a virus scan of the new build (at most {1} minutes).' -f
+            ($waiting.Name -join ', '), ($limitSeconds / 60))
+        $null = Wait-Job -Job $jobs -Timeout ($limitSeconds - $noticeSeconds)
+        $waiting = @($jobs | Where-Object { $_.State -notin 'Completed', 'Failed' })
+        if ($waiting) {
+            # Isler durdurulmaz: dosyada bekleyen surec kapatilamiyor, Stop-Job da onunla takilirdi.
+            throw "$($waiting.Name -join ', ') could not be read in $($limitSeconds / 60) minutes, tests were not started."
+        }
+    }
+    foreach ($job in $jobs) {
+        if ($job.State -eq 'Failed') {
+            throw "$($job.Name) cannot be read: $($job.ChildJobs[0].JobStateInfo.Reason.Message)"
+        }
+    }
+    Remove-Job -Job $jobs
+}
+
 $exitCode = 0
 Push-Location -LiteralPath $root
 try {
@@ -82,6 +116,7 @@ try {
     Assert-LastExit 'build'
 
     if ($Test) {
+        Wait-ProgramsReadable (Join-Path $buildDir 'wimble_tests.exe'), (Join-Path $buildDir 'wimble_viewer.exe')
         ctest --preset $Preset
         Assert-LastExit 'test'
     }

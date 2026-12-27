@@ -9,6 +9,8 @@
 #include "shaders/test_fullscreen.vs.spv.h"
 #include "shaders/test_pulled.vs.dxil.h"
 #include "shaders/test_pulled.vs.spv.h"
+#include "shaders/test_push.ps.dxil.h"
+#include "shaders/test_push.ps.spv.h"
 #include "shaders/test_texture.ps.dxil.h"
 #include "shaders/test_texture.ps.spv.h"
 #include "shaders/triangle.ps.dxil.h"
@@ -16,6 +18,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <string_view>
 #include <thread>
 #include <vector>
@@ -217,6 +220,67 @@ TEST_CASE(gpu_target_is_read_as_a_texture) {
     }
 }
 
+TEST_CASE(gpu_push_constants_reach_the_last_byte) {
+    for (const gpu::Api api : test::gpu_apis) {
+        const test::GpuScope device(gpu::DeviceDesc{.api = api});
+        const gpu::TextureHandle target = test::create_color_target(*device, size, size, background);
+        const gpu::PipelineHandle pipeline = device->create_pipeline({
+            .vertex = {gpu::shader_bytes(test_fullscreen_vs_dxil), gpu::shader_bytes(test_fullscreen_vs_spv)},
+            .pixel = {gpu::shader_bytes(test_push_ps_dxil), gpu::shader_bytes(test_push_ps_spv)},
+            .name = "test push",
+        });
+        REQUIRE(pipeline.valid());
+        // Şeridin rengi numarasının bitleridir. Son bayt sonuncunun alfasında.
+        f32 colors[8][4];
+        static_assert(sizeof(colors) == gpu::max_push_bytes);
+        for (u32 i = 0; i < 8; ++i) {
+            for (u32 channel = 0; channel < 3; ++channel) {
+                colors[i][channel] = ((i >> channel) & 1) != 0 ? 1.0f : 0.0f;
+            }
+            colors[i][3] = 1.0f;
+        }
+        const Image image = test::capture(*device, target, size, size, [&](gpu::CommandList& list) {
+            begin_color_pass(list, target);
+            list.set_pipeline(pipeline);
+            list.set_push_constants(colors, sizeof(colors));
+            list.draw(3, 1);
+            list.end_render_pass();
+        });
+        for (u32 y = 0; y < size; ++y) {
+            for (u32 x = 0; x < size; ++x) {
+                const u32 i = x / (size / 8);
+                const int r = (i & 1) != 0 ? 255 : 0;
+                const int g = (i & 2) != 0 ? 255 : 0;
+                const int b = (i & 4) != 0 ? 255 : 0;
+                REQUIRE(test::is_near(image.at(x, y), r, g, b, 0));
+            }
+        }
+    }
+}
+
+TEST_CASE(gpu_loaded_target_keeps_the_previous_pass) {
+    for (const gpu::Api api : test::gpu_apis) {
+        const test::GpuScope device(gpu::DeviceDesc{.api = api});
+        const gpu::TextureHandle target = test::create_color_target(*device, size, size, {0.0f, 0.0f, 1.0f, 1.0f});
+        const gpu::PipelineHandle pipeline = create_pulled_pipeline(*device, false, true);
+        const gpu::BufferHandle left = create_vertices(*device, make_triangle(-0.5f, 0.4f, 0.0f, 0.0f, 1.0f, 0.0f));
+        const gpu::BufferHandle right = create_vertices(*device, make_triangle(0.5f, 0.4f, 0.0f, 1.0f, 0.0f, 0.0f));
+        const Image image = test::capture(*device, target, size, size, [&](gpu::CommandList& list) {
+            begin_color_pass(list, target);
+            draw_pulled(list, *device, pipeline, left, left, 1);
+            list.end_render_pass();
+            list.transition(target, gpu::TextureUse::color_target, gpu::TextureUse::shader_read);
+            list.transition(target, gpu::TextureUse::shader_read, gpu::TextureUse::color_target);
+            list.begin_render_pass({.color = {.texture = target, .load = gpu::LoadOp::load}});
+            draw_pulled(list, *device, pipeline, right, right, 1);
+            list.end_render_pass();
+        });
+        REQUIRE(test::is_near(image.at(16, 40), 0, 255, 0, 0));
+        REQUIRE(test::is_near(image.at(48, 40), 255, 0, 0, 0));
+        REQUIRE(test::is_near(image.at(32, 40), 0, 0, 255, 0));
+    }
+}
+
 TEST_CASE(gpu_reversed_depth_keeps_the_nearest) {
     for (const gpu::Api api : test::gpu_apis) {
         const test::GpuScope device(gpu::DeviceDesc{.api = api});
@@ -387,6 +451,44 @@ TEST_CASE(gpu_zones_are_measured_two_frames_later) {
         REQUIRE(device->gpu_timings(measured) == nullptr);
         REQUIRE(device->gpu_timings(measured + 1) != nullptr);
         REQUIRE(device->gpu_timings(measured + 2) != nullptr);
+    }
+}
+
+TEST_CASE(gpu_sixteen_zones_fit_in_a_frame) {
+    constexpr const char* names[] = {"0", "1", "2",  "3",  "4",  "5",  "6",  "7",
+                                     "8", "9", "10", "11", "12", "13", "14", "15"};
+    constexpr u32 count = 16;
+    static_assert(std::size(names) == count && count <= gpu::max_gpu_zones);
+    for (const gpu::Api api : test::gpu_apis) {
+        const test::GpuScope device(gpu::DeviceDesc{.api = api});
+        const gpu::TextureHandle target = test::create_color_target(*device, 1024, 1024, background);
+        const gpu::PipelineHandle pipeline = create_pulled_pipeline(*device, false, true);
+        const gpu::BufferHandle vertices = create_vertices(*device, make_triangle(0.0f, 0.9f, 0.0f, 1.0f, 1.0f, 1.0f));
+        device->begin_frame();
+        gpu::CommandList& list = device->begin_commands();
+        // İç içe: hepsi aynı çizimi kapsar, dıştaki içtekinden kısa olamaz.
+        u32 zones[count];
+        for (u32 i = 0; i < count; ++i) {
+            zones[i] = list.begin_zone(names[i]);
+        }
+        begin_color_pass(list, target);
+        draw_pulled(list, *device, pipeline, vertices, vertices, 100);
+        list.end_render_pass();
+        for (u32 i = count; i > 0; --i) {
+            list.end_zone(zones[i - 1]);
+        }
+        device->end_frame();
+        device->wait_idle();
+        const gpu::GpuTimings* const timings = device->gpu_timings(device->frame());
+        REQUIRE(timings != nullptr);
+        REQUIRE_EQ(timings->zone_count, count);
+        u64 outer = timings->total_ns;
+        for (u32 i = 0; i < count; ++i) {
+            REQUIRE_EQ(std::string_view(timings->zones[i].name), std::string_view(names[i]));
+            REQUIRE_LE(timings->zones[i].ns, outer);
+            outer = timings->zones[i].ns;
+        }
+        REQUIRE_GT(outer, 0);
     }
 }
 

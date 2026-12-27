@@ -12,7 +12,7 @@ public:
     // Kapalı bir liste kurar.
     [[nodiscard]] bool init(Dx12Device& device, ID3D12Device10* api);
 
-    // Karenin ilk zaman damgası begin'de, sonuncusu end'de alınır.
+    // Karenin ilk zaman damgası begin'de, sonuncusu copy_to_window'un başında ya da end'de alınır.
     void begin(ID3D12CommandAllocator* allocator);
     void end();
     [[nodiscard]] ID3D12CommandList* get() const { return list_.get(); }
@@ -36,6 +36,8 @@ public:
     void end_zone(u32 zone) override;
 
 private:
+    // Render pass'in dışında ve copy_to_window'dan önce.
+    [[nodiscard]] bool can_record() const { return !in_render_pass_ && !copied_to_window_; }
     void write_timestamp(u32 query);
     void barrier(const D3D12_TEXTURE_BARRIER& texture);
 

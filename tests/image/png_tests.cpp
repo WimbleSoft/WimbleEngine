@@ -228,13 +228,38 @@ TEST_CASE(png_fails_cleanly) {
     REQUIRE(scratch.init({.tag = MemoryTag::tests, .reserve_bytes = mib}));
     REQUIRE(!write_png((path + "/image.png").c_str(), image, scratch));
     REQUIRE_EQ(scratch.used(), 0);
+}
 
+TEST_CASE(png_file_size_is_known_in_advance) {
+    const Bytes pixels(1456 * 16 * 4, 0x80);
+    for (const u32 height : {1u, 16u}) {
+        const Bytes file = write_and_read({.pixels = pixels.data(),
+                                           .width = 1456,
+                                           .height = height,
+                                           .row_bytes = 1456 * 4,
+                                           .format = PngFormat::rgba8});
+        REQUIRE_EQ(png_file_bytes(1456, height, PngFormat::rgba8), file.size());
+    }
+    REQUIRE_EQ(png_file_bytes(40'000, 40'000, PngFormat::rgba8), 0);
+}
+
+CHILD_CASE(png_too_large) {
+    const u8 pixel[4] = {};
+    Arena scratch;
+    REQUIRE(scratch.init({.tag = MemoryTag::tests, .reserve_bytes = mib}));
     // Piksellere bakılmadan reddedilir.
-    REQUIRE(!write_png(path.c_str(),
-                       {.pixels = pixels.data(),
+    REQUIRE(!write_png(temporary_path().c_str(),
+                       {.pixels = pixel,
                         .width = 40'000,
                         .height = 40'000,
                         .row_bytes = 160'000,
                         .format = PngFormat::rgba8},
                        scratch));
+}
+
+TEST_CASE(png_too_large_is_refused_by_its_size) {
+    // Dar arena da reddederdi, nedeni yalnızca mesaj ayırır.
+    const test::ChildResult result = test::run_child("png_too_large");
+    REQUIRE_EQ(result.exit_code, 0);
+    REQUIRE(result.error.find("40000x40000 is too large") != std::string::npos);
 }

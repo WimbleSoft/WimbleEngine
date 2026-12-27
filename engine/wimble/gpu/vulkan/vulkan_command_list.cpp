@@ -104,13 +104,23 @@ void VulkanCommandList::init(VulkanDevice& device, const Functions& vk) {
     vk_ = &vk;
 }
 
-void VulkanCommandList::begin(VkCommandBuffer commands) {
-    commands_ = commands;
-    copied_to_window_ = false;
+void VulkanCommandList::begin_buffer(VkCommandBuffer commands) const {
     VkCommandBufferBeginInfo info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    const VkResult result = vk_->vkBeginCommandBuffer(commands_, &info);
+    const VkResult result = vk_->vkBeginCommandBuffer(commands, &info);
     WIMBLE_CHECK(result >= VK_SUCCESS, "vkBeginCommandBuffer failed, %s", result_name(result));
+}
+
+void VulkanCommandList::end_buffer(VkCommandBuffer commands) const {
+    const VkResult result = vk_->vkEndCommandBuffer(commands);
+    WIMBLE_CHECK(result >= VK_SUCCESS, "vkEndCommandBuffer failed, %s", result_name(result));
+}
+
+void VulkanCommandList::begin(VkCommandBuffer commands, VkCommandBuffer window_commands) {
+    commands_ = commands;
+    window_commands_ = window_commands;
+    copied_to_window_ = false;
+    begin_buffer(commands_);
     vk_->vkCmdResetQueryPool(commands_, device_->query_pool(), device_->slot() * max_queries, max_queries);
     write_timestamp(0);
     device_->bind_descriptors(commands_);
@@ -119,8 +129,7 @@ void VulkanCommandList::begin(VkCommandBuffer commands) {
 void VulkanCommandList::end() {
     WIMBLE_ASSERT(!in_render_pass_, "a render pass was not ended");
     write_timestamp(1);
-    const VkResult result = vk_->vkEndCommandBuffer(commands_);
-    WIMBLE_CHECK(result >= VK_SUCCESS, "vkEndCommandBuffer failed, %s", result_name(result));
+    end_buffer(commands_);
 }
 
 void VulkanCommandList::write_timestamp(u32 query) {
@@ -131,7 +140,7 @@ void VulkanCommandList::write_timestamp(u32 query) {
 
 void VulkanCommandList::copy_buffer(BufferHandle dest, u64 dest_offset, BufferHandle source, u64 source_offset,
                                     u64 bytes) {
-    WIMBLE_ASSERT(!in_render_pass_);
+    WIMBLE_ASSERT(can_record());
     WIMBLE_ASSERT(dest_offset + bytes <= device_->buffer_info(dest).bytes);
     WIMBLE_ASSERT(source_offset + bytes <= device_->buffer_info(source).bytes);
     const VkBufferCopy region{source_offset, dest_offset, bytes};
@@ -139,7 +148,7 @@ void VulkanCommandList::copy_buffer(BufferHandle dest, u64 dest_offset, BufferHa
 }
 
 void VulkanCommandList::copy_texture_to_buffer(BufferHandle dest, TextureHandle source) {
-    WIMBLE_ASSERT(!in_render_pass_);
+    WIMBLE_ASSERT(can_record());
     const TextureInfo& texture = device_->texture_info(source);
     const ReadbackLayout layout = readback_layout(texture.width, texture.height);
     WIMBLE_ASSERT(layout.bytes <= device_->buffer_info(dest).bytes, "readback buffer is too small");
@@ -156,7 +165,7 @@ void VulkanCommandList::copy_texture_to_buffer(BufferHandle dest, TextureHandle 
 void VulkanCommandList::copy_to_window(TextureHandle source) {
     const Swapchain& swapchain = device_->swapchain();
     WIMBLE_ASSERT(swapchain.exists(), "the device has no window");
-    WIMBLE_ASSERT(!in_render_pass_ && !copied_to_window_);
+    WIMBLE_ASSERT(can_record());
     const TextureInfo& texture = device_->texture_info(source);
     WIMBLE_CHECK(swapchain.has_size(texture.width, texture.height), "the image is %ux%u, not the size of the window",
                  texture.width, texture.height);
@@ -173,25 +182,28 @@ void VulkanCommandList::copy_to_window(TextureHandle source) {
     constexpr TextureScope present{VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_NONE,
                                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR};
     const VkImage window_image = swapchain.image();
-    barrier(image_barrier(window_image, VK_IMAGE_ASPECT_COLOR_BIT, acquired, copy_dest));
+    begin_buffer(window_commands_);
+    // source'u copy_source'a getiren geçiş ilk buffer'da. Gönderilme sırasında önce geldiği için bu kopyayı da kapsar.
+    barrier(window_commands_, image_barrier(window_image, VK_IMAGE_ASPECT_COLOR_BIT, acquired, copy_dest));
     VkImageCopy region{};
     region.srcSubresource = color_layer;
     region.dstSubresource = color_layer;
     region.extent = {texture.width, texture.height, 1};
-    vk_->vkCmdCopyImage(commands_, device_->image(source), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, window_image,
+    vk_->vkCmdCopyImage(window_commands_, device_->image(source), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, window_image,
                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-    barrier(image_barrier(window_image, VK_IMAGE_ASPECT_COLOR_BIT, copy_dest, present));
+    barrier(window_commands_, image_barrier(window_image, VK_IMAGE_ASPECT_COLOR_BIT, copy_dest, present));
+    end_buffer(window_commands_);
 }
 
-void VulkanCommandList::barrier(const VkImageMemoryBarrier2& image) {
+void VulkanCommandList::barrier(VkCommandBuffer commands, const VkImageMemoryBarrier2& image) const {
     VkDependencyInfo info{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     info.imageMemoryBarrierCount = 1;
     info.pImageMemoryBarriers = &image;
-    vk_->vkCmdPipelineBarrier2(commands_, &info);
+    vk_->vkCmdPipelineBarrier2(commands, &info);
 }
 
 void VulkanCommandList::transition(BufferHandle buffer, BufferUse before, BufferUse after) {
-    WIMBLE_ASSERT(!in_render_pass_);
+    WIMBLE_ASSERT(can_record());
     const BufferScope from = scope_of(before);
     const BufferScope to = scope_of(after);
     VkBufferMemoryBarrier2 buffer_barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
@@ -210,15 +222,15 @@ void VulkanCommandList::transition(BufferHandle buffer, BufferUse before, Buffer
 }
 
 void VulkanCommandList::transition(TextureHandle texture, TextureUse before, TextureUse after) {
-    WIMBLE_ASSERT(!in_render_pass_);
+    WIMBLE_ASSERT(can_record());
     WIMBLE_ASSERT(after != TextureUse::undefined);
     const bool is_depth = device_->texture_info(texture).format == Format::d32;
     const VkImageAspectFlags aspect = is_depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
-    barrier(image_barrier(device_->image(texture), aspect, scope_of(before), scope_of(after)));
+    barrier(commands_, image_barrier(device_->image(texture), aspect, scope_of(before), scope_of(after)));
 }
 
 void VulkanCommandList::begin_render_pass(const RenderPassDesc& pass) {
-    WIMBLE_ASSERT(!in_render_pass_, "render passes cannot be nested");
+    WIMBLE_ASSERT(can_record(), "render passes cannot be nested or follow copy_to_window");
     const TextureInfo& color = device_->texture_info(pass.color.texture);
     WIMBLE_ASSERT(color.format != Format::d32);
     VkRenderingAttachmentInfo color_attachment =
@@ -292,14 +304,14 @@ void VulkanCommandList::draw_indexed(u32 index_count, u32 instance_count) {
 }
 
 u32 VulkanCommandList::begin_zone(const char* name) {
-    WIMBLE_ASSERT(!in_render_pass_);
+    WIMBLE_ASSERT(can_record());
     const u32 zone = device_->open_zone(name);
     write_timestamp(zone_begin_query(zone));
     return zone;
 }
 
 void VulkanCommandList::end_zone(u32 zone) {
-    WIMBLE_ASSERT(!in_render_pass_);
+    WIMBLE_ASSERT(can_record());
     device_->close_zone(zone);
     write_timestamp(zone_end_query(zone));
 }

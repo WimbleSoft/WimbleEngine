@@ -45,6 +45,8 @@ public:
     [[nodiscard]] ID3D12QueryHeap* query_heap() const { return query_heap_.get(); }
     [[nodiscard]] ID3D12Resource* query_results() const { return query_results_.get(); }
     [[nodiscard]] const Swapchain& swapchain() const { return swapchain_; }
+    // Başarısızlıkta aygıt kaybının nedenini yazıp durur.
+    void require(HRESULT result, const char* operation) const;
 
 private:
     struct DescriptorHeap {
@@ -88,7 +90,6 @@ private:
     void wait_for_frame(u64 finished);
     void finish_frame(u64 finished);
     void release_resource(const RetiredResource& retired);
-    void require(HRESULT result, const char* operation) const;
 
     ComPtr<IDXGIFactory6> factory_;
     ComPtr<IDXGIAdapter1> adapter_;

@@ -8,8 +8,8 @@ using test::Pixel;
 
 namespace {
 
-Image draw_triangle_scene(gpu::Api api, u32 width, u32 height) {
-    const test::GpuScope device(gpu::DeviceDesc{.api = api});
+Image draw_triangle_scene(gpu::Api api, u32 adapter, u32 width, u32 height) {
+    const test::GpuScope device(gpu::DeviceDesc{.api = api, .adapter = adapter});
     const gpu::TextureHandle target = test::create_color_target(*device, width, height, {0.02f, 0.03f, 0.05f, 1.0f});
     viewer::TriangleScene scene;
     REQUIRE(scene.init(*device));
@@ -19,19 +19,17 @@ Image draw_triangle_scene(gpu::Api api, u32 width, u32 height) {
     });
 }
 
-} // namespace
-
-TEST_CASE(gpu_triangle_scene_is_the_same_on_both_apis) {
-    const Image dx12 = draw_triangle_scene(gpu::Api::dx12, 1280, 720);
-    const Image vulkan = draw_triangle_scene(gpu::Api::vulkan, 1280, 720);
+void require_same_on_both_apis(u32 adapter) {
+    const Image dx12 = draw_triangle_scene(gpu::Api::dx12, adapter, 1280, 720);
+    const Image vulkan = draw_triangle_scene(gpu::Api::vulkan, adapter, 1280, 720);
     // İki boş görüntü de aynı olurdu.
     REQUIRE_GT(test::largest_difference(dx12.at(640, 450), dx12.at(0, 0)), 50);
     test::require_similar(dx12, vulkan);
 }
 
-TEST_CASE(gpu_triangle_scene_draws_the_expected_pixels) {
+void require_expected_pixels(u32 adapter) {
     for (const gpu::Api api : test::gpu_apis) {
-        const test::GpuScope device(gpu::DeviceDesc{.api = api});
+        const test::GpuScope device(gpu::DeviceDesc{.api = api, .adapter = adapter});
         constexpr u32 size = 64;
         const gpu::TextureHandle target = test::create_color_target(*device, size, size, {0.0f, 0.0f, 0.0f, 1.0f});
         viewer::TriangleScene scene;
@@ -61,5 +59,22 @@ TEST_CASE(gpu_triangle_scene_draws_the_expected_pixels) {
                 REQUIRE(test::is_near(image.at(x, y), 0, 0, 0, 0));
             }
         }
+    }
+}
+
+} // namespace
+
+TEST_CASE(gpu_triangle_scene_is_the_same_on_both_apis) {
+    require_same_on_both_apis(0);
+}
+
+TEST_CASE(gpu_triangle_scene_draws_the_expected_pixels) {
+    require_expected_pixels(0);
+}
+
+TEST_CASE(gpu_triangle_scene_is_drawn_by_the_second_adapter) {
+    if (test::has_second_adapter()) {
+        require_same_on_both_apis(1);
+        require_expected_pixels(1);
     }
 }

@@ -5,6 +5,7 @@
 #include <chrono>
 #include <string>
 #include <thread>
+#include <vector>
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -33,6 +34,17 @@ WindowSize client_size(const Window& window) {
 void require_size(WindowSize actual, u32 width, u32 height) {
     REQUIRE_EQ(actual.width, width);
     REQUIRE_EQ(actual.height, height);
+}
+
+// Pencere yordamının yutmayıp Windows'a bıraktığı sistem komutları.
+std::vector<WPARAM> g_system_commands;
+
+LRESULT CALLBACK record_system_command(int code, WPARAM wparam, LPARAM lparam) {
+    if (code == HCBT_SYSCOMMAND) {
+        g_system_commands.push_back(wparam & 0xFFF0);
+        return 1; // komut çalışmaz, yoksa menü testi bekletirdi
+    }
+    return CallNextHookEx(nullptr, code, wparam, lparam);
 }
 
 } // namespace
@@ -79,6 +91,28 @@ TEST_CASE(window_reports_escape_only) {
     REQUIRE(PostMessageW(handle_of(window), WM_KEYDOWN, VK_ESCAPE, 0) != 0);
     REQUIRE(window.poll_events().escape_pressed);
     REQUIRE(!window.poll_events().escape_pressed);
+}
+
+// Tuşların kendisi gönderilmez: Windows Alt+F4'ü bu pencereye değil, o an öndeki pencereye yollardı.
+TEST_CASE(window_ignores_the_menu_keys) {
+    Window window;
+    open_hidden(window, {320, 200});
+    const HWND handle = handle_of(window);
+    g_system_commands.clear();
+    const HHOOK hook = SetWindowsHookExW(WH_CBT, record_system_command, nullptr, GetCurrentThreadId());
+    REQUIRE(hook != nullptr);
+    SendMessageW(handle, WM_SYSCOMMAND, SC_KEYMENU, 0); // Alt ya da F10
+    SendMessageW(handle, WM_SYSCOMMAND, SC_KEYMENU, 'f');
+    REQUIRE_EQ(g_system_commands.size(), 0);
+    SendMessageW(handle, WM_SYSCOMMAND, SC_KEYMENU, ' '); // Alt+Boşluk
+    SendMessageW(handle, WM_SYSCOMMAND, SC_CLOSE, 0);     // Alt+F4
+    REQUIRE(UnhookWindowsHookEx(hook) != 0);
+    REQUIRE_EQ(g_system_commands.size(), 2);
+    REQUIRE_EQ(g_system_commands[0], SC_KEYMENU);
+    REQUIRE_EQ(g_system_commands[1], SC_CLOSE);
+
+    SendMessageW(handle, WM_SYSCOMMAND, SC_CLOSE, 0);
+    REQUIRE(window.poll_events().close_requested);
 }
 
 TEST_CASE(window_reports_size_changes) {

@@ -16,6 +16,7 @@ public:
                              u64 bytes) = 0;
     // dest'in başına, readback_layout düzeninde. source copy_source kullanımında olmalı.
     virtual void copy_texture_to_buffer(BufferHandle dest, TextureHandle source) = 0;
+    // Listenin son komutu olmalı: kopya ekranı bekleyebilir, arkasından gelen iş de beklerdi. GPU süresine girmez.
     // Karede en çok bir kez. source copy_source kullanımında ve pencereye son bildirilen boyda olmalı.
     // Ekrana end_frame verir. Pencere o an görüntü kabul etmiyorsa kopya sessizce atlanabilir.
     virtual void copy_to_window(TextureHandle source) = 0;
@@ -86,6 +87,8 @@ public:
 
     // Son begin_frame'in numarası, ilk kare 1.
     [[nodiscard]] virtual u64 frame() const = 0;
+    // Ekrana verilmiş kareler, copy_to_window'un atlandığı kareler sayılmaz.
+    [[nodiscard]] virtual u64 presented_frames() const = 0;
     // Son begin_frame'den beri GPU'yu ve ekranı beklemekle geçen süre.
     [[nodiscard]] virtual u64 wait_ns() const = 0;
     // Karenin sonucu okunmadıysa ya da üstüne yazıldıysa null. N. karenin begin_frame'inden sonra N - 2,

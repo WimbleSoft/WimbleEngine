@@ -88,7 +88,8 @@ private:
 
     VkSemaphore frame_semaphore_ = VK_NULL_HANDLE; // timeline, değeri GPU'da biten son kare
     VkCommandPool command_pools_[frames_in_flight] = {};
-    VkCommandBuffer command_buffers_[frames_in_flight] = {};
+    // İlki sahnenin, ikincisi pencereye kopyanın.
+    VkCommandBuffer command_buffers_[frames_in_flight][2] = {};
     VulkanCommandList list_;
     bool list_used_ = false; // açık karede
 

@@ -61,6 +61,7 @@ public:
     [[nodiscard]] const void* readback_data(BufferHandle buffer) const final;
     [[nodiscard]] UploadAllocation allocate_upload(usize bytes, usize alignment) final;
     [[nodiscard]] u64 frame() const final { return frame_; }
+    [[nodiscard]] u64 presented_frames() const final { return presented_frames_; }
     [[nodiscard]] u64 wait_ns() const final { return wait_ns_; }
     [[nodiscard]] const GpuTimings* gpu_timings(u64 finished) const final;
     [[nodiscard]] const AdapterInfo& info() const final { return info_; }
@@ -114,6 +115,7 @@ protected:
     // ticks karenin query_count() zaman damgası, yalnızca karede komut listesi alındıysa okunur.
     void store_timings(u64 finished, const u64* ticks, f64 ns_per_tick);
     void mark_commands_recorded() { recording_[slot()].has_commands = true; }
+    void mark_presented() { ++presented_frames_; }
     // completed bitmiş son kare. Sıradaki kaynağın yerini boşaltır, false ise bırakılacak bir şey kalmadı.
     [[nodiscard]] bool next_retired(u64 completed, RetiredResource& resource);
 
@@ -149,6 +151,7 @@ private:
     u32 retired_count_ = 0;
 
     u64 frame_ = 0;
+    u64 presented_frames_ = 0;
     u64 wait_ns_ = 0;
     bool frame_open_ = false;
     Recording recording_[frames_in_flight];
