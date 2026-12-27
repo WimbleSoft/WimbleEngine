@@ -37,6 +37,10 @@ bool TriangleScene::init(gpu::Device& device) {
     return pipeline_.valid() && vertices_.valid();
 }
 
+bool TriangleScene::resize(u32, u32) {
+    return true;
+}
+
 u64 TriangleScene::advance(u32) {
     return 0;
 }

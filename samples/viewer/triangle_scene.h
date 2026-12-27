@@ -8,6 +8,7 @@ namespace wimble::viewer {
 class TriangleScene final : public Scene {
 public:
     [[nodiscard]] bool init(gpu::Device& device) override;
+    [[nodiscard]] bool resize(u32 width, u32 height) override;
     [[nodiscard]] u64 advance(u32 steps) override;
     [[nodiscard]] u64 record(gpu::CommandList& list, gpu::TextureHandle target) override;
 

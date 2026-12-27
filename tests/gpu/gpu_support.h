@@ -91,5 +91,9 @@ template <class Record>
 // Doğrusal değerin sRGB baytı.
 [[nodiscard]] int srgb_byte(f64 linear);
 [[nodiscard]] bool is_near(Pixel pixel, int r, int g, int b, int tolerance);
+// Kanal farklarının en büyüğü.
+[[nodiscard]] int largest_difference(Pixel a, Pixel b);
+// Sözleşme: piksellerin en az %99,9'unda kanal farkı en çok 2.
+void require_similar(const Image& a, const Image& b);
 
 } // namespace wimble::test

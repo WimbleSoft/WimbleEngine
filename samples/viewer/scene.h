@@ -9,6 +9,8 @@ namespace wimble::viewer {
 class Scene {
 public:
     [[nodiscard]] virtual bool init(gpu::Device& device) = 0;
+    // Hedefin boyu. İlk kareden önce ve her değişiklikte, kareler arasında çağrılır. Kaynak kurulamazsa false.
+    [[nodiscard]] virtual bool resize(u32 width, u32 height) = 0;
     // 1/60 saniyelik adımlar. Kamera da toplam adım sayısından hesaplanır. Simülasyonun süresini döner, ns.
     [[nodiscard]] virtual u64 advance(u32 steps) = 0;
     // Açık karede çağrılır. target color_target kullanımında gelir ve öyle kalır, önceki içeriği yoktur.

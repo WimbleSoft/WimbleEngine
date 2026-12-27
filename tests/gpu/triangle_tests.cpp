@@ -2,9 +2,6 @@
 #include "support/test.h"
 #include "viewer/triangle_scene.h"
 
-#include <algorithm>
-#include <cstdlib>
-
 using namespace wimble;
 using test::Image;
 using test::Pixel;
@@ -22,24 +19,14 @@ Image draw_triangle_scene(gpu::Api api, u32 width, u32 height) {
     });
 }
 
-int largest_difference(Pixel a, Pixel b) {
-    return std::max({std::abs(a.r - b.r), std::abs(a.g - b.g), std::abs(a.b - b.b), std::abs(a.a - b.a)});
-}
-
 } // namespace
 
 TEST_CASE(gpu_triangle_scene_is_the_same_on_both_apis) {
     const Image dx12 = draw_triangle_scene(gpu::Api::dx12, 1280, 720);
     const Image vulkan = draw_triangle_scene(gpu::Api::vulkan, 1280, 720);
     // İki boş görüntü de aynı olurdu.
-    REQUIRE_GT(largest_difference(dx12.at(640, 450), dx12.at(0, 0)), 50);
-    REQUIRE_EQ(dx12.pixels.size(), vulkan.pixels.size());
-    usize different = 0;
-    for (usize i = 0; i < dx12.pixels.size(); ++i) {
-        different += largest_difference(dx12.pixels[i], vulkan.pixels[i]) > 2 ? 1 : 0;
-    }
-    // Sözleşme: piksellerin en az %99,9'unda kanal farkı en çok 2.
-    REQUIRE_LE(different * 1000, dx12.pixels.size());
+    REQUIRE_GT(test::largest_difference(dx12.at(640, 450), dx12.at(0, 0)), 50);
+    test::require_similar(dx12, vulkan);
 }
 
 TEST_CASE(gpu_triangle_scene_draws_the_expected_pixels) {

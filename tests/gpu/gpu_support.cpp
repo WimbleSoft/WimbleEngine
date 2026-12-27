@@ -1,5 +1,6 @@
 #include "gpu/gpu_support.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -49,6 +50,19 @@ int srgb_byte(f64 linear) {
 bool is_near(Pixel pixel, int r, int g, int b, int tolerance) {
     return std::abs(pixel.r - r) <= tolerance && std::abs(pixel.g - g) <= tolerance &&
            std::abs(pixel.b - b) <= tolerance && pixel.a == 255;
+}
+
+int largest_difference(Pixel a, Pixel b) {
+    return std::max({std::abs(a.r - b.r), std::abs(a.g - b.g), std::abs(a.b - b.b), std::abs(a.a - b.a)});
+}
+
+void require_similar(const Image& a, const Image& b) {
+    REQUIRE_EQ(a.pixels.size(), b.pixels.size());
+    usize different = 0;
+    for (usize i = 0; i < a.pixels.size(); ++i) {
+        different += largest_difference(a.pixels[i], b.pixels[i]) > 2 ? 1 : 0;
+    }
+    REQUIRE_LE(different * 1000, a.pixels.size());
 }
 
 } // namespace wimble::test

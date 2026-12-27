@@ -1,3 +1,5 @@
+#include "crowd/simulation.h"
+#include "viewer/crowd_scene.h"
 #include "viewer/scene.h"
 #include "viewer/triangle_scene.h"
 #include "wimble/core/file.h"
@@ -25,7 +27,7 @@ constexpr u64 step_ns = 1'000'000'000 / 60;
 constexpr u32 max_steps_per_frame = 4;
 constexpr u64 warmup_frames = 60; // istatistiğe yazılmaz
 constexpr u64 title_period_ns = 1'000'000'000;
-constexpr gpu::Color clear_color{0.02f, 0.03f, 0.05f, 1.0f};
+constexpr gpu::Color triangle_background{0.02f, 0.03f, 0.05f, 1.0f};
 
 struct Options {
     gpu::Api api = gpu::Api::dx12;
@@ -65,7 +67,7 @@ bool parse_value(std::string_view name, const char* text, Options& options) {
         return value == "triangle" || value == "crowd";
     }
     if (name == "--agents") {
-        return parse_number(text, 1, 10'000'000, options.agents);
+        return parse_number(text, 1, crowd::Simulation::max_agents, options.agents);
     }
     if (name == "--threads") {
         return parse_number(text, 1, JobSystem::max_workers, options.threads);
@@ -307,7 +309,7 @@ private:
     u64 pending_ns_ = 0;
 };
 
-gpu::TextureHandle create_target(gpu::Device& device, WindowSize size) {
+gpu::TextureHandle create_target(gpu::Device& device, WindowSize size, gpu::Color clear_color) {
     return device.create_texture({.width = size.width,
                                   .height = size.height,
                                   .format = gpu::Format::rgba8_srgb,
@@ -341,7 +343,7 @@ bool write_capture(gpu::Device& device, gpu::TextureHandle target, WindowSize si
                      scratch);
 }
 
-int run(const Options& options, viewer::Scene& scene) {
+int run(const Options& options, viewer::Scene& scene, usize upload_bytes, gpu::Color clear_color) {
     enable_dpi_awareness();
     // Aygıttan önce: pencere ondan sonra kapanmalı.
     Window window;
@@ -355,14 +357,15 @@ int run(const Options& options, viewer::Scene& scene) {
     gpu::DeviceOwner device;
     if (!device.init({.api = options.api,
                       .adapter = options.adapter,
+                      .upload_bytes = upload_bytes,
                       .window = window.native_handle(),
                       .window_width = size.width,
                       .window_height = size.height,
                       .vsync = options.vsync}) ||
-        !scene.init(*device)) {
+        !scene.init(*device) || !scene.resize(size.width, size.height)) {
         return 1;
     }
-    gpu::TextureHandle target = create_target(*device, size);
+    gpu::TextureHandle target = create_target(*device, size, clear_color);
     if (!target.valid()) {
         return 1;
     }
@@ -397,8 +400,8 @@ int run(const Options& options, viewer::Scene& scene) {
                 size = window.size();
                 device->destroy(target);
                 device->resize_window(size.width, size.height);
-                target = create_target(*device, size);
-                if (!target.valid()) {
+                target = create_target(*device, size, clear_color);
+                if (!target.valid() || !scene.resize(size.width, size.height)) {
                     return 1;
                 }
             }
@@ -476,9 +479,11 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (options.scene == "crowd") {
-        log_error("the crowd scene is not implemented yet, use --scene triangle");
-        return 2;
+        JobSystem jobs;
+        jobs.init({.worker_count = options.threads});
+        viewer::CrowdScene scene(jobs, options.agents);
+        return run(options, scene, viewer::CrowdScene::upload_bytes(options.agents), viewer::CrowdScene::sky_color);
     }
     viewer::TriangleScene scene;
-    return run(options, scene);
+    return run(options, scene, gpu::DeviceDesc{}.upload_bytes, triangle_background);
 }

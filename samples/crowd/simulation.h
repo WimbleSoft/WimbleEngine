@@ -27,6 +27,9 @@ public:
     // jobs'un bir worker'ından.
     void step();
 
+    // Alanın kenarı, metre. spawn'dan sonra.
+    [[nodiscard]] f32 side() const { return side_; }
+
     // Son adımın süreleri, system < system_count.
     [[nodiscard]] SystemTimes system_times(u32 system) const;
 
@@ -45,6 +48,7 @@ private:
     Schedule schedule_;
     SystemId systems_[system_count] = {};
     u32 agent_count_ = 0;
+    f32 side_ = 0.0f;
 };
 
 } // namespace wimble::crowd

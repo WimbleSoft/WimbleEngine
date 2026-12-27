@@ -139,6 +139,7 @@ void Simulation::spawn(u32 agent_count) {
                  max_agents);
     agent_count_ = agent_count;
     const f32 side = std::sqrt(static_cast<f32>(2 * agent_count));
+    side_ = side;
 
     // Satır sırası ajan numarası sırasıdır ve öyle kalır: ızgara ile durum özeti buna dayanır.
     for (u32 i = 0; i < agent_count; ++i) {
