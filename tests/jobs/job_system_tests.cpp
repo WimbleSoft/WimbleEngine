@@ -726,10 +726,28 @@ TEST_CASE(jobs_counter_is_reused_by_another_waiter) {
     }
 }
 
+// Tek uyandırma da kilitlenmezdi: uyanan, kuyrukta iş görünce uyandırmayı devreder. Ama işler sırayla başlardı.
+TEST_CASE(jobs_parallel_for_wakes_all_its_helpers_itself) {
+    constexpr u32 turns = 200;
+    test::JobScope jobs(JobSystemDesc{.worker_count = 8, .spin_ns = 0, .pin_workers = false});
+    for (u32 turn = 0; turn < turns; ++turn) {
+        jobs.wait_until_others_sleep();
+        std::atomic<u32> started{0};
+        jobs->parallel_for(4, 1, [&started](usize, usize, u32) { meet(started, 4); });
+        test::progress();
+    }
+    // Çağıran iki yarı gönderir, [2, 4) ve [1, 2), üçüncüyü ilkini alan gönderir.
+    REQUIRE_EQ(jobs->snapshot(0).stats.wakes, u64{turns} * 2);
+}
+
 // Boştakiler de bekleyen de dönme süresi dolmadığı için uyumaz, bu yüzden kimse uyandırma çağrısı yapmamalı.
 TEST_CASE(jobs_awake_workers_need_no_wake_call) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 4, .spin_ns = 60'000'000'000});
     for (int turn = 0; turn < 200; ++turn) {
+        // submit ile parallel_for'un gönderme yolları ayrı, ikisi de sınanır.
+        JobCounter counter;
+        jobs->submit(&counter, [](u32) {});
+        jobs->wait(counter);
         jobs->parallel_for(100, 1, [](usize, usize, u32) {});
     }
     REQUIRE_EQ(jobs.total_stats().sleeps, 0);
