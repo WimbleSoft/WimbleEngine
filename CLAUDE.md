@@ -4,10 +4,13 @@ Sıfırdan yazılan, üretim seviyesinde bir 3D oyun motoru. Bu dosya 27 Aralık
 
 ## Durum
 
-- 27 Aralık 2026: Fatih C++'ı seçti ve 1. aşamayı başlattı. İşin sözleşmesi: `docs/asama-1.md`.
+- 27 Aralık 2026: Fatih C++'ı seçti, 1. aşama bitti. Ne elde edildiği, ne harcandığı ve bilinen sınırlar: `docs/asama-1-sonuc.md`. Kodun uyduğu sözleşme: `docs/asama-1.md`.
+- Kod `claude/stage-1` dalında, `main`'e henüz birleştirilmedi.
 - 2. aşama onaylanmadı. Yeni bir aşamaya Fatih "başla" demeden geçme.
 - Bir program ya da kütüphane indirmeden önce Fatih'e sor.
 - Kurulu: Visual Studio 2026 C++ (MSVC 14.52), Windows SDK 10.0.26100, Git. CMake 4.3 ve Ninja Visual Studio'nun içinde, PATH'te değil. Kurulu değil: Vulkan SDK (2. aşamada gerekecek).
+- `.tools/` (git'e girmez): Godot 4.8, dışa aktarma şablonu ve godot-cpp. Yalnızca `bench/godot/run.ps1` kullanıyor.
+- Derleme ve test: `tools/build.ps1 -Preset release -Test`. Diğer preset'ler `debug`, `asan`, `stress`.
 
 ## Fatih'in kararları
 
@@ -53,7 +56,7 @@ Bunları Claude önerdi, Fatih henüz onaylamadı. Varsayılan alınıyorlar, 27
 
 | Aşama | İçerik | Süre tahmini | API karşılığı |
 |---|---|---|---|
-| 1 | Bellek, job system, ECS, Godot ile karşılaştırma | Aynı gün | 5-18 $ |
+| 1 (bitti) | Bellek, job system, ECS, Godot ile karşılaştırma | Tahmin aynı gün, gerçek 5 saat 45 dakika | Tahmin 5-18 $, gerçek 24 $ kredi ve plan limitinden 260 $'lık token |
 | 2 | Pencere, grafik arayüzü, Vulkan ve DX12 ile ilk görüntü | Birkaç akşam | 10-35 $ |
 | 3 | Açık dünya demosu: dünya yükleme, kalabalık, animasyon, fizik, aydınlatma | 1-2 ay | 50-175 $ |
 | 4 | Üretim seviyesi: editör, asset pipeline, farklı ekran kartları, optimizasyon | En az bir yıl | 200-1.050 $ |
@@ -61,13 +64,15 @@ Bunları Claude önerdi, Fatih henüz onaylamadı. Varsayılan alınıyorlar, 27
 
 - Lumen'le ilk karşılaştırma başlangıçtan 3-6 hafta sonra.
 - Süreler haftada 4-5 akşam ve akşamda 3 test turu varsayıyor.
-- Bunların hepsi tahmin. 1. aşama bitince gerçek süre ve token kullanımıyla tabloyu güncelle.
+- 2. aşama ve sonrası tahmin. Bir aşama bitince gerçek süre ve token kullanımıyla tabloyu güncelle.
+- 1. aşamada kodu yazdırmak tahminin üst sınırının 1,3 katına mal oldu. Planlama, inceleme ve doğrulama API fiyatıyla bunun yaklaşık 11 katı tuttu ve plan limitinden düştü. Sonraki aşamaların rakamları buna göre düzeltilmedi, aşama başlarken yeniden hesapla.
 
 ## Kredi ve token
 
 - Etkileşimli oturum Ultra limitinden harcar, API kredisi orada geçmez.
 - `claude -p`, krediye bağlı Console organizasyonunun API anahtarıyla çalışınca krediden harcar. Uzun ve tarifi net işleri buna ver: testleriyle bir modül, bir benchmark'ı hızlandırma, gece kod taraması.
 - Her `claude -p` çalıştırmasına `--max-budget-usd` ile üst sınır koy.
+- İşler medium eforla çalışıyor. 1. aşamada yetti: on iki işin dokuzu ilk seferde derlendi ve testleri geçti. Fatih'in kararı: kod zayıf kalırsa max efor ve UltraCode. Zayıf olup olmadığını bağımsız inceleme söyler.
 - `claude -p` işlerini Fatih'e girdirme. `.claude-runner\inbox` klasörüne iş dosyası bırak, Windows oturumu açılınca arka planda başlayan çalıştırıcı işler. Biçim: `tools/claude-runner/README.md`. Çalıştırıcıyı Claude başlatmaz, çünkü masaüstü uygulamasından başlayan işler krediden düşmüyor.
 - API anahtarı çalıştırıcı için Fatih'in bilgisayarında Windows şifrelemesiyle saklanır, anahtarı yalnızca Fatih girer. Depoya, bu dosyaya ya da sohbete yazılmaz. Claude anahtar dosyasını açmaz.
 - Kullanılmayan kredi her fatura döneminin sonunda silinir.
