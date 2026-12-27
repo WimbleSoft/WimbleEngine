@@ -29,9 +29,35 @@
 - Private bellek ajanlar oluşturulmadan hemen önce ve son ölçülen adımdan sonra okunur. Raporda taban ve ajan başına fark ayrı sütundur.
 - İki program aynı çekirdek maskesi ve aynı thread sayısıyla başlatılır (Godot'da `threading/worker_pool/max_threads`). Her çalıştırmadan önce 1 saniyelik toplam CPU yükü ölçülüp sonuçla birlikte yazılır.
 
+## Çıktı biçimi
+
+Bütün sürümler aynı iki dosyayı yazar, özetleri tek bir betik çıkarır.
+
+**Sonuç, JSON:**
+
+| Alan | Anlamı |
+|---|---|
+| `variant` | `wimble`, `nodes_gd`, `nodes_cpp`, `manager_gd`, `servers_cpp` |
+| `agents`, `threads` | İstenen ajan ve thread sayısı |
+| `warmup_steps` | 60 |
+| `steps_done` | Tamamlanan adım sayısı. 360'tan azsa süre sınırına takılmıştır. |
+| `step_ns` | 61. adımdan başlayarak her adımın süresi, sırayla, nanosaniye |
+| `serial_ns` | Yalnızca `servers_cpp`: aynı adımların tek thread'de çalışan kısmı |
+| `cpu_cycles` | Ölçülen adımlar boyunca `QueryProcessCycleTime` farkı |
+| `cycles_per_second` | Meşgul bir thread'de ölçülen çevrim hızı |
+| `private_base_bytes`, `private_end_bytes` | Ajanlardan hemen önce ve son ölçülen adımdan sonra private bellek |
+| `process_mask` | Sürecin çekirdek maskesi, `"0xFFFF"` biçiminde metin |
+| `release_build` | Yayın derlemesi mi |
+
+Ortanca, p99 ve en düşük değer programlarda hesaplanmaz, ham `step_ns` yazılır.
+
+**Durum, ikili:** 60. adımdan sonra, ölçülen bölgenin dışında. Ajan sırasıyla 20 baytlık kayıtlar, little-endian: `f32 x, f32 z, f32 hedef_x, f32 hedef_z, u32 hedef_sayacı`.
+
+**Çekirdek maskesi:** 1 ve 8 thread'de `0xFFFF` (birinci L3 grubu), 16 ve 32 thread'de `0xFFFFFFFF`. Tek thread'li sürümler `wimble`'ın 1 thread'iyle ve en hızlı haliyle karşılaştırılır.
+
 ## Geçerlilik
 
-60. adımdan sonra, ölçülen bölgenin dışında, her sürüm ajanların x, z, hedef x, hedef z ve hedef sayacını ikili dosyaya yazar (little-endian, ajan sırasıyla). `wimble` ile karşılaştırma yalnızca şu iki koşulda geçerlidir:
+Her sürümün durum dosyası `wimble`'ınkiyle karşılaştırılır. Süre karşılaştırması yalnızca şu iki koşulda geçerlidir:
 
 - Ajanların en çok %1'i x ya da z'de 1 mm'den fazla sapar.
 - Her ajanın hedef sayacı aynı, hedef noktası 1 mm içinde aynı.
