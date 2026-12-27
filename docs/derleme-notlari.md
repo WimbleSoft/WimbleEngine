@@ -59,4 +59,5 @@ Araçlar: cl 19.52.37032 (MSVC 14.52.37025), CMake 4.3.1, Ninja 1.13.2, Windows 
 - `atomic_thread_fence(seq_cst)` yaklaşık 3,7 ns, `_mm_pause` yaklaşık 12 ns. `WakeByAddressSingle`, kimse uyumuyorsa 4 ns, uyuyan varsa çağırana 1-7 us.
 - `GetProcessTimes` 15,6 ms adımlarla ilerliyor, kısa ölçümde kullanılmaz.
 - Yeni derlenen bir program ilk çalıştırmada dakikalarca başlamayabilir (bir kez 7 dakika görüldü), büyük olasılıkla Kaspersky taramasından. Süreç hiç işlemci kullanmaz ve kapatılamaz, sonra kendiliğinden başlar. Aynı dosyanın sonraki çalıştırmaları gecikmez.
+- Kaspersky yeni derlenen bir programı yanlışlıkla zararlı sayıp silebilir. Bir kez görüldü: incelemedeki bir deneme programı `VHO:Trojan.Win32.Agentb.gen` adıyla silindi, aynı kaynağın diğer üç derlemesine dokunulmadı. Belirtisi: derleme başarılı, ilk çalıştırma "Permission denied" veriyor, sonra dosya yok. Kaspersky ayarlarını Claude değiştirmez, bir klasörü hariç tutmaya Fatih karar verir.
 - Masaüstünde boştaki arka plan yükü %5 ile %45 arasında değişiyor. Süreler yük yokken ve birkaç kez ölçülmeli.
