@@ -44,7 +44,11 @@ struct WorkerSnapshot {
 // sistemin worker'larından çağrılır, başka thread WIMBLE_CHECK ile durur.
 //
 // Kuyruk doluysa iş submit'in içinde çalışır. Bu yüzden gönderen, işin ihtiyaç duyduğu bir kilidi tutamaz ve iş,
-// gönderenin sonradan yapacağı bir şeyi bekleyemez. wait, aynı thread'de başka işleri de çalıştırır.
+// gönderenin sonradan yapacağı bir şeyi bekleyemez.
+//
+// Bir iş yalnızca kendi gönderdiği işleri ve onların gönderdiklerini bekler, başka bağımlılıklar TaskGraph ile
+// kurulur. wait başka işleri aynı yığında çalıştırır; onlardan biri altta askıda duran bir işi beklerse ikisi de
+// bitmez. Denetimli derlemede bu, assert ile durur.
 class JobSystem {
 public:
     static constexpr u32 max_workers = 64;
@@ -96,6 +100,7 @@ public:
 
 private:
     struct Worker;
+    struct RangeSet;
     using RangeFunction = void (*)(const void* context, usize begin, usize end, u32 worker);
     enum class SleepResult : u8 { job, claimed, released };
 
@@ -116,9 +121,13 @@ private:
 
     void submit_job(Job& job);
     [[nodiscard]] bool try_submit_job(const Job& job);
+    // İşlerin hepsi counter'ı taşır. Kuyruğa sığmayanlar burada çalışır.
+    void submit_batch(JobCounter& counter, Job* jobs, u32 count);
     void run_ranges(usize count, usize grain, RangeFunction function, const void* context);
+    void run_chunks(RangeSet* set, usize first, usize last, u32 worker);
 
     [[nodiscard]] Worker& current_worker() const;
+    static void call_function(Worker& worker, Job& job);
     void execute(Worker& worker, Job& job);
     [[nodiscard]] StealResult search(Worker& worker, Job& job);
     [[nodiscard]] bool next_job(Worker& worker, JobCounter* counter, Job& job);

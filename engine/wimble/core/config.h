@@ -1,5 +1,8 @@
 #pragma once
 
+#include "wimble/core/types.h"
+
+#include <atomic>
 #include <emmintrin.h>
 
 #define WIMBLE_STRINGIZE_IMPL(x) #x
@@ -38,5 +41,22 @@ namespace wimble {
 inline void cpu_relax() {
     _mm_pause();
 }
+
+// Düz bir kelimeye relaxed atomik erişim. libc++ std::atomic_ref'i ancak LLVM 19 ile getirdi.
+#if defined(__cpp_lib_atomic_ref)
+[[nodiscard]] inline u64 load_relaxed(u64& word) {
+    return std::atomic_ref<u64>(word).load(std::memory_order_relaxed);
+}
+inline void store_relaxed(u64& word, u64 value) {
+    std::atomic_ref<u64>(word).store(value, std::memory_order_relaxed);
+}
+#else
+[[nodiscard]] inline u64 load_relaxed(u64& word) {
+    return __atomic_load_n(&word, __ATOMIC_RELAXED);
+}
+inline void store_relaxed(u64& word, u64 value) {
+    __atomic_store_n(&word, value, __ATOMIC_RELAXED);
+}
+#endif
 
 } // namespace wimble

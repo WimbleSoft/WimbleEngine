@@ -1,6 +1,7 @@
 #pragma once
 
 #include "wimble/core/assert.h"
+#include "wimble/core/config.h"
 #include "wimble/core/race_point.h"
 #include "wimble/core/types.h"
 #include "wimble/jobs/job.h"
@@ -23,7 +24,7 @@ class JobDeque {
 public:
     static constexpr usize words_per_slot = sizeof(Job) / sizeof(u64);
 
-    // Kelimelere yalnızca atomic_ref ile erişilir: sarılan yuva, geride kalmış bir hırsız okurken yazılabilir.
+    // Kelimelere yalnızca load_relaxed ve store_relaxed ile erişilir: sarılan yuva, geride kalmış bir hırsız okurken yazılabilir.
     // Düz u64 olduğu için kurulumda dokunulması gerekmez, kullanılmayan sayfalar boş kalır.
     struct alignas(64) Slot {
         u64 words[words_per_slot];
@@ -122,7 +123,7 @@ private:
         std::memcpy(words, &job, sizeof(Job));
         u64* const target = slot_words(index);
         for (usize i = 0; i < words_per_slot; ++i) {
-            std::atomic_ref<u64>(target[i]).store(words[i], std::memory_order_relaxed);
+            store_relaxed(target[i], words[i]);
         }
     }
 
@@ -130,13 +131,13 @@ private:
         u64 words[words_per_slot];
         u64* const source = slot_words(index);
         for (usize i = 0; i < words_per_slot; ++i) {
-            words[i] = std::atomic_ref<u64>(source[i]).load(std::memory_order_relaxed);
+            words[i] = load_relaxed(source[i]);
         }
         std::memcpy(&job, words, sizeof(Job));
     }
 
     static_assert(std::atomic<i64>::is_always_lock_free);
-    static_assert(std::atomic_ref<u64>::is_always_lock_free);
+    static_assert(std::atomic<u64>::is_always_lock_free);
 
     // Hırsızların yazdığı, sahibinin yazdığı ve hiç yazılmayan alanlar ayrı satırlarda.
     alignas(64) std::atomic<i64> top_{0};

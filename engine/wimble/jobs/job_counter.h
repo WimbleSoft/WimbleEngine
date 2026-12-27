@@ -11,7 +11,11 @@ namespace wimble {
 // Bitmemiş işleri sayar. Genellikle bekleyenin yığınında durur, wait döndükten sonra yeniden kullanılabilir.
 // Aynı anda tek worker bekleyebilir. Sayaç sıfırken yalnızca sahibi iş ekler, sayacın bir işi çalışırken
 // o iş de aynı sayaca ekleyebilir.
-class JobCounter {
+//
+// Bir iş yalnızca kendi gönderdiği işlerin ve onların gönderdiklerinin sayacını bekler, nedeni JobSystem'de.
+//
+// Kendi önbellek satırında durur: her biten iş onu yazar, yanındaki alanları okuyan worker'lar beklerdi.
+class alignas(64) JobCounter {
 public:
     JobCounter() = default;
     ~JobCounter() { WIMBLE_ASSERT(done(), "job counter destroyed before its jobs finished"); }
@@ -27,7 +31,7 @@ private:
     static constexpr u32 waiter(u64 value) { return static_cast<u32>(value >> waiter_shift); }
 
     // Relaxed yeter: iş kuyruktan release ile yayınlanır, ekleyen ya sahibidir ya da sayacı sıfırdan yukarıda tutar.
-    void add() { value_.fetch_add(1, std::memory_order_relaxed); }
+    void add(u32 count = 1) { value_.fetch_add(count, std::memory_order_relaxed); }
 
     // Uyandırılacak worker'ın numarası + 1, yoksa 0. Azaltmadan sonra sayacın belleği yok olmuş olabilir,
     // bilgi yalnızca dönen değerden okunur.

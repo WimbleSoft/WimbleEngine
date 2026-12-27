@@ -8,6 +8,7 @@
 #include <atomic>
 #include <numeric>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -240,6 +241,32 @@ TEST_CASE(task_graph_tasks_can_use_parallel_for) {
     }
 }
 
+// Üç kök birbirini bekler: graf düğümleri aynı anda çalıştırmazsa bitmez.
+TEST_CASE(task_graph_independent_tasks_run_at_the_same_time) {
+    test::JobScope jobs(JobSystemDesc{.worker_count = 3});
+    Arena arena;
+    REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = mib}));
+    std::atomic<u32> arrived{0};
+    TaskGraph graph;
+    REQUIRE(graph.init(arena, 3, 0));
+    for (int i = 0; i < 3; ++i) {
+        graph.add_task(
+            [](void* context, u32) {
+                std::atomic<u32>& count = *static_cast<std::atomic<u32>*>(context);
+                count.fetch_add(1, std::memory_order_acq_rel);
+                while (count.load(std::memory_order_acquire) != 3) {
+                    std::this_thread::yield();
+                }
+            },
+            &arrived);
+    }
+    graph.build();
+    for (int turn = 0; turn < 100; ++turn) {
+        arrived.store(0, std::memory_order_relaxed);
+        graph.run(*jobs);
+    }
+}
+
 TEST_CASE(task_graph_empty_graph_returns) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 2});
     Arena arena;
@@ -315,4 +342,109 @@ TEST_CASE(task_graph_cannot_run_twice_at_once) {
     const test::ChildResult result = test::run_child("child_graph_runs_itself");
     REQUIRE_EQ(result.exit_code, 3);
     REQUIRE(result.error.find("already running") != std::string::npos);
+}
+
+// İkinci çalıştırma, ilki kökleri gönderirken değil sondaki wait'teyken başlar: graf o sırada da meşgul sayılmalı.
+CHILD_CASE(child_graph_runs_itself_during_the_wait) {
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    Arena arena;
+    REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = mib}));
+    TaskGraph graph;
+    REQUIRE(graph.init(arena, 2, 0));
+    Reentry reentry{&*jobs, &graph};
+    std::atomic<u32> runs{0};
+    graph.add_task(count_run, &runs);
+    graph.add_task(
+        [](void* context, u32) {
+            const Reentry& task = *static_cast<const Reentry*>(context);
+            task.graph->run(*task.system);
+        },
+        &reentry);
+    graph.build();
+    graph.run(*jobs);
+}
+
+namespace {
+
+// use'a, iki düğüm ve bir bağ sığan, ilk düğümü eklenmiş bir graf verir.
+template <class Use>
+void misuse_graph(const Use& use) {
+    Arena arena;
+    REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = mib}));
+    std::atomic<u32> runs{0};
+    TaskGraph graph;
+    REQUIRE(graph.init(arena, 2, 1));
+    const TaskId a = graph.add_task(count_run, &runs);
+    use(graph, a, runs, arena);
+}
+
+} // namespace
+
+CHILD_CASE(child_graph_too_many_tasks) {
+    misuse_graph([](TaskGraph& graph, TaskId, std::atomic<u32>& runs, Arena&) {
+        graph.add_task(count_run, &runs);
+        graph.add_task(count_run, &runs);
+    });
+}
+
+CHILD_CASE(child_graph_too_many_dependencies) {
+    misuse_graph([](TaskGraph& graph, TaskId a, std::atomic<u32>& runs, Arena&) {
+        const TaskId b = graph.add_task(count_run, &runs);
+        graph.add_dependency(a, b);
+        graph.add_dependency(a, b);
+    });
+}
+
+CHILD_CASE(child_graph_run_without_build) {
+    misuse_graph([](TaskGraph& graph, TaskId, std::atomic<u32>&, Arena&) {
+        test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+        graph.run(*jobs);
+    });
+}
+
+CHILD_CASE(child_graph_init_twice) {
+    misuse_graph([](TaskGraph& graph, TaskId, std::atomic<u32>&, Arena& arena) { REQUIRE(graph.init(arena, 1, 1)); });
+}
+
+CHILD_CASE(child_graph_task_after_build) {
+    misuse_graph([](TaskGraph& graph, TaskId, std::atomic<u32>& runs, Arena&) {
+        graph.build();
+        graph.add_task(count_run, &runs);
+    });
+}
+
+CHILD_CASE(child_graph_dependency_after_build) {
+    misuse_graph([](TaskGraph& graph, TaskId a, std::atomic<u32>& runs, Arena&) {
+        const TaskId b = graph.add_task(count_run, &runs);
+        graph.build();
+        graph.add_dependency(a, b);
+    });
+}
+
+CHILD_CASE(child_graph_dependency_on_a_missing_task) {
+    misuse_graph([](TaskGraph& graph, TaskId a, std::atomic<u32>&, Arena&) { graph.add_dependency(a, {1}); });
+}
+
+CHILD_CASE(child_graph_build_twice) {
+    misuse_graph([](TaskGraph& graph, TaskId, std::atomic<u32>&, Arena&) {
+        graph.build();
+        graph.build();
+    });
+}
+
+TEST_CASE(task_graph_wrong_use_stops_the_process) {
+    const std::pair<const char*, const char*> cases[] = {
+        {"child_graph_runs_itself_during_the_wait", "already running"},
+        {"child_graph_too_many_tasks", "task graph is full"},
+        {"child_graph_too_many_dependencies", "task graph is full"},
+        {"child_graph_run_without_build", "not built"},
+        {"child_graph_init_twice", "already initialized"},
+        {"child_graph_task_after_build", "task added after build"},
+        {"child_graph_dependency_after_build", "dependency added after build"},
+        {"child_graph_dependency_on_a_missing_task", "graph has 1 tasks"},
+        {"child_graph_build_twice", "already built"},
+    };
+    for (const auto& [name, message] : cases) {
+        test::require_child_stops(name, message);
+    }
 }
