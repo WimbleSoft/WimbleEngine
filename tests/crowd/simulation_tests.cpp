@@ -1,0 +1,346 @@
+#include "crowd/reference.h"
+#include "crowd/simulation.h"
+#include "crowd/state.h"
+#include "support/heap_counter.h"
+#include "support/job_scope.h"
+#include "support/test.h"
+#include "wimble/core/platform.h"
+
+#include <bit>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+using namespace wimble;
+using test::ReferenceAgent;
+using test::ReferenceCrowd;
+
+namespace {
+
+bool same_bits(f32 a, f32 b) {
+    return std::bit_cast<u32>(a) == std::bit_cast<u32>(b);
+}
+
+// Bütün ajanlar, matrisler de dahil.
+void require_same(crowd::Simulation& simulation, const ReferenceCrowd& reference, u32 step) {
+    World& world = simulation.world();
+    const auto agents = world.query<const crowd::AgentId, const crowd::Position, const crowd::Velocity,
+                                    const crowd::Goal, const crowd::GoalCount, const crowd::Transform>();
+    REQUIRE_EQ(agents.entity_count(), reference.agents.size());
+    world.for_each(agents, [&reference, step](Entity, const crowd::AgentId& id, const crowd::Position& position,
+                                              const crowd::Velocity& velocity, const crowd::Goal& goal,
+                                              const crowd::GoalCount& goal_count, const crowd::Transform& transform) {
+        const ReferenceAgent& expected = reference.agents[id.value];
+        const char* different = nullptr;
+        if (!same_bits(position.x, expected.x) || !same_bits(position.z, expected.z)) {
+            different = "position";
+        } else if (!same_bits(velocity.x, expected.velocity_x) || !same_bits(velocity.z, expected.velocity_z)) {
+            different = "velocity";
+        } else if (!same_bits(goal.x, expected.goal_x) || !same_bits(goal.z, expected.goal_z)) {
+            different = "goal";
+        } else if (goal_count.value != expected.goal_count) {
+            different = "goal count";
+        } else if (std::memcmp(transform.values, expected.matrix, sizeof(expected.matrix)) != 0) {
+            different = "transform";
+        }
+        if (different != nullptr) {
+            test::fail(__FILE__, __LINE__,
+                       std::string(different) + " differs from the reference: agents=" +
+                           std::to_string(reference.agents.size()) + " step=" + std::to_string(step) +
+                           " agent=" + std::to_string(id.value));
+        }
+    });
+}
+
+} // namespace
+
+TEST_CASE(crowd_matches_the_reference) {
+    u64 goals = 0;
+    for (const u32 count : {1u, 2u, 50u, 1000u, 5000u, 10000u}) {
+        const u32 steps = count <= 1000 ? 300 : 300 / test::slow_divisor;
+        test::JobScope jobs(JobSystemDesc{.worker_count = 3});
+        crowd::Simulation simulation;
+        simulation.init(*jobs);
+        simulation.spawn(count);
+        ReferenceCrowd reference(count);
+        for (u32 step = 1; step <= steps; ++step) {
+            simulation.step();
+            reference.step();
+            require_same(simulation, reference, step);
+            test::progress();
+        }
+        for (const ReferenceAgent& agent : reference.agents) {
+            goals += agent.goal_count;
+        }
+    }
+    // Karşılaştırma hedefe varmayı da kapsamalı.
+    REQUIRE_GT(goals, 0);
+}
+
+// Başlangıç konumlarında görülmeyen yerler: alanın kenarı, hücre sınırları, üst üste ajanlar, tek hücreye yığılma.
+TEST_CASE(crowd_matches_the_reference_from_extreme_positions) {
+    constexpr u32 count = 800; // kenar 40 m, 20 hücre
+    const auto spread = [](u32 agent, f32 side) -> crowd::Position {
+        const f32 a = static_cast<f32>(agent % 21) * 2.0f;
+        const f32 b = static_cast<f32>(agent % 13) * 2.0f;
+        switch (agent % 4) {
+        case 0:
+            return {side, side};
+        case 1:
+            return {side, b};
+        case 2:
+            return {0.0f, a};
+        default:
+            return {a, b};
+        }
+    };
+    const auto crammed = [](u32 agent, f32) -> crowd::Position {
+        return {6.0f + static_cast<f32>(agent % 40) * 0.04f, 8.0f + static_cast<f32>(agent / 40) * 0.09f};
+    };
+    using Layout = crowd::Position (*)(u32 agent, f32 side);
+    for (const Layout layout : {Layout{spread}, Layout{crammed}}) {
+        test::JobScope jobs(JobSystemDesc{.worker_count = 3});
+        crowd::Simulation simulation;
+        simulation.init(*jobs);
+        simulation.spawn(count);
+        ReferenceCrowd reference(count);
+        REQUIRE_EQ(reference.side, 40.0f);
+        for (u32 i = 0; i < count; ++i) {
+            const crowd::Position position = layout(i, reference.side);
+            reference.agents[i].x = position.x;
+            reference.agents[i].z = position.z;
+        }
+        World& world = simulation.world();
+        world.for_each(world.query<const crowd::AgentId, crowd::Position>(),
+                       [&reference](Entity, const crowd::AgentId& id, crowd::Position& position) {
+                           position = {reference.agents[id.value].x, reference.agents[id.value].z};
+                       });
+        for (u32 step = 1; step <= 20; ++step) {
+            simulation.step();
+            reference.step();
+            require_same(simulation, reference, step);
+        }
+        test::progress();
+    }
+}
+
+TEST_CASE(crowd_digest_does_not_depend_on_the_worker_count) {
+    constexpr u32 steps = test::slow_divisor == 1 ? 200 : 40;
+    constexpr u32 steps_per_digest = 20;
+    for (const u32 count : {1000u, 5000u, 10000u}) {
+        std::vector<u64> expected;
+        for (const u32 workers : {1u, 2u, 7u, 32u}) {
+            test::JobScope jobs(JobSystemDesc{.worker_count = workers});
+            crowd::Simulation simulation;
+            simulation.init(*jobs);
+            simulation.spawn(count);
+            std::vector<u64> digests;
+            for (u32 step = 1; step <= steps; ++step) {
+                simulation.step();
+                if (step % steps_per_digest == 0) {
+                    digests.push_back(simulation.digest());
+                    test::progress();
+                }
+            }
+            if (workers == 1) {
+                expected = digests;
+                // Sabit bir özet her worker sayısında aynı çıkardı.
+                REQUIRE_NE(digests.front(), digests.back());
+            }
+            REQUIRE(digests == expected);
+        }
+    }
+}
+
+namespace {
+
+// change, verilen ajanın bileşenini değiştirir. Özet değişmeli ve değer geri konunca eskisine dönmeli.
+template <class T, class F>
+void require_digest_covers(crowd::Simulation& simulation, u32 agent, const F& change) {
+    World& world = simulation.world();
+    const u64 before = simulation.digest();
+    T* target = nullptr;
+    world.for_each(world.query<const crowd::AgentId, T>(),
+                   [&target, agent](Entity, const crowd::AgentId& id, T& value) {
+                       if (id.value == agent) {
+                           target = &value;
+                       }
+                   });
+    REQUIRE(target != nullptr);
+    const T saved = *target;
+    change(*target);
+    REQUIRE_NE(simulation.digest(), before);
+    *target = saved;
+    REQUIRE_EQ(simulation.digest(), before);
+}
+
+} // namespace
+
+TEST_CASE(crowd_digest_covers_every_field) {
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    crowd::Simulation simulation;
+    simulation.init(*jobs);
+    simulation.spawn(300); // birden çok chunk
+    for (const u32 agent : {0u, 299u}) {
+        require_digest_covers<crowd::Position>(simulation, agent, [](crowd::Position& it) { it.x += 1.0f; });
+        require_digest_covers<crowd::Position>(simulation, agent, [](crowd::Position& it) { it.z += 1.0f; });
+        require_digest_covers<crowd::Velocity>(simulation, agent, [](crowd::Velocity& it) { it.x += 1.0f; });
+        require_digest_covers<crowd::Velocity>(simulation, agent, [](crowd::Velocity& it) { it.z += 1.0f; });
+        require_digest_covers<crowd::Goal>(simulation, agent, [](crowd::Goal& it) { it.x += 1.0f; });
+        require_digest_covers<crowd::Goal>(simulation, agent, [](crowd::Goal& it) { it.z += 1.0f; });
+        require_digest_covers<crowd::GoalCount>(simulation, agent, [](crowd::GoalCount& it) { ++it.value; });
+    }
+}
+
+TEST_CASE(crowd_steps_do_not_allocate) {
+    test::JobScope jobs(JobSystemDesc{.worker_count = 8});
+    crowd::Simulation simulation;
+    simulation.init(*jobs);
+    simulation.spawn(10000);
+    for (int step = 0; step < 60; ++step) {
+        simulation.step();
+    }
+    test::progress();
+
+    // Sayacın çalıştığı önce bilerek yapılan bir ayırmayla doğrulanır.
+    const u64 probe = test::heap_new_count();
+    ::operator delete(::operator new(16));
+    REQUIRE_EQ(test::heap_new_count() - probe, 1);
+
+    const u64 news = test::heap_new_count();
+    const u64 mallocs = test::heap_malloc_count();
+    const u64 commits = platform::vm_commit_call_count();
+    for (int step = 0; step < 300; ++step) {
+        simulation.step();
+    }
+    const u64 news_after = test::heap_new_count();
+    const u64 mallocs_after = test::heap_malloc_count();
+    REQUIRE_EQ(platform::vm_commit_call_count(), commits);
+    REQUIRE_EQ(news_after, news);
+    REQUIRE_EQ(mallocs_after, mallocs);
+}
+
+// Sistemler aynı veriye dokunduğu için sırayla çalışır: süreleri örtüşmez ve toplamı adımı aşmaz.
+TEST_CASE(crowd_system_times_add_up_to_the_step) {
+    test::JobScope jobs(JobSystemDesc{.worker_count = 4});
+    crowd::Simulation simulation;
+    simulation.init(*jobs);
+    simulation.spawn(5000);
+    for (int step = 0; step < 20; ++step) {
+        const u64 start = platform::now_ns();
+        simulation.step();
+        const u64 elapsed = platform::now_ns() - start;
+        u64 total = 0;
+        for (u32 system = 0; system < crowd::Simulation::system_count; ++system) {
+            const SystemTimes times = simulation.system_times(system);
+            REQUIRE_GT(times.wall_ns, 0);
+            REQUIRE_GT(times.work_ns, 0);
+            total += times.wall_ns;
+        }
+        REQUIRE_LE(total, elapsed);
+    }
+}
+
+// --- Durum dosyası ---
+
+TEST_CASE(crowd_state_file_holds_twenty_bytes_per_agent) {
+    constexpr u32 count = 300; // birden çok chunk
+    test::JobScope jobs(JobSystemDesc{.worker_count = 2});
+    crowd::Simulation simulation;
+    simulation.init(*jobs);
+    simulation.spawn(count);
+    ReferenceCrowd reference(count);
+    for (int step = 0; step < 100; ++step) {
+        simulation.step();
+        reference.step();
+    }
+
+    std::string expected;
+    for (const ReferenceAgent& agent : reference.agents) {
+        const u32 words[] = {std::bit_cast<u32>(agent.x), std::bit_cast<u32>(agent.z),
+                             std::bit_cast<u32>(agent.goal_x), std::bit_cast<u32>(agent.goal_z), agent.goal_count};
+        for (const u32 word : words) {
+            for (u32 shift = 0; shift < 32; shift += 8) {
+                expected += static_cast<char>(static_cast<u8>(word >> shift));
+            }
+        }
+    }
+
+    char path[L_tmpnam];
+    REQUIRE(std::tmpnam(path) != nullptr);
+    REQUIRE(simulation.write_state(path));
+    std::string written(expected.size() + 1, '\0'); // fazladan yazılan bayt da görülsün
+    std::FILE* const file = std::fopen(path, "rb");
+    REQUIRE(file != nullptr);
+    written.resize(std::fread(written.data(), 1, written.size(), file));
+    std::fclose(file);
+    std::remove(path);
+    REQUIRE_EQ(written.size(), usize{count} * 20);
+    REQUIRE(written == expected);
+
+    // Olmayan bir klasörün içi.
+    REQUIRE(!simulation.write_state((std::string(path) + "/state.bin").c_str()));
+}
+
+namespace {
+
+std::vector<crowd::StateRecord> make_states(usize count) {
+    std::vector<crowd::StateRecord> states(count);
+    for (usize i = 0; i < count; ++i) {
+        states[i] = {1.0f, 2.0f, 3.0f, 4.0f, 5};
+    }
+    return states;
+}
+
+} // namespace
+
+TEST_CASE(crowd_state_comparison_allows_one_percent_to_deviate) {
+    const std::vector<crowd::StateRecord> expected = make_states(200);
+    std::vector<crowd::StateRecord> actual = expected;
+    actual[0].x += 0.0005f; // 1 mm'nin altında
+    crowd::StateComparison result = crowd::compare_states(expected.data(), actual.data(), 200);
+    REQUIRE_EQ(result.deviating, 0);
+    REQUIRE(result.valid);
+
+    actual[1].x += 0.002f;
+    actual[2].z -= 0.25f;
+    result = crowd::compare_states(expected.data(), actual.data(), 200);
+    REQUIRE_EQ(result.deviating, 2);
+    REQUIRE_EQ(result.max_deviation, 0.25);
+    REQUIRE_EQ(result.goal_mismatches, 0);
+    REQUIRE(result.valid);
+
+    actual[199].z += 0.002f;
+    result = crowd::compare_states(expected.data(), actual.data(), 200);
+    REQUIRE_EQ(result.deviating, 3);
+    REQUIRE(!result.valid);
+}
+
+TEST_CASE(crowd_state_comparison_rejects_any_other_goal) {
+    const std::vector<crowd::StateRecord> expected = make_states(1000);
+    for (int field = 0; field < 3; ++field) {
+        std::vector<crowd::StateRecord> actual = expected;
+        crowd::StateRecord& changed = actual[500];
+        if (field == 0) {
+            changed.goal_x += 0.002f;
+        } else if (field == 1) {
+            changed.goal_z += 0.002f;
+        } else {
+            ++changed.goal_count;
+        }
+        const crowd::StateComparison result = crowd::compare_states(expected.data(), actual.data(), 1000);
+        REQUIRE_EQ(result.deviating, 0);
+        REQUIRE_EQ(result.goal_mismatches, 1);
+        REQUIRE(!result.valid);
+    }
+}
+
+TEST_CASE(crowd_state_comparison_counts_nan_as_a_deviation) {
+    const std::vector<crowd::StateRecord> expected = make_states(10);
+    std::vector<crowd::StateRecord> actual = expected;
+    actual[3].x = std::bit_cast<f32>(0x7FC00000u);
+    const crowd::StateComparison result = crowd::compare_states(expected.data(), actual.data(), 10);
+    REQUIRE_EQ(result.deviating, 1);
+    REQUIRE(!result.valid);
+}

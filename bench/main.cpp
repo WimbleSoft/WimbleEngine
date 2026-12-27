@@ -1,4 +1,5 @@
 #include "bench.h"
+#include "crowd_comparison.h"
 #include "support/heap_counter.h"
 #include "wimble/core/assert.h"
 #include "wimble/core/config.h"
@@ -23,6 +24,14 @@ std::string environment_variable(const char* name) {
 int main(int argc, char** argv) {
     test::configure_crt();
 
+    const std::string_view mode = argc > 1 ? argv[1] : "";
+    if (mode == "--crowd") {
+        return bench::run_crowd(argc - 2, argv + 2);
+    }
+    if (mode == "--crowd-compare" && argc == 4) {
+        return bench::compare_crowd_states(argv[2], argv[3]);
+    }
+
     const char* filter = "";
     const char* json_path = nullptr;
     for (int i = 1; i < argc; ++i) {
@@ -33,7 +42,9 @@ int main(int argc, char** argv) {
         } else if (argument == "--json" && has_value) {
             json_path = argv[++i];
         } else {
-            log_error("usage: wimble_bench [--filter name] [--json file]");
+            log_error("usage: wimble_bench [--filter name] [--json file]\n"
+                      "       wimble_bench --crowd --agents N --threads T --out <json> --state <bin>\n"
+                      "       wimble_bench --crowd-compare <a.bin> <b.bin>");
             return 2;
         }
     }
