@@ -1,0 +1,50 @@
+#include "wimble/jobs/worker_placement.h"
+
+#include "wimble/core/assert.h"
+
+#include <bit>
+
+namespace wimble {
+
+namespace {
+
+u64 mask_for(const platform::CpuTopology& topology, const platform::CacheGroup& group, u32 members) {
+    if (members > group.core_count) {
+        return group.logical_mask;
+    }
+    u64 mask = 0;
+    for (u32 i = 0; i < group.core_count; ++i) {
+        const u64 core = topology.core_masks[group.first_core + i];
+        mask |= core & (~core + 1);
+    }
+    return mask;
+}
+
+} // namespace
+
+void place_workers(const platform::CpuTopology& topology, u32 worker_count, WorkerPlacement* placements) {
+    const u32 group_count = topology.group_count;
+    WIMBLE_ASSERT(group_count != 0);
+    u32 members[platform::max_logical_cores] = {};
+    u32 round = 1;
+    for (u32 i = 0; i < worker_count; ++i) {
+        u32 group = i % group_count;
+        u32 tried = 0;
+        while (members[group] >= round * static_cast<u32>(std::popcount(topology.groups[group].logical_mask))) {
+            group = (group + 1) % group_count;
+            if (++tried == group_count) {
+                tried = 0;
+                ++round;
+            }
+        }
+        ++members[group];
+        placements[i].group = group;
+    }
+    // Maske gruptaki son sayıya bağlı, bu yüzden dağıtım bitince hesaplanır.
+    for (u32 i = 0; i < worker_count; ++i) {
+        const u32 group = placements[i].group;
+        placements[i].mask = mask_for(topology, topology.groups[group], members[group]);
+    }
+}
+
+} // namespace wimble

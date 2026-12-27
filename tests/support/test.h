@@ -28,6 +28,11 @@ void progress();
 // Yalnızca --child durumlarında, gözcünün kendisini denemek için.
 void set_watchdog_limit(u64 limit_ns);
 
+// Gözcü süreci kapatmadan önce, kendi thread'inden kayıtlı her durumu yazdırır.
+using WatchdogReport = void (*)(const void* context);
+void add_watchdog_report(WatchdogReport report, const void* context);
+void remove_watchdog_report(const void* context);
+
 struct ChildResult {
     int exit_code;
     std::string output;

@@ -3,6 +3,7 @@
 #include "wimble/core/assert.h"
 #include "wimble/core/config.h"
 #include "wimble/core/platform.h"
+#include "wimble/core/race_point.h"
 #include "wimble/memory/retire.h"
 
 #include <bit>
@@ -108,6 +109,7 @@ void BlockPool::free(void* block) {
     u64 head = head_.load(std::memory_order_relaxed);
     do {
         links_[index].store(index_of(head), std::memory_order_relaxed);
+        WIMBLE_RACE_POINT();
     } while (!head_.compare_exchange_weak(head, next_head(head, index), std::memory_order_release,
                                           std::memory_order_relaxed));
 }
@@ -120,7 +122,9 @@ u32 BlockPool::pop() {
             return none;
         }
         // Blok bu arada başkasına gittiyse okunan bağ eskidir, etiket CAS'i düşürür.
+        WIMBLE_RACE_POINT();
         const u32 next = links_[index].load(std::memory_order_relaxed);
+        WIMBLE_RACE_POINT();
         if (head_.compare_exchange_weak(head, next_head(head, next), std::memory_order_acquire,
                                         std::memory_order_acquire)) {
             return index;
@@ -134,7 +138,9 @@ u32 BlockPool::take_fresh() {
         if (index == capacity_) {
             return none;
         }
+        WIMBLE_RACE_POINT();
         if (index < committed_blocks_.load(std::memory_order_acquire)) {
+            WIMBLE_RACE_POINT();
             if (fresh_.compare_exchange_weak(index, index + 1, std::memory_order_relaxed)) {
                 return index;
             }
@@ -152,6 +158,7 @@ bool BlockPool::grow() {
         platform::wait_on_address(grow_lock_, 1);
     }
 
+    WIMBLE_RACE_POINT();
     bool ok = true;
     const u32 available = committed_blocks_.load(std::memory_order_relaxed);
     // Kilidi beklerken başka thread büyütmüş olabilir.
@@ -170,7 +177,9 @@ bool BlockPool::grow() {
         }
     }
 
+    WIMBLE_RACE_POINT();
     grow_lock_.store(0, std::memory_order_release);
+    WIMBLE_RACE_POINT();
     platform::wake_one(grow_lock_);
     return ok;
 }

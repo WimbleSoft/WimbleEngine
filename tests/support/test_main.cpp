@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -22,6 +23,13 @@ constinit std::atomic<const char*> g_current_case{"(none)"};
 constinit std::atomic<u32> g_watchdog_stop{0};
 const char* g_program = "";
 
+struct ReportEntry {
+    WatchdogReport report;
+    const void* context;
+};
+std::mutex g_reports_mutex;
+std::vector<ReportEntry> g_reports;
+
 void watchdog() {
     u64 seen = g_progress.load(std::memory_order_relaxed);
     u64 seen_at = platform::now_ns();
@@ -35,6 +43,14 @@ void watchdog() {
         } else if (now - seen_at > g_watchdog_limit_ns.load(std::memory_order_relaxed)) {
             log_error("watchdog: no progress for %llu ms, case=%s progress=%llu", (now - seen_at) / 1'000'000,
                       g_current_case.load(std::memory_order_relaxed), value);
+            // Rapor yarıda kalsa bile yukarıdaki satır görünsün.
+            std::fflush(nullptr);
+            {
+                const std::lock_guard<std::mutex> lock(g_reports_mutex);
+                for (const ReportEntry& entry : g_reports) {
+                    entry.report(entry.context);
+                }
+            }
             std::fflush(nullptr);
             platform::terminate_process(3);
         }
@@ -169,6 +185,16 @@ void progress() {
 
 void set_watchdog_limit(u64 limit_ns) {
     g_watchdog_limit_ns.store(limit_ns, std::memory_order_relaxed);
+}
+
+void add_watchdog_report(WatchdogReport report, const void* context) {
+    const std::lock_guard<std::mutex> lock(g_reports_mutex);
+    g_reports.push_back({report, context});
+}
+
+void remove_watchdog_report(const void* context) {
+    const std::lock_guard<std::mutex> lock(g_reports_mutex);
+    std::erase_if(g_reports, [context](const ReportEntry& entry) { return entry.context == context; });
 }
 
 void fail(const char* file, int line, const std::string& message) {
