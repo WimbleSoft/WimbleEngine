@@ -73,7 +73,7 @@ Donanım bilgisi ve kaynaklar "Referans sayılar" bölümünde. PS6 rakamları s
 | Aşama | İçerik | Süre tahmini | API karşılığı |
 |---|---|---|---|
 | 1 (bitti) | Bellek, job system, ECS, Godot ile karşılaştırma | Tahmin aynı gün, gerçek 5 saat 45 dakika | Tahmin 5-18 $, gerçek 24 $ kredi ve plan limitinden 260 $'lık token |
-| 2 | Pencere, grafik arayüzü, Vulkan ve DX12 ile ilk görüntü | Birkaç akşam | 10-35 $ |
+| 2 | Pencere, grafik arayüzü, Vulkan ve DX12 ile ilk görüntü | Birkaç akşam | 40-85 $, 3-5 inceleme ajanı dahil |
 | 3 | Açık dünya demosu: actor katmanı, dünya yükleme, kalabalık, animasyon, fizik, aydınlatma | 1-2 ay | 50-175 $ |
 | 4 | Üretim seviyesi: editör, asset pipeline, farklı ekran kartları, optimizasyon | En az bir yıl | 200-1.050 $ |
 | 5 | PlayStation ve Xbox | Sony ve Microsoft onayına bağlı | Tahmin yok |
@@ -81,12 +81,13 @@ Donanım bilgisi ve kaynaklar "Referans sayılar" bölümünde. PS6 rakamları s
 - Lumen'le ilk karşılaştırma başlangıçtan 3-6 hafta sonra.
 - Süreler haftada 4-5 akşam ve akşamda 3 test turu varsayıyor.
 - 2. aşama ve sonrası tahmin. Bir aşama bitince gerçek süre ve token kullanımıyla tabloyu güncelle.
-- 1. aşamada kodu yazdırmak tahminin üst sınırının 1,3 katına mal oldu. Planlama, inceleme ve doğrulama API fiyatıyla bunun yaklaşık 11 katı tuttu ve plan limitinden düştü. Sonraki aşamaların rakamları buna göre düzeltilmedi, aşama başlarken yeniden hesapla.
+- 1. aşamada kodu yazdırmak tahminin üst sınırının 1,3 katına mal oldu. Planlama, inceleme ve doğrulama API fiyatıyla bunun yaklaşık 11 katı tuttu ve plan limitinden düştü. 2. aşamanın rakamı 27 Aralık'ta yeniden hesaplandı, sonrakiler aşama başlarken hesaplanacak.
 
 ## Kredi ve token
 
 - Etkileşimli oturum Ultra limitinden harcar, API kredisi orada geçmez.
 - `claude -p`, krediye bağlı Console organizasyonunun API anahtarıyla çalışınca krediden harcar. Uzun ve tarifi net işleri buna ver: testleriyle bir modül, bir benchmark'ı hızlandırma, gece kod taraması.
+- **İş bölümü (Fatih'in isteği, 27 Aralık):** Etkileşimli oturum yalnızca yönetir: kısa sözleşme, iş tarifi, derleme, test, ölçüm, sonucu kontrol etme. Kod, testler, hata düzeltme ve inceleme CLI işlerine verilir. Etkileşimli oturumda inceleme ajanı açılmaz, düzeltme önce burada denenip sonra CLI'ya yazdırılmaz.
 - Her `claude -p` çalıştırmasına `--max-budget-usd` ile üst sınır koy.
 - İşler medium eforla çalışıyor. 1. aşamada yetti: on iki işin dokuzu ilk seferde derlendi ve testleri geçti. Fatih'in kararı: kod zayıf kalırsa max efor ve UltraCode. Zayıf olup olmadığını bağımsız inceleme söyler.
 - Fatih, CLI işlerinin alt ajan açmasına, max efora ve UltraCode'a izin verdi (27 Aralık). İş dosyasında `"ultracode": true`. Harcama sınırları değişmedi: iş başına 10 $, 31 günde 180 $. 1. aşamadaki 26 inceleme ajanı API fiyatıyla yaklaşık 200 $ tuttu, yani böyle bir inceleme krediye sığmaz. Az ajan aç, kapsamlarını dar tut.
