@@ -6,6 +6,7 @@ Sıfırdan yazılan, üretim seviyesinde bir 3D oyun motoru. Bu dosya 27 Aralık
 
 - 27 Aralık 2026: Fatih C++'ı seçti, 1. aşama bitti. Ne elde edildiği, ne harcandığı ve bilinen sınırlar: `docs/asama-1-sonuc.md`. Kodun uyduğu sözleşme: `docs/asama-1.md`.
 - 2. aşama 27 Aralık'ta bitti, kodu `main` dalında. Sonuç, ölçümler ve denenmeyenler: `docs/asama-2-sonuc.md`. Sözleşme: `docs/asama-2.md`. Yeni bir aşamaya Fatih "başla" demeden geçme.
+- Sıradaki iş konuşuluyor: Fatih'e önce fizik mi, ışık mı diye soruldu, Claude fiziği önerdi. Seçilen parçanın önce tasarımı yazılır, onaydan önce kod yazılmaz.
 - Bir program ya da kütüphane indirmeden önce Fatih'e sor.
 - Kurulu: Visual Studio 2026 C++ (MSVC 14.52), Windows SDK 10.0.26100, Git. CMake 4.3 ve Ninja Visual Studio'nun içinde, PATH'te değil. Vulkan SDK 1.4.370.0 `C:\VulkanSDK` altında. MSVC'nin ARM64 derleyicisi yalnızca Visual Studio Build Tools'ta kurulu, `build.ps1 -Preset arm64` onu kendisi bulur.
 - `.tools/` (git'e girmez): Godot 4.8, dışa aktarma şablonu ve godot-cpp. Yalnızca `bench/godot/run.ps1` kullanıyor.
@@ -21,6 +22,10 @@ Sıfırdan yazılan, üretim seviyesinde bir 3D oyun motoru. Bu dosya 27 Aralık
 - Platformlar: PC, PlayStation, Xbox. Linux da olabilir.
 - Gerçek bir oyunu yayınlayabilecek seviyede olacak.
 - Kapsam yalnızca motor. Oyun içeriği ayrı bir iş.
+- Amaç (27 Aralık): gerçek olayların yaşandığı ve bir bilginin oyundaki bütün nesneler arasında iletilebildiği açık dünya. Etkileşim çoğunlukla yapay zekâ ile yapay zekâ, yapay zekâ ile oyuncu arasında. Ses gerçek fizikten çıkar. Araç, su, insan, hayvan ve yer çekimi gerçekçi fizikle hareket eder. Unreal'deki fazlalıklar olmadan, bu amaca uygun daha rafine bir motor.
+- Odak motor sistemleridir, oyun mekaniği değil: Lumen ve Nanite'den iyi çalışan ışık ve render, Chaos ve PhysX'ten verimli fizik (27 Aralık).
+- Sistemler birbiriyle haberleşir. Birkaç çekirdek ayrı ayrı bu sistemlere ayrılır, kalanlar birlikte omurgayı taşır (27 Aralık).
+- Fatih'in Unreal'de rahatsız olduğu görüntü: sürekli bulanıklık ve karakterlerin çevresindeki ince hale (27 Aralık).
 - Yalnızca oyun motoru. Film, archviz gibi oyun dışı kullanımlar için özellik eklenmez (27 Aralık).
 - Büyük ölçekli oyunlarda en az 60 fps hedeflenir (27 Aralık).
 - Gelecek konsol nesline ve ARM işlemcilere hazır olunacak (27 Aralık).
@@ -32,14 +37,15 @@ Sıfırdan yazılan, üretim seviyesinde bir 3D oyun motoru. Bu dosya 27 Aralık
 
 Bunları Claude önerdi, Fatih henüz onaylamadı. Varsayılan alınıyorlar, 27 Aralık'ta Fatih'e yazıldı.
 
-1. **Hedef tür: kalabalık ve yoğun simülasyonlu açık dünya.** Fatih'in GTA 6 örneğinden çıkarıldı.
-2. **Grafik sırası: önce Vulkan ve DX12.** OpenGL'i Fatih istedi, Claude önermiyor: verime katkısı yok, bakım yükü getiriyor. Onayı olmadan kapsamdan çıkarma, sona bırak.
-3. **Başarı ölçütü:** aynı sahne, aynı ekran kartı, eşit görüntü kalitesi, daha az milisaniye. Aydınlatmada rakip Lumen.
-4. **Hazır kütüphaneler:** pencere ve girdi için SDL3, fizik için Jolt, ses için FMOD ya da Wwise, shader derlemek için DXC. Fatih bunların da sıfırdan yazılmasını isterse süre tahminleri uzar.
+1. **Grafik sırası: önce Vulkan ve DX12.** OpenGL'i Fatih istedi, Claude önermiyor: verime katkısı yok, bakım yükü getiriyor. Onayı olmadan kapsamdan çıkarma, sona bırak.
+2. **Başarı ölçütü:** aynı sahne, aynı ekran kartı, eşit görüntü kalitesi, daha az milisaniye. Aydınlatmada rakip Lumen.
+3. **Hazır kütüphaneler:** pencere ve girdi için SDL3, ses için FMOD ya da Wwise, shader derlemek için DXC. Fatih bunların da sıfırdan yazılmasını isterse süre tahminleri uzar. Fizik için Jolt öneriliyordu, Fatih kendi motorumuza odaklanılmasını istedi (27 Aralık). O zaman Jolt ve Box3D hazır parça değil, ölçü olur ve 3. aşama uzar.
 
 ## Mimari ilkeler (öneri)
 
 - **CPU:** Simülasyon baştan bütün çekirdeklere dağıtılır, tek bir oyun thread'i olmaz.
+- **Çekirdek düzeni:** Fizik gibi büyük bir sistem, aynı önbelleği paylaşan kendi çekirdek grubunda çalışır. İşi bitince o çekirdekler omurgaya yardım eder. Geç kalmaması gereken ses ve diskten yükleme hep ayrı kalır. Tam ayrılmış düzen de ölçülür, hızlısı kalır.
+- **Haberleşme:** Bir sistem sonucunu ortak belleğe bir kez yazar (örneğin çarpışmanın yeri ve kuvveti), ses, yapay zekâ ve görüntü aynı kaydı kopyalamadan okur.
 - **Veri:** ECS, struct-of-arrays, önbellek dostu erişim. Blok boyutu 3. aşamanın sahnesinde 4 ve 7 çekirdekle yeniden ölçülür. ECS'in düz diziye göre kaybı karenin %1'ini aşarsa karar yeniden açılır.
 - **Actor katmanı:** Actor kendi verisini tutmaz, ECS'teki entity'ye erişen ince bir arayüzdür, yani eşitlenecek ikinci kopya olmaz. Mermi, kalabalık ve trafik gibi çok sayıdaki nesneler doğrudan ECS sistemleriyle yazılır. Actor başına maliyet yazılınca ölçülür. Unreal'da nesne başına bir actor'ın maliyeti: `docs/unreal-karsilastirma.md`.
 - **RAM:** Her sistemin sabit bütçesi olur. Kare içinde heap'ten bellek ayrılmaz, arena ve havuz kullanılır. Dünya parça parça yüklenir.
@@ -106,7 +112,12 @@ Donanım bilgisi ve kaynaklar "Referans sayılar" bölümünde. PS6 rakamları s
 Aralık 2026'da bakıldı, çoğu otomatik özetten okundu. Bir karara dayanak yapmadan önce kaynağını aç.
 
 - **Lumen:** Konsolda 1080p'de 60 fps için 4 ms, 30 fps için 8 ms bütçe. Yansımalar ve sis dahil. [Epic](https://dev.epicgames.com/documentation/en-us/unreal-engine/lumen-performance-guide-for-unreal-engine)
-- **id Tech 8:** PS5'te 1440p'de yaklaşık 2 ms. Işın izlemeli yansımalar konsolda kapalı. [Sunum](https://advances.realtimerendering.com/s2025/content/SOUSA_SIGGRAPH_2025_Final.pdf)
+- **Lumen'in hafif modu:** UE 5.8 ile geldi, Epic'e göre High ayarından 2 kata kadar hızlı. Karşılaştırmada rakip bu mod da olmalı. [VGC](https://videogameschronicle.com/news/epic-introduces-major-unreal-engine-5-update-that-runs-twice-as-fast-on-nintendo-switch-2)
+- **id Tech 8 (sunumdan okundu):** Dolaylı aydınlatmanın toplamı, yoğun bir sahnede: PS5 1440p 2,05 ms, Series X 1440p 1,9 ms, Series S 900p 2,11 ms, RTX 4080 ile 4K 1,7 ms. Async ile konsolda 1,4-1,8 ms. Işın izlemeli yansımalar konsolda kapalı. [Sunum](https://advances.realtimerendering.com/s2025/content/SOUSA_SIGGRAPH_2025_Final.pdf)
+- **Unreal 5.9'un varsayılan çözünürlüğü (kurulu kaynaktan hesaplandı):** 2560x1440 ekranda kare yaklaşık 1551x873 çizilir, yani piksellerin %37'si, sonra TSR ile büyütülür. `BaseEngine.ini` içindeki `Rendering.AutoScreenPercentage`. Fatih'in gördüğü bulanıklığın muhtemel nedeni.
+- **Chaos ve PhysX 3 (UE 5.0):** Tambur 4,76'ya 3,17 ms, ragdoll 8,18'e 5,30 ms ile PhysX önde. Arazi testinde Chaos önde, yaklaşık 5,3'e 10,82 ms. [Epic](https://www.unrealengine.com/en-US/tech-blog/chaos-scene-queries-and-rigid-body-engine-in-ue5)
+- **Jolt (belgeden okundu):** Basit bir sahnede PhysX 4.1 ile denk, tek çekirdekte PhysX önde. İşler farklı çekirdek gruplarına dağılınca %27 yavaş. Yaklaşık 16 çekirdekten sonra hızlanmıyor. [Belge](https://jrouwe.nl/jolt/JoltPhysicsMulticoreScaling.pdf)
+- **Box3D:** Haziran 2026'da çıktı, MIT lisanslı, C17, hâlâ alfa. Unreal ile yapılan bir oyunda Chaos'un yerini aldı. Chaos'a karşı süre yayımlanmadı. [Duyuru](https://box2d.org/posts/2026/06/announcing-box3d/)
 - **AMD GI-1.0:** Tek bir sahnede 2,4 ms, aynı sahnede Lumen 2,6 ms. [Makale](https://arxiv.org/abs/2310.19855)
 - **ReSTIR GI:** Benzer sürede 12-166 kat az hata, ama RTX 3090'da 9-18 ms. Konsol için pahalı. [Makale](https://doi.org/10.1111/cgf.14378)
 - **Unreal Engine 5:** Oyun simülasyonu tek çekirdeğe dayanıyor, UE6'da değişmesi planlanıyor. [Haber](https://www.notebookcheck.net/The-future-of-game-development-Unreal-Engine-6-is-set-to-impress.1010918.0.html)
