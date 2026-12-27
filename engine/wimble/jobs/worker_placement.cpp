@@ -20,11 +20,33 @@ u64 mask_for(const platform::CpuTopology& topology, const platform::CacheGroup& 
     return mask;
 }
 
+// Worker'ların hepsinin sığdığı en büyük L3'lü grup, yoksa group_count.
+u32 find_single_group(const platform::CpuTopology& topology, u32 worker_count) {
+    u32 best = topology.group_count;
+    for (u32 i = 0; i < topology.group_count; ++i) {
+        const platform::CacheGroup& group = topology.groups[i];
+        if (worker_count <= group.core_count &&
+            (best == topology.group_count || group.l3_bytes > topology.groups[best].l3_bytes)) {
+            best = i;
+        }
+    }
+    return best;
+}
+
 } // namespace
 
 void place_workers(const platform::CpuTopology& topology, u32 worker_count, WorkerPlacement* placements) {
     const u32 group_count = topology.group_count;
     WIMBLE_ASSERT(group_count != 0);
+    const u32 single_group = find_single_group(topology, worker_count);
+    if (single_group != group_count) {
+        const u64 mask = mask_for(topology, topology.groups[single_group], worker_count);
+        for (u32 i = 0; i < worker_count; ++i) {
+            placements[i] = {single_group, mask};
+        }
+        return;
+    }
+
     u32 members[platform::max_logical_cores] = {};
     u32 round = 1;
     for (u32 i = 0; i < worker_count; ++i) {

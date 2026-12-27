@@ -1,4 +1,5 @@
 #include "bench.h"
+#include "simd.h"
 #include "wimble/core/assert.h"
 #include "wimble/core/config.h"
 #include "wimble/core/platform.h"
@@ -9,8 +10,6 @@
 #include <thread>
 #include <utility>
 #include <vector>
-
-#include <emmintrin.h>
 
 using namespace wimble;
 
@@ -161,38 +160,39 @@ constexpr usize scaling_chunks = 4096;
 
 // Yazmaçlardan çıkmayan çarpma ve toplama. On iki bağımsız zincir gecikmeyi örter, sınır işlem hacmidir.
 float spin_simd(u32 iterations, float seed) {
-    const __m128 scale = _mm_set1_ps(0.999f);
-    const __m128 offset = _mm_set1_ps(0.001f);
-    __m128 a = _mm_set1_ps(seed);
-    __m128 b = _mm_set1_ps(seed + 1.0f);
-    __m128 c = _mm_set1_ps(seed + 2.0f);
-    __m128 d = _mm_set1_ps(seed + 3.0f);
-    __m128 e = _mm_set1_ps(seed + 4.0f);
-    __m128 f = _mm_set1_ps(seed + 5.0f);
-    __m128 g = _mm_set1_ps(seed + 6.0f);
-    __m128 h = _mm_set1_ps(seed + 7.0f);
-    __m128 i = _mm_set1_ps(seed + 8.0f);
-    __m128 j = _mm_set1_ps(seed + 9.0f);
-    __m128 k = _mm_set1_ps(seed + 10.0f);
-    __m128 l = _mm_set1_ps(seed + 11.0f);
+    using namespace wimble::bench;
+    const Float4 scale = splat4(0.999f);
+    const Float4 offset = splat4(0.001f);
+    Float4 a = splat4(seed);
+    Float4 b = splat4(seed + 1.0f);
+    Float4 c = splat4(seed + 2.0f);
+    Float4 d = splat4(seed + 3.0f);
+    Float4 e = splat4(seed + 4.0f);
+    Float4 f = splat4(seed + 5.0f);
+    Float4 g = splat4(seed + 6.0f);
+    Float4 h = splat4(seed + 7.0f);
+    Float4 i = splat4(seed + 8.0f);
+    Float4 j = splat4(seed + 9.0f);
+    Float4 k = splat4(seed + 10.0f);
+    Float4 l = splat4(seed + 11.0f);
     for (u32 turn = 0; turn < iterations; ++turn) {
-        a = _mm_add_ps(_mm_mul_ps(a, scale), offset);
-        b = _mm_add_ps(_mm_mul_ps(b, scale), offset);
-        c = _mm_add_ps(_mm_mul_ps(c, scale), offset);
-        d = _mm_add_ps(_mm_mul_ps(d, scale), offset);
-        e = _mm_add_ps(_mm_mul_ps(e, scale), offset);
-        f = _mm_add_ps(_mm_mul_ps(f, scale), offset);
-        g = _mm_add_ps(_mm_mul_ps(g, scale), offset);
-        h = _mm_add_ps(_mm_mul_ps(h, scale), offset);
-        i = _mm_add_ps(_mm_mul_ps(i, scale), offset);
-        j = _mm_add_ps(_mm_mul_ps(j, scale), offset);
-        k = _mm_add_ps(_mm_mul_ps(k, scale), offset);
-        l = _mm_add_ps(_mm_mul_ps(l, scale), offset);
+        a = add4(mul4(a, scale), offset);
+        b = add4(mul4(b, scale), offset);
+        c = add4(mul4(c, scale), offset);
+        d = add4(mul4(d, scale), offset);
+        e = add4(mul4(e, scale), offset);
+        f = add4(mul4(f, scale), offset);
+        g = add4(mul4(g, scale), offset);
+        h = add4(mul4(h, scale), offset);
+        i = add4(mul4(i, scale), offset);
+        j = add4(mul4(j, scale), offset);
+        k = add4(mul4(k, scale), offset);
+        l = add4(mul4(l, scale), offset);
     }
-    const __m128 ab = _mm_add_ps(_mm_add_ps(a, b), _mm_add_ps(c, d));
-    const __m128 cd = _mm_add_ps(_mm_add_ps(e, f), _mm_add_ps(g, h));
-    const __m128 ef = _mm_add_ps(_mm_add_ps(i, j), _mm_add_ps(k, l));
-    return _mm_cvtss_f32(_mm_add_ps(_mm_add_ps(ab, cd), ef));
+    const Float4 ab = add4(add4(a, b), add4(c, d));
+    const Float4 cd = add4(add4(e, f), add4(g, h));
+    const Float4 ef = add4(add4(i, j), add4(k, l));
+    return first4(add4(add4(ab, cd), ef));
 }
 
 struct alignas(64) WorkerSum {

@@ -10,7 +10,8 @@ struct WorkerPlacement {
     u64 mask;
 };
 
-// Worker'ları L3 gruplarına sırayla dağıtır. Mantıksal çekirdeği kadar worker alan grup dolmuştur ve atlanır,
+// Bütün worker'lar bir L3 grubunun fiziksel çekirdeklerine sığıyorsa hepsi oraya konur, birkaç grup uyuyorsa L3'ü en
+// büyük olana, eşitlikte ilkine. Sığmıyorsa worker'lar L3 gruplarına sırayla dağıtılır. Mantıksal çekirdeği kadar worker alan grup dolmuştur ve atlanır,
 // bütün gruplar dolunca dağıtım aynı oranla baştan sürer.
 void place_workers(const platform::CpuTopology& topology, u32 worker_count, WorkerPlacement* placements);
 

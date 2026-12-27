@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('debug', 'release', 'asan', 'stress')]
+    [ValidateSet('debug', 'release', 'asan', 'stress', 'arm64')]
     [string]$Preset,
     [switch]$Test,
     [switch]$Bench,
@@ -14,27 +14,45 @@ $ErrorActionPreference = 'Continue'
 
 $root = Split-Path -Parent $PSScriptRoot
 $buildDir = Join-Path $root "build\$Preset"
+if ($Preset -eq 'arm64') {
+    $arch = 'arm64'
+    $component = 'Microsoft.VisualStudio.Component.VC.Tools.ARM64'
+}
+else {
+    $arch = 'x64'
+    $component = 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64'
+}
 
 function Import-VisualStudio {
-    if ($env:VSCMD_ARG_TGT_ARCH -eq 'x64' -and (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
+    if ($env:VSCMD_ARG_TGT_ARCH -eq $arch -and (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
         return
     }
     $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
     if (-not (Test-Path -LiteralPath $vswhere)) {
         throw "vswhere.exe not found: $vswhere"
     }
-    $install = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath |
+    $install = & $vswhere -latest -products '*' -requires $component -property installationPath |
         Select-Object -First 1
     if (-not $install) {
-        throw 'Visual Studio with the C++ tools was not found.'
+        throw "Visual Studio with the $arch C++ tools was not found (component $component)."
     }
     $bat = Join-Path $install 'Common7\Tools\VsDevCmd.bat'
-    cmd /s /c "`"$bat`" -arch=x64 -host_arch=x64 -no_logo >nul 2>nul && set" |
+    # Ayni oturumda baska bir mimari yuklenmisse onun PATH, LIB ve INCLUDE degerleri once temizlenir.
+    $reset = ''
+    if ($env:VSCMD_ARG_TGT_ARCH) {
+        $reset = "`"$bat`" -clean_env -no_logo >nul 2>nul & "
+    }
+    cmd /s /c "$reset`"$bat`" -arch=$arch -host_arch=x64 -no_logo >nul 2>nul && set" |
         ForEach-Object { if ($_ -match '^([^=]+)=(.*)$') { Set-Item -LiteralPath "Env:$($Matches[1])" -Value $Matches[2] } }
     foreach ($tool in 'cl.exe', 'cmake.exe', 'ninja.exe') {
         if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
-            throw "$tool is not on PATH after loading $bat"
+            throw "$tool is not on PATH after loading $bat for $arch"
         }
+    }
+    # Derleyici ...\bin\Hostx64\<hedef mimari>\cl.exe yolunda durur.
+    $compiler = (Get-Command cl.exe).Source
+    if ((Split-Path -Leaf (Split-Path -Parent $compiler)) -ne $arch) {
+        throw "The $arch compiler is not installed: PATH has $compiler"
     }
 }
 
@@ -47,6 +65,10 @@ function Assert-LastExit([string]$Step) {
 $exitCode = 0
 Push-Location -LiteralPath $root
 try {
+    if ($Preset -eq 'arm64' -and ($Test -or $Bench)) {
+        throw 'arm64 programs cannot run on this x64 machine, use -Preset arm64 without -Test and -Bench.'
+    }
+
     Import-VisualStudio
 
     if ($Clean -and (Test-Path -LiteralPath $buildDir)) {

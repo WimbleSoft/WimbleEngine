@@ -1,0 +1,156 @@
+#include "memory/no_heap.h"
+#include "support/test.h"
+#include "wimble/window/window.h"
+
+#include <chrono>
+#include <string>
+#include <thread>
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+
+using namespace wimble;
+
+namespace {
+
+// Pencere gösterilmez.
+void open_hidden(Window& window, WindowSize size) {
+    enable_dpi_awareness();
+    REQUIRE(window.open({.title = "wimble test", .size = size, .visible = false}));
+}
+
+HWND handle_of(const Window& window) {
+    return static_cast<HWND>(window.native_handle());
+}
+
+WindowSize client_size(const Window& window) {
+    RECT client{};
+    REQUIRE(GetClientRect(handle_of(window), &client) != 0);
+    return {static_cast<u32>(client.right), static_cast<u32>(client.bottom)};
+}
+
+void require_size(WindowSize actual, u32 width, u32 height) {
+    REQUIRE_EQ(actual.width, width);
+    REQUIRE_EQ(actual.height, height);
+}
+
+} // namespace
+
+TEST_CASE(window_client_area_has_the_requested_size) {
+    // İkincisi çoğu ekrandan büyük, Windows'un varsayılan sınırı onu kırpardı.
+    for (const WindowSize size : {WindowSize{640, 360}, WindowSize{5000, 3000}}) {
+        Window window;
+        open_hidden(window, size);
+        require_size(window.size(), size.width, size.height);
+        require_size(client_size(window), size.width, size.height);
+        REQUIRE(!window.minimized());
+        REQUIRE(IsWindowVisible(handle_of(window)) == 0);
+        const WindowEvents events = window.poll_events();
+        REQUIRE(!events.resized);
+        REQUIRE(!events.close_requested);
+        REQUIRE(!events.escape_pressed);
+    }
+}
+
+TEST_CASE(window_reports_close_once_and_stays_open) {
+    Window window;
+    open_hidden(window, {320, 200});
+    const HWND handle = handle_of(window);
+    REQUIRE(PostMessageW(handle, WM_CLOSE, 0, 0) != 0);
+    REQUIRE(window.poll_events().close_requested);
+    REQUIRE(!window.poll_events().close_requested);
+    REQUIRE(IsWindow(handle) != 0);
+
+    // SendMessage kuyruğa girmez, poll_events dışında işlenir.
+    SendMessageW(handle, WM_CLOSE, 0, 0);
+    REQUIRE(window.poll_events().close_requested);
+
+    window.close();
+    REQUIRE(window.native_handle() == nullptr);
+    REQUIRE(IsWindow(handle) == 0);
+}
+
+TEST_CASE(window_reports_escape_only) {
+    Window window;
+    open_hidden(window, {320, 200});
+    REQUIRE(PostMessageW(handle_of(window), WM_KEYDOWN, 'A', 0) != 0);
+    REQUIRE(!window.poll_events().escape_pressed);
+    REQUIRE(PostMessageW(handle_of(window), WM_KEYDOWN, VK_ESCAPE, 0) != 0);
+    REQUIRE(window.poll_events().escape_pressed);
+    REQUIRE(!window.poll_events().escape_pressed);
+}
+
+TEST_CASE(window_reports_size_changes) {
+    Window window;
+    open_hidden(window, {320, 200});
+    const HWND handle = handle_of(window);
+    constexpr UINT flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+
+    REQUIRE(SetWindowPos(handle, nullptr, 0, 0, 900, 700, flags) != 0);
+    REQUIRE(window.poll_events().resized);
+    const WindowSize large = client_size(window);
+    REQUIRE_GT(large.width, 320);
+    REQUIRE_GT(large.height, 200);
+    require_size(window.size(), large.width, large.height);
+    REQUIRE(!window.poll_events().resized);
+
+    // En küçük pencerede bile çizilecek alan kalır.
+    REQUIRE(SetWindowPos(handle, nullptr, 0, 0, 1, 1, flags) != 0);
+    REQUIRE(window.poll_events().resized);
+    REQUIRE_GT(window.size().width, 0);
+    REQUIRE_GT(window.size().height, 0);
+}
+
+TEST_CASE(window_keeps_its_size_while_minimized) {
+    Window window;
+    open_hidden(window, {320, 200});
+    SendMessageW(handle_of(window), WM_SIZE, SIZE_MINIMIZED, 0);
+    REQUIRE(!window.poll_events().resized);
+    REQUIRE(window.minimized());
+    require_size(window.size(), 320, 200);
+
+    SendMessageW(handle_of(window), WM_SIZE, SIZE_RESTORED, MAKELPARAM(320, 200));
+    REQUIRE(!window.poll_events().resized);
+    REQUIRE(!window.minimized());
+}
+
+TEST_CASE(window_wait_sleeps_until_a_message_arrives) {
+    Window window;
+    open_hidden(window, {320, 200});
+    REQUIRE(!window.poll_events().close_requested);
+    const HWND handle = handle_of(window);
+    std::thread sender([handle] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        REQUIRE(PostMessageW(handle, WM_CLOSE, 0, 0) != 0);
+    });
+    // Windows araya kendi mesajlarını koyabilir, ama bekleme uyumasaydı tur sayısı çok büyürdü.
+    u32 turns = 0;
+    do {
+        window.wait_events();
+        ++turns;
+    } while (!window.poll_events().close_requested);
+    sender.join();
+    REQUIRE_LT(turns, 100);
+}
+
+TEST_CASE(window_title_is_utf8) {
+    Window window;
+    open_hidden(window, {320, 200});
+    window.set_title("k\xC3\xBCp 60 fps");
+    wchar_t title[64] = {};
+    REQUIRE_GT(GetWindowTextW(handle_of(window), title, 64), 0);
+    REQUIRE(std::wstring(title) == L"k\u00FCp 60 fps");
+}
+
+TEST_CASE(window_does_not_touch_the_heap) {
+    enable_dpi_awareness();
+    test::require_no_heap([] {
+        Window window;
+        if (!window.open({.title = "wimble test", .size = {320, 200}, .visible = false})) {
+            return false;
+        }
+        window.set_title("wimble");
+        return !window.poll_events().close_requested;
+    });
+}

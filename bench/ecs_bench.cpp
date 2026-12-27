@@ -1,4 +1,5 @@
 #include "bench.h"
+#include "simd.h"
 #include "wimble/core/assert.h"
 #include "wimble/core/platform.h"
 #include "wimble/ecs/schedule.h"
@@ -9,8 +10,6 @@
 #include <algorithm>
 #include <utility>
 #include <vector>
-
-#include <emmintrin.h>
 
 using namespace wimble;
 
@@ -29,15 +28,16 @@ using Kernel = void (*)(Position* positions, const Velocity* velocities, usize c
 
 // pos += vel * dt. Elle vektörlü: yavaş bir çekirdek dolaşmanın payını gizlerdi.
 void integrate(Position* positions, const Velocity* velocities, usize count, float dt) {
-    const __m128 step = _mm_set1_ps(dt);
+    using namespace wimble::bench;
+    const Float4 step = splat4(dt);
     usize i = 0;
     for (; i + 4 <= count; i += 4) {
         float* const target = &positions[i].x;
         const float* const source = &velocities[i].x;
-        const __m128 low = _mm_add_ps(_mm_loadu_ps(target), _mm_mul_ps(_mm_loadu_ps(source), step));
-        const __m128 high = _mm_add_ps(_mm_loadu_ps(target + 4), _mm_mul_ps(_mm_loadu_ps(source + 4), step));
-        _mm_storeu_ps(target, low);
-        _mm_storeu_ps(target + 4, high);
+        const Float4 low = add4(load4(target), mul4(load4(source), step));
+        const Float4 high = add4(load4(target + 4), mul4(load4(source + 4), step));
+        store4(target, low);
+        store4(target + 4, high);
     }
     for (; i < count; ++i) {
         positions[i].x += velocities[i].x * dt;

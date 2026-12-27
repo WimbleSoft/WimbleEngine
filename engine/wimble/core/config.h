@@ -3,7 +3,18 @@
 #include "wimble/core/types.h"
 
 #include <atomic>
+
+#if defined(_M_X64) || defined(__x86_64__)
+#define WIMBLE_X64
 #include <emmintrin.h>
+#elif defined(_M_ARM64) || defined(__aarch64__)
+#define WIMBLE_ARM64
+#if !defined(__clang__)
+#include <intrin.h>
+#endif
+#else
+#error "Unsupported architecture"
+#endif
 
 #define WIMBLE_STRINGIZE_IMPL(x) #x
 #define WIMBLE_STRINGIZE(x) WIMBLE_STRINGIZE_IMPL(x)
@@ -39,7 +50,13 @@
 namespace wimble {
 
 inline void cpu_relax() {
+#if defined(WIMBLE_X64)
     _mm_pause();
+#elif defined(__clang__)
+    __builtin_arm_yield();
+#else
+    __yield();
+#endif
 }
 
 // Düz bir kelimeye relaxed atomik erişim. libc++ std::atomic_ref'i ancak LLVM 19 ile getirdi.

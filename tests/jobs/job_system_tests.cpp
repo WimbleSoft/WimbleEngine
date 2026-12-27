@@ -765,9 +765,16 @@ TEST_CASE(jobs_sleep_has_no_timeout) {
 
 // --- Çalma sırası ---
 
-// Diğer worker'ların her biri kendi kuyruğunda bir iş bırakıp bekler, 0. worker üçünü de kendisi çalar.
+// Diğer worker'ların her biri kendi kuyruğunda bir iş bırakıp bekler, 0. worker hepsini kendisi çalar.
 TEST_CASE(jobs_steal_from_the_same_group_first) {
-    test::JobScope jobs(JobSystemDesc{.worker_count = 4});
+    // Tek gruba sığan worker'lar bölünmez, bu yüzden en kalabalık gruptan bir fazlası istenir.
+    const platform::CpuTopology topology = platform::query_cpu_topology();
+    u32 others = 0;
+    for (u32 i = 0; i < topology.group_count; ++i) {
+        others = std::max(others, topology.groups[i].core_count);
+    }
+    others = std::min(others, platform::max_logical_cores - 1);
+    test::JobScope jobs(JobSystemDesc{.worker_count = others + 1});
     JobSystem* const system = &*jobs;
     struct Shared {
         JobCounter blockers;
@@ -775,26 +782,28 @@ TEST_CASE(jobs_steal_from_the_same_group_first) {
         std::atomic<u32> busy{0};
         std::atomic<u32> ready{0};
         std::atomic<bool> release{false};
-        u32 order[3] = {};
+        u32 order[platform::max_logical_cores] = {};
         u32 taken = 0;
     } shared;
     Shared* const s = &shared;
-    for (int i = 0; i < 3; ++i) {
-        jobs->submit(&s->blockers, [s, system](u32 owner) {
-            // Üçü de meşgul olmadan bırakılan işi boştaki bir worker çalardı.
-            meet(s->busy, 3);
+    for (u32 i = 0; i < others; ++i) {
+        jobs->submit(&s->blockers, [s, system, others](u32 owner) {
+            // Hepsi meşgul olmadan bırakılan işi boştaki bir worker çalardı.
+            meet(s->busy, others);
             system->submit(&s->leftovers, [s, owner](u32) { s->order[s->taken++] = owner; });
             s->ready.fetch_add(1, std::memory_order_acq_rel);
             spin_until(s->release);
         });
     }
-    spin_until(s->ready, 3);
+    spin_until(s->ready, others);
     jobs->wait(s->leftovers);
     s->release.store(true, std::memory_order_release);
     jobs->wait(s->blockers);
     // Aynı gruptakilerin maskesi aynıdır. Başka gruptan bir kez çalındıysa aynı grupta iş kalmamış olmalı.
     bool left_group = false;
-    for (const u32 owner : s->order) {
+    REQUIRE_EQ(s->taken, others);
+    for (u32 i = 0; i < others; ++i) {
+        const u32 owner = s->order[i];
         const bool same = jobs->worker_mask(owner) == jobs->worker_mask(0);
         REQUIRE(!(same && left_group));
         left_group = left_group || !same;
@@ -923,12 +932,17 @@ TEST_CASE(jobs_default_worker_count_follows_the_process) {
 
 namespace {
 
+struct GroupShape {
+    u32 cores;
+    u64 l3_bytes;
+};
+
 // Her çekirdeğin iki mantıksal çekirdeği var, bitleri yan yana.
-platform::CpuTopology make_topology(std::initializer_list<u32> cores_per_group) {
+platform::CpuTopology make_topology(std::initializer_list<GroupShape> shapes) {
     platform::CpuTopology topology{};
-    for (const u32 cores : cores_per_group) {
-        platform::CacheGroup group{0, 0, topology.core_count, cores};
-        for (u32 i = 0; i < cores; ++i) {
+    for (const GroupShape& shape : shapes) {
+        platform::CacheGroup group{0, shape.l3_bytes, topology.core_count, shape.cores};
+        for (u32 i = 0; i < shape.cores; ++i) {
             const u64 core = u64{3} << (topology.core_count * 2);
             topology.core_masks[topology.core_count++] = core;
             group.logical_mask |= core;
@@ -954,10 +968,53 @@ std::vector<WorkerPlacement> place(const platform::CpuTopology& topology, u32 wo
     return placements;
 }
 
+void require_all_in(const std::vector<WorkerPlacement>& placements, u32 group, u64 mask) {
+    for (const WorkerPlacement& placement : placements) {
+        REQUIRE_EQ(placement.group, group);
+        REQUIRE_EQ(placement.mask, mask);
+    }
+}
+
 } // namespace
 
+TEST_CASE(jobs_placement_with_a_single_group) {
+    const platform::CpuTopology topology = make_topology({{8, 32 * mib}});
+    require_all_in(place(topology, 1), 0, 0x5555);
+    require_all_in(place(topology, 8), 0, 0x5555);
+    // Fiziksel çekirdeklere sığmayınca grubun bütün mantıksal çekirdekleri açılır.
+    require_all_in(place(topology, 9), 0, 0xFFFF);
+}
+
+TEST_CASE(jobs_placement_keeps_workers_in_the_first_of_two_equal_groups) {
+    const platform::CpuTopology topology = make_topology({{8, 32 * mib}, {8, 32 * mib}});
+    require_all_in(place(topology, 1), 0, 0x5555);
+    require_all_in(place(topology, 8), 0, 0x5555);
+    // Bir fazlası iki gruba dağılır.
+    const std::vector<WorkerPlacement> placements = place(topology, 9);
+    for (u32 i = 0; i < 9; ++i) {
+        REQUIRE_EQ(placements[i].group, i % 2);
+        REQUIRE_EQ(placements[i].mask, i % 2 == 0 ? 0x5555u : 0x55550000u);
+    }
+}
+
+TEST_CASE(jobs_placement_prefers_the_largest_l3) {
+    const platform::CpuTopology topology = make_topology({{8, 32 * mib}, {8, 96 * mib}});
+    require_all_in(place(topology, 1), 1, 0x55550000);
+    require_all_in(place(topology, 8), 1, 0x55550000);
+    REQUIRE_EQ(count_in_group(place(topology, 9), 0), 5);
+}
+
+TEST_CASE(jobs_placement_uses_the_group_that_fits) {
+    // L3'ü büyük olan grup küçük: ona sığmayan ama ötekine sığan sayı bölünmez.
+    const platform::CpuTopology topology = make_topology({{4, 96 * mib}, {8, 32 * mib}});
+    require_all_in(place(topology, 4), 0, 0x55);
+    require_all_in(place(topology, 5), 1, 0x555500);
+    require_all_in(place(topology, 8), 1, 0x555500);
+    REQUIRE_EQ(count_in_group(place(topology, 9), 0), 5);
+}
+
 TEST_CASE(jobs_placement_uses_one_thread_per_core_until_the_group_is_full) {
-    const platform::CpuTopology topology = make_topology({8, 8});
+    const platform::CpuTopology topology = make_topology({{8, 32 * mib}, {8, 32 * mib}});
     std::vector<WorkerPlacement> placements = place(topology, 16);
     for (u32 i = 0; i < 16; ++i) {
         REQUIRE_EQ(placements[i].group, i % 2);
@@ -973,7 +1030,7 @@ TEST_CASE(jobs_placement_uses_one_thread_per_core_until_the_group_is_full) {
 }
 
 TEST_CASE(jobs_placement_skips_full_groups_and_allows_more_workers_than_cores) {
-    const platform::CpuTopology topology = make_topology({1, 3});
+    const platform::CpuTopology topology = make_topology({{1, 32 * mib}, {3, 32 * mib}});
     const std::vector<WorkerPlacement> placements = place(topology, 8);
     REQUIRE_EQ(count_in_group(placements, 0), 2);
     REQUIRE_EQ(count_in_group(placements, 1), 6);
