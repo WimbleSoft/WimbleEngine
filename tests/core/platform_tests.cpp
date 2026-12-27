@@ -1,6 +1,8 @@
 #include "support/test.h"
+#include "wimble/core/log.h"
 #include "wimble/core/platform.h"
 
+#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -41,8 +43,31 @@ TEST_CASE(platform_vm_commit_is_counted_and_zeroed) {
     REQUIRE_EQ(platform::vm_commit_call_count() - before, 2);
     REQUIRE_EQ(base[0], 0);
     REQUIRE_EQ(base[bytes - 1], 0);
-    platform::vm_release(base);
+    platform::vm_release(base, bytes);
 }
+
+CHILD_CASE(child_vm_release_inside_range) {
+    const usize bytes = 4 * platform::page_size;
+    u8* const base = static_cast<u8*>(platform::vm_reserve(bytes));
+    REQUIRE(base != nullptr);
+    platform::vm_release(base + platform::page_size, bytes);
+}
+
+TEST_CASE(platform_vm_release_stops_when_address_is_not_the_base) {
+    test::require_child_stops("child_vm_release_inside_range", "MEM_RELEASE");
+}
+
+#if defined(WIMBLE_ASSERTS)
+
+CHILD_CASE(child_vm_commit_null) {
+    (void)platform::vm_commit(nullptr, platform::page_size);
+}
+
+TEST_CASE(platform_vm_commit_stops_on_null) {
+    test::require_child_stops("child_vm_commit_null", "address != nullptr");
+}
+
+#endif
 
 // --- Thread ---
 
@@ -72,6 +97,59 @@ TEST_CASE(platform_thread_gets_argument_and_stack_size) {
     platform::thread_join(thread);
     // 1..768 arasında alt baytı sıfır olan üç değer var: 256, 512, 768.
     REQUIRE_EQ(result, 765);
+}
+
+namespace {
+
+void do_nothing(void*) {}
+
+void wait_for_gate(void* argument) {
+    std::atomic<u32>& gate = *static_cast<std::atomic<u32>*>(argument);
+    while (gate.load(std::memory_order_acquire) == 0) {
+        platform::wait_on_address(gate, 0);
+    }
+}
+
+} // namespace
+
+CHILD_CASE(child_thread_handles) {
+    std::uintptr_t first = 0;
+    std::uintptr_t highest = 0;
+    for (int i = 0; i < 200; ++i) {
+        platform::Thread thread;
+        REQUIRE(platform::thread_create(thread, "handle", mib, do_nothing, nullptr));
+        const std::uintptr_t handle = reinterpret_cast<std::uintptr_t>(thread.handle);
+        platform::thread_join(thread);
+        if (i == 0) {
+            first = handle;
+        }
+        highest = std::max(highest, handle);
+    }
+    // Tutamaçlar dörder artar: 200 sızıntı 800 eder.
+    REQUIRE_LT(highest, first + 400);
+}
+
+// Taze süreç gerekir: önceki testlerin kapattığı tutamaçlar yeniden dağıtılınca değerler sızıntısız da gezer.
+TEST_CASE(platform_thread_join_closes_the_handle) {
+    const test::ChildResult result = test::run_child("child_thread_handles");
+    REQUIRE_EQ(result.exit_code, 0);
+}
+
+TEST_CASE(platform_thread_create_reports_failure) {
+    platform::Thread thread;
+    REQUIRE(!platform::thread_create(thread, "too big", usize{1} << 50, do_nothing, nullptr));
+}
+
+TEST_CASE(platform_thread_stack_is_only_reserved) {
+    std::atomic<u32> gate{0};
+    platform::Thread thread;
+    const u64 before = platform::process_private_bytes();
+    REQUIRE(platform::thread_create(thread, "big stack", 256 * mib, wait_for_gate, &gate));
+    const u64 after = platform::process_private_bytes();
+    gate.store(1, std::memory_order_release);
+    platform::wake_one(gate);
+    platform::thread_join(thread);
+    REQUIRE_LT(after, before + 64 * mib);
 }
 
 namespace {
@@ -162,19 +240,28 @@ TEST_CASE(platform_wait_wakes_in_ping_pong) {
 TEST_CASE(platform_wake_all_wakes_every_sleeper) {
     std::atomic<u32> gate{0};
     std::atomic<u32> ready{0};
+    std::atomic<u32> returns{0};
     std::vector<std::thread> threads;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 8; ++i) {
         threads.emplace_back([&] {
             ready.fetch_add(1);
             while (gate.load(std::memory_order_acquire) == 0) {
                 platform::wait_on_address(gate, 0);
+                returns.fetch_add(1);
             }
         });
     }
-    while (ready.load() != 4) {
+    while (ready.load() != 8) {
         std::this_thread::yield();
     }
     sleep_ms(30); // hepsi gerçekten uyusun
+
+    // Değer değişmedi: uyanan yeniden uyur. Uyumayan bekleme milyonlarca kez, herkesi uyandıran
+    // wake_one 8 kez döner. Sebepsiz dönüşlere pay var.
+    platform::wake_one(gate);
+    sleep_ms(30);
+    REQUIRE_LE(returns.load(), 4);
+
     gate.store(1, std::memory_order_release);
     platform::wake_all(gate);
     for (std::thread& thread : threads) {
@@ -196,22 +283,53 @@ TEST_CASE(platform_timed_wait_times_out_only_when_value_matches) {
     REQUIRE_LT(platform::now_ns() - start, 10'000 * ms);
 }
 
-TEST_CASE(platform_timed_wait_returns_when_woken) {
+TEST_CASE(platform_wait_compares_every_byte) {
+    // Alt baytı 0 olan değer, yalnızca ilk baytı karşılaştıran beklemeyi uyutur.
+    std::atomic<u32> value{0x01000100};
+    const u64 start = platform::now_ns();
+    REQUIRE(platform::wait_on_address_for(value, 0, 2000 * ms));
+    REQUIRE_LT(platform::now_ns() - start, 1000 * ms);
+}
+
+TEST_CASE(platform_short_wait_is_not_rounded_to_zero) {
+    std::atomic<u32> value{0};
+    const u64 start = platform::now_ns();
+    for (int i = 0; i < 20; ++i) {
+        (void)platform::wait_on_address_for(value, 0, ms / 2);
+    }
+    REQUIRE_GE(platform::now_ns() - start, 5 * ms);
+}
+
+namespace {
+
+// timeout_ns süreyle uyuyan thread, asleep_ms sonra uyandırılana kadar süresini doldurmamalı.
+void require_sleeps_until_woken(u64 timeout_ns, int asleep_ms) {
     std::atomic<u32> value{0};
     std::atomic<bool> timed_out{false};
     std::thread sleeper([&] {
         while (value.load(std::memory_order_acquire) == 0) {
-            if (!platform::wait_on_address_for(value, 0, 20'000 * ms)) {
+            if (!platform::wait_on_address_for(value, 0, timeout_ns)) {
                 timed_out.store(true);
                 return;
             }
         }
     });
-    sleep_ms(30);
+    sleep_ms(asleep_ms);
     value.store(1, std::memory_order_release);
     platform::wake_one(value);
     sleeper.join();
     REQUIRE(!timed_out.load());
+}
+
+} // namespace
+
+TEST_CASE(platform_timed_wait_returns_when_woken) {
+    require_sleeps_until_woken(20'000 * ms, 30);
+}
+
+TEST_CASE(platform_long_wait_does_not_wrap_to_32_bits) {
+    // Milisaniye sayısı 32 bite kırpılırsa 5 kalır.
+    require_sleeps_until_woken(((u64{1} << 32) + 5) * ms, 100);
 }
 
 // --- Saat ---
@@ -233,10 +351,20 @@ TEST_CASE(platform_clock_matches_steady_clock) {
     REQUIRE_LE(reference, outer_end - outer_start + 1000);
 }
 
+TEST_CASE(platform_clock_has_the_steady_clock_epoch) {
+    // Sıra önemli: ters okunursa işaretsiz çıkarma taşar.
+    const u64 mine = platform::now_ns();
+    const auto since_epoch = std::chrono::steady_clock::now().time_since_epoch();
+    const u64 reference =
+        static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(since_epoch).count());
+    REQUIRE_LT(reference - mine, 1000 * ms);
+}
+
 // --- Topoloji ---
 
-TEST_CASE(platform_topology_masks_are_consistent) {
-    const platform::CpuTopology topology = platform::query_cpu_topology();
+namespace {
+
+void require_consistent(const platform::CpuTopology& topology) {
     REQUIRE_EQ(topology.logical_count, std::popcount(topology.process_mask));
     REQUIRE_GT(topology.group_count, 0);
 
@@ -245,6 +373,8 @@ TEST_CASE(platform_topology_masks_are_consistent) {
     for (u32 g = 0; g < topology.group_count; ++g) {
         const platform::CacheGroup& group = topology.groups[g];
         REQUIRE_GT(group.core_count, 0);
+        // L2 yanlışlıkla L3 sayılırsa görünür.
+        REQUIRE(group.l3_bytes == 0 || group.l3_bytes >= 2 * mib);
         REQUIRE_EQ(group.first_core, cores_seen);
         REQUIRE_EQ(all_groups & group.logical_mask, 0);
         all_groups |= group.logical_mask;
@@ -263,8 +393,17 @@ TEST_CASE(platform_topology_masks_are_consistent) {
     REQUIRE_EQ(all_groups, topology.process_mask);
 }
 
+} // namespace
+
+TEST_CASE(platform_topology_masks_are_consistent) {
+    const platform::CpuTopology topology = platform::query_cpu_topology();
+    require_consistent(topology);
+    REQUIRE_GT(topology.groups[0].l3_bytes, 0);
+}
+
 CHILD_CASE(child_print_topology) {
     const platform::CpuTopology topology = platform::query_cpu_topology();
+    require_consistent(topology);
     std::printf("mask=%llX logical=%u cores=%u groups=%u", topology.process_mask, topology.logical_count,
                 topology.core_count, topology.group_count);
 }
@@ -286,6 +425,7 @@ TEST_CASE(platform_topology_follows_process_mask) {
     std::snprintf(expected, sizeof(expected), "mask=%llX logical=%d cores=%u groups=1", mask, std::popcount(mask),
                   cores);
     const test::ChildResult result = test::run_child("child_print_topology", mask);
+    REQUIRE_EQ(result.error, "");
     REQUIRE_EQ(result.output, expected);
     REQUIRE_EQ(result.exit_code, 0);
 }
@@ -299,16 +439,36 @@ TEST_CASE(platform_private_bytes_follow_commit) {
     const u64 before = platform::process_private_bytes();
     REQUIRE(platform::vm_commit(base, bytes));
     const u64 after = platform::process_private_bytes();
-    platform::vm_release(base);
+    platform::vm_release(base, bytes);
     // Süreçteki diğer thread'ler bu arada az miktarda bellek geri verebilir.
     REQUIRE_GE(after, before + bytes - 4 * mib);
+    REQUIRE_LE(platform::process_private_bytes(), after - bytes / 2);
 }
 
 TEST_CASE(platform_process_cycles_advance) {
     const u64 before = platform::process_cycles();
-    const u64 start = platform::now_ns();
-    while (platform::now_ns() - start < 20 * ms) {
-    }
-    // 20 ms dönen bir thread, 100 MHz'te bile 2 milyon çevrim harcar. Yarısı kesintiye pay.
-    REQUIRE_GT(platform::process_cycles() - before, 1'000'000);
+    // Başka thread'de dönülür: yalnızca çağıranın çevrimini sayan uygulama böyle yakalanır.
+    std::thread spinner([] {
+        const u64 start = platform::now_ns();
+        while (platform::now_ns() - start < 20 * ms) {
+        }
+    });
+    spinner.join();
+    // 20 ms, 1 GHz'te 20 milyon çevrimdir. Yarısı kesintiye pay.
+    REQUIRE_GT(platform::process_cycles() - before, 10'000'000);
+}
+
+// --- Günlük ---
+
+CHILD_CASE(child_logs_long_line) {
+    const std::string text(5000, 'x');
+    log_error("%s", text.c_str());
+}
+
+TEST_CASE(log_cuts_a_line_longer_than_its_buffer) {
+    const test::ChildResult result = test::run_child("child_logs_long_line");
+    REQUIRE_EQ(result.exit_code, 0);
+    REQUIRE_GT(result.error.size(), 1000);
+    REQUIRE_LE(result.error.size(), 2048);
+    REQUIRE(result.error.back() == '\n');
 }

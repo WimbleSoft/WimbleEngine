@@ -38,7 +38,7 @@ bool BlockPool::init(const BlockPoolDesc& desc) {
         return false;
     }
     if (!memory_commit(desc.tag, links, links_bytes)) {
-        platform::vm_release(links);
+        platform::vm_release(links, links_bytes);
         return false;
     }
 
@@ -46,7 +46,7 @@ bool BlockPool::init(const BlockPoolDesc& desc) {
     const usize blocks_bytes = align_up(desc.capacity * stride, platform::page_size);
     void* const blocks = platform::vm_reserve(blocks_bytes);
     if (blocks == nullptr) {
-        memory_release(desc.tag, links, links_bytes);
+        memory_release(desc.tag, links, links_bytes, links_bytes);
         return false;
     }
 
@@ -68,8 +68,8 @@ void BlockPool::destroy() {
     if (blocks_ == nullptr) {
         return;
     }
-    memory_release(tag_, blocks_, committed_bytes_);
-    memory_release(tag_, links_, links_bytes_);
+    memory_release(tag_, blocks_, blocks_bytes_, committed_bytes_);
+    memory_release(tag_, links_, links_bytes_, links_bytes_);
     blocks_ = nullptr;
     links_ = nullptr;
     capacity_ = 0;

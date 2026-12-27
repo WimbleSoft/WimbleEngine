@@ -11,7 +11,9 @@ struct BlockPoolDesc {
     MemoryTag tag;
     usize block_size; // 64'ün katına yuvarlanır
     u32 capacity;
-    usize commit_step = 64 * kib; // ikinin kuvveti, en az bir sayfa
+    // İkinin kuvveti, en az bir sayfa. Bütçe bu adımlarla harcanır: sığacak bir istek de null dönebilir,
+    // küçük bütçede adım küçültülür.
+    usize commit_step = 64 * kib;
 };
 
 // Sabit boyutlu, 64 bayt hizalı bloklar. alloc ve free her thread'den çağrılabilir.

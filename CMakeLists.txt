@@ -60,14 +60,15 @@ if(WIMBLE_PRESET STREQUAL "release")
     set_target_properties(${WIMBLE_LIBRARIES} PROPERTIES STATIC_LIBRARY_OPTIONS /LTCG)
 endif()
 
-add_executable(wimble_tests ${WIMBLE_TEST_SOURCES})
+add_executable(wimble_tests ${WIMBLE_TEST_SOURCES} tests/support/utf8.manifest)
 target_include_directories(wimble_tests PRIVATE tests)
 target_link_libraries(wimble_tests PRIVATE ${WIMBLE_LIBRARIES})
 
-add_executable(wimble_bench ${WIMBLE_BENCH_SOURCES} tests/support/heap_counter.cpp)
+add_executable(wimble_bench ${WIMBLE_BENCH_SOURCES} tests/support/heap_counter.cpp tests/support/utf8.manifest)
 target_include_directories(wimble_bench PRIVATE bench tests)
 target_compile_definitions(wimble_bench PRIVATE "WIMBLE_PRESET_NAME=\"${WIMBLE_PRESET}\"")
 target_link_libraries(wimble_bench PRIVATE ${WIMBLE_LIBRARIES})
 
 enable_testing()
 add_test(NAME wimble_tests COMMAND wimble_tests)
+set_tests_properties(wimble_tests PROPERTIES TIMEOUT 900 FAIL_REGULAR_EXPRESSION "\\[FAIL\\]")

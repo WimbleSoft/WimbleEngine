@@ -85,9 +85,9 @@ void memory_decommit(MemoryTag tag, void* address, usize bytes) {
     give_back(tag, bytes);
 }
 
-void memory_release(MemoryTag tag, void* base, usize committed_bytes) {
+void memory_release(MemoryTag tag, void* base, usize reserved_bytes, usize committed_bytes) {
     WIMBLE_ASAN_UNPOISON(base, committed_bytes);
-    platform::vm_release(base);
+    platform::vm_release(base, reserved_bytes);
     give_back(tag, committed_bytes);
 }
 

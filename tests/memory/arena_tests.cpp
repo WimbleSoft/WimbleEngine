@@ -1,5 +1,5 @@
 #include "memory/budget_scope.h"
-#include "support/heap_counter.h"
+#include "memory/no_heap.h"
 #include "support/test.h"
 #include "wimble/core/config.h"
 #include "wimble/core/platform.h"
@@ -47,6 +47,22 @@ TEST_CASE(arena_aligns_without_overlap) {
     }
 }
 
+TEST_CASE(arena_default_alignment_is_16_and_arrays_use_their_type) {
+    struct alignas(64) Line {
+        u8 bytes[64];
+    };
+    Arena arena;
+    REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = mib}));
+    REQUIRE(arena.alloc(1, 1) != nullptr);
+    void* const plain = arena.alloc(8);
+    REQUIRE(plain != nullptr);
+    REQUIRE_EQ(reinterpret_cast<std::uintptr_t>(plain) % 16, 0);
+    REQUIRE(arena.alloc(1, 1) != nullptr);
+    Line* const line = arena.alloc_array<Line>(1);
+    REQUIRE(line != nullptr);
+    REQUIRE_EQ(reinterpret_cast<std::uintptr_t>(line) % 64, 0);
+}
+
 TEST_CASE(arena_commits_in_steps_on_demand) {
     Arena arena;
     const u64 calls = platform::vm_commit_call_count();
@@ -59,10 +75,36 @@ TEST_CASE(arena_commits_in_steps_on_demand) {
     REQUIRE_EQ(platform::vm_commit_call_count() - calls, 1);
 
     // Adımdan büyük istek tek çağrıda karşılanır.
-    REQUIRE(arena.alloc(3 * step) != nullptr);
+    void* const large = arena.alloc(3 * step);
+    REQUIRE(large != nullptr);
     REQUIRE_EQ(arena.committed(), 4 * step);
     REQUIRE_EQ(platform::vm_commit_call_count() - calls, 2);
     REQUIRE_EQ(memory_usage(MemoryTag::tests).current, 4 * step);
+    // Commit edilmemiş sayfa kaldıysa burada çöker.
+    std::memset(large, 0xAB, 3 * step);
+}
+
+TEST_CASE(arena_commits_when_only_padding_crosses_the_limit) {
+    Arena arena;
+    REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = mib}));
+    REQUIRE(arena.alloc(step - 8, 1) != nullptr);
+    REQUIRE(arena.alloc(8, 64) != nullptr);
+    REQUIRE_EQ(arena.committed(), 2 * step);
+}
+
+TEST_CASE(arena_commit_step_is_used_and_clipped_to_the_reserve) {
+    Arena arena;
+    REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 3 * step, .commit_step = 2 * step}));
+    REQUIRE(arena.alloc(1) != nullptr);
+    REQUIRE_EQ(arena.committed(), 2 * step);
+    REQUIRE(arena.alloc(2 * step) != nullptr);
+    REQUIRE_EQ(arena.committed(), 3 * step);
+}
+
+TEST_CASE(arena_initial_commit_is_rounded_to_a_page) {
+    Arena arena;
+    REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = mib, .initial_commit = 100}));
+    REQUIRE_EQ(arena.committed(), platform::page_size);
 }
 
 TEST_CASE(arena_rewind_reuses_and_keeps_older_data) {
@@ -122,6 +164,15 @@ TEST_CASE(arena_returns_null_when_budget_is_full) {
     REQUIRE(arena.alloc(1000) != nullptr);
 }
 
+TEST_CASE(arena_refused_growth_changes_nothing) {
+    const test::BudgetScope scope(MemoryTag::tests, step);
+    Arena arena;
+    REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = mib}));
+    REQUIRE(arena.alloc(100, 1) != nullptr);
+    REQUIRE(arena.alloc(step, 64) == nullptr);
+    REQUIRE_EQ(arena.used(), 100);
+}
+
 TEST_CASE(arena_init_fails_cleanly_over_budget) {
     const test::BudgetScope scope(MemoryTag::tests, step);
     Arena arena;
@@ -131,28 +182,59 @@ TEST_CASE(arena_init_fails_cleanly_over_budget) {
     REQUIRE_EQ(arena.committed(), step);
 }
 
-TEST_CASE(arena_does_not_touch_the_heap) {
-    // Sayacın çalıştığı önce bilerek yapılan bir ayırmayla doğrulanır.
-    const u64 probe = test::heap_new_count();
-    ::operator delete(::operator new(16));
-    REQUIRE_EQ(test::heap_new_count() - probe, 1);
+TEST_CASE(arena_init_fails_when_address_space_is_not_enough) {
+    Arena arena;
+    REQUIRE(!arena.init({.tag = MemoryTag::tests, .reserve_bytes = usize{1} << 50}));
+}
 
-    const u64 news = test::heap_new_count();
-    const u64 mallocs = test::heap_malloc_count();
-    bool ok = true;
-    {
+TEST_CASE(arena_failed_init_returns_address_space) {
+    const test::BudgetScope scope(MemoryTag::tests, 64 * kib);
+    for (int i = 0; i < 200; ++i) {
         Arena arena;
-        ok = arena.init({.tag = MemoryTag::tests, .reserve_bytes = mib});
+        REQUIRE(!arena.init(
+            {.tag = MemoryTag::tests, .reserve_bytes = usize{1} << 40, .initial_commit = 128 * kib}));
+    }
+    test::require_address_space_left();
+}
+
+TEST_CASE(arena_does_not_touch_the_heap) {
+    test::require_no_heap([] {
+        Arena arena;
+        bool ok = arena.init({.tag = MemoryTag::tests, .reserve_bytes = mib});
         for (int i = 0; i < 1000; ++i) {
             ok = ok && arena.alloc(500) != nullptr;
         }
-    }
-    const u64 news_after = test::heap_new_count();
-    const u64 mallocs_after = test::heap_malloc_count();
-    REQUIRE(ok);
-    REQUIRE_EQ(news_after, news);
-    REQUIRE_EQ(mallocs_after, mallocs);
+        return ok;
+    });
 }
+
+#if defined(WIMBLE_ASSERTS)
+
+CHILD_CASE(child_arena_rewinds_forward) {
+    Arena arena;
+    REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = mib}));
+    const ArenaMark older = arena.mark();
+    REQUIRE(arena.alloc(64) != nullptr);
+    const ArenaMark newer = arena.mark();
+    arena.rewind(older);
+    arena.rewind(newer);
+}
+
+TEST_CASE(arena_stops_on_rewind_to_a_newer_mark) {
+    test::require_child_stops("child_arena_rewinds_forward", "target.offset <= offset_");
+}
+
+CHILD_CASE(child_arena_bad_alignment) {
+    Arena arena;
+    REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = mib}));
+    (void)arena.alloc(8, test::opaque(usize{24}));
+}
+
+TEST_CASE(arena_stops_on_alignment_that_is_not_a_power_of_two) {
+    test::require_child_stops("child_arena_bad_alignment", "has_single_bit(alignment)");
+}
+
+#endif
 
 #if defined(WIMBLE_ASAN)
 
@@ -172,10 +254,12 @@ TEST_CASE(arena_poisons_unallocated_memory) {
     REQUIRE(!WIMBLE_ASAN_IS_POISONED(second));
     arena.rewind(mark);
     REQUIRE(WIMBLE_ASAN_IS_POISONED(second));
+    REQUIRE(WIMBLE_ASAN_IS_POISONED(second + 63));
     REQUIRE(!WIMBLE_ASAN_IS_POISONED(first));
 
     arena.reset();
     REQUIRE(WIMBLE_ASAN_IS_POISONED(first));
+    REQUIRE(WIMBLE_ASAN_IS_POISONED(first + 63));
     arena.destroy();
     REQUIRE(!WIMBLE_ASAN_IS_POISONED(first));
 }

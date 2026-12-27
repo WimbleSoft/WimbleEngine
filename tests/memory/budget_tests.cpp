@@ -4,8 +4,8 @@
 #include "wimble/core/platform.h"
 #include "wimble/memory/budget.h"
 
-#include <atomic>
-#include <string>
+#include <algorithm>
+#include <barrier>
 #include <thread>
 #include <vector>
 
@@ -28,7 +28,7 @@ TEST_CASE(budget_tracks_current_and_peak) {
     memory_decommit(MemoryTag::tests, base + 4 * page, 2 * page);
     REQUIRE_EQ(memory_usage(MemoryTag::tests).current, 4 * page);
     REQUIRE_EQ(memory_usage(MemoryTag::tests).peak, 6 * page);
-    memory_release(MemoryTag::tests, base, 4 * page);
+    memory_release(MemoryTag::tests, base, 16 * page, 4 * page);
     REQUIRE_EQ(memory_usage(MemoryTag::tests).current, 0);
 }
 
@@ -44,7 +44,7 @@ TEST_CASE(budget_refuses_commit_over_limit) {
     REQUIRE_EQ(memory_usage(MemoryTag::tests).current, 3 * page);
     REQUIRE_EQ(memory_usage(MemoryTag::tests).peak, 3 * page);
     REQUIRE(memory_commit(MemoryTag::tests, base + 3 * page, page));
-    memory_release(MemoryTag::tests, base, 4 * page);
+    memory_release(MemoryTag::tests, base, 16 * page, 4 * page);
 }
 
 TEST_CASE(budget_is_returned_when_the_system_refuses) {
@@ -53,27 +53,55 @@ TEST_CASE(budget_is_returned_when_the_system_refuses) {
     u8* const base = static_cast<u8*>(platform::vm_reserve(bytes));
     REQUIRE(base != nullptr);
     // Ayrılmış aralığın sonunu aşan commit'i Windows reddeder.
+    const u64 calls = platform::vm_commit_call_count();
     REQUIRE(!memory_commit(MemoryTag::tests, base + bytes - page, 2 * page));
+    REQUIRE_EQ(platform::vm_commit_call_count() - calls, 1);
     REQUIRE_EQ(memory_usage(MemoryTag::tests).current, 0);
-    memory_release(MemoryTag::tests, base, 0);
+    REQUIRE_EQ(memory_usage(MemoryTag::tests).peak, 0);
+    memory_release(MemoryTag::tests, base, bytes, 0);
+}
+
+TEST_CASE(budget_gives_memory_back_to_the_system) {
+    const test::BudgetScope scope(MemoryTag::tests, page);
+    u8* const base = static_cast<u8*>(platform::vm_reserve(page));
+    REQUIRE(base != nullptr);
+    REQUIRE(memory_commit(MemoryTag::tests, base, page));
+    base[0] = 1;
+    memory_decommit(MemoryTag::tests, base, page);
+    REQUIRE(memory_commit(MemoryTag::tests, base, page));
+    REQUIRE_EQ(base[0], 0);
+    memory_release(MemoryTag::tests, base, page, page);
+    // Bırakılmış aralık commit edilemez.
+    REQUIRE(!platform::vm_commit(base, page));
 }
 
 TEST_CASE(budget_limit_holds_across_threads) {
-    constexpr usize limit_pages = 1000;
-    constexpr usize thread_count = 8;
-    constexpr usize pages_per_thread = 500;
-    const test::BudgetScope scope(MemoryTag::tests, limit_pages * page);
-    u8* const base = static_cast<u8*>(platform::vm_reserve(thread_count * pages_per_thread * page));
+    constexpr u32 thread_count = 8;
+    constexpr usize limit = 7 * page;
+    const test::BudgetScope scope(MemoryTag::tests, limit);
+    u8* const base = static_cast<u8*>(platform::vm_reserve(thread_count * page));
     REQUIRE(base != nullptr);
 
-    std::atomic<usize> committed{0};
+    // Her turda 8 thread 7 sayfa için yarışır: tam biri reddedilmeli.
+    bool taken[thread_count] = {};
+    std::barrier gate(thread_count); // dönerek beklemek yüklü makinede saniyeler sürüyor
     std::vector<std::thread> threads;
-    for (usize t = 0; t < thread_count; ++t) {
-        threads.emplace_back([&committed, base, t] {
-            u8* const own = base + t * pages_per_thread * page;
-            for (usize i = 0; i < pages_per_thread; ++i) {
-                if (memory_commit(MemoryTag::tests, own + i * page, page)) {
-                    committed.fetch_add(1);
+    for (u32 t = 0; t < thread_count; ++t) {
+        threads.emplace_back([&, t] {
+            for (int turn = 0; turn < 3000; ++turn) {
+                gate.arrive_and_wait();
+                taken[t] = memory_commit(MemoryTag::tests, base + t * page, page);
+                gate.arrive_and_wait();
+                if (t == 0) {
+                    REQUIRE_EQ(std::count(taken, taken + thread_count, true), 7);
+                    REQUIRE_EQ(memory_usage(MemoryTag::tests).peak, limit);
+                    for (u32 i = 0; i < thread_count; ++i) {
+                        if (taken[i]) {
+                            memory_decommit(MemoryTag::tests, base + i * page, page);
+                        }
+                    }
+                    set_memory_budget(MemoryTag::tests, limit); // en yüksek değeri sıfırlar
+                    test::progress();
                 }
             }
         });
@@ -81,11 +109,7 @@ TEST_CASE(budget_limit_holds_across_threads) {
     for (std::thread& thread : threads) {
         thread.join();
     }
-    REQUIRE_EQ(committed.load(), limit_pages);
-    REQUIRE_EQ(memory_usage(MemoryTag::tests).current, limit_pages * page);
-    REQUIRE_EQ(memory_usage(MemoryTag::tests).peak, limit_pages * page);
-    // Burada zehirli bellek yok, aralığın delikli olması sorun değil.
-    memory_release(MemoryTag::tests, base, limit_pages * page);
+    memory_release(MemoryTag::tests, base, thread_count * page, 0);
 }
 
 CHILD_CASE(child_budget_changed_in_use) {
@@ -96,10 +120,41 @@ CHILD_CASE(child_budget_changed_in_use) {
 }
 
 TEST_CASE(budget_cannot_change_while_in_use) {
-    const test::ChildResult result = test::run_child("child_budget_changed_in_use");
-    REQUIRE_EQ(result.exit_code, 3);
-    REQUIRE(result.error.find("tag=tests") != std::string::npos);
+    test::require_child_stops("child_budget_changed_in_use", "tag=tests");
 }
+
+CHILD_CASE(child_check_memory_fails) {
+    check_memory(false, MemoryTag::ecs, 1);
+}
+
+TEST_CASE(budget_names_follow_the_tag_order) {
+    test::require_child_stops("child_check_memory_fails", "tag=ecs");
+}
+
+#if defined(WIMBLE_ASSERTS)
+
+CHILD_CASE(child_budget_returns_too_much) {
+    void* const base = platform::vm_reserve(2 * page);
+    REQUIRE(base != nullptr);
+    REQUIRE(memory_commit(MemoryTag::tests, base, page));
+    memory_decommit(MemoryTag::tests, base, 2 * page);
+}
+
+TEST_CASE(budget_stops_when_more_is_returned_than_committed) {
+    test::require_child_stops("child_budget_returns_too_much", "more memory returned than committed");
+}
+
+CHILD_CASE(child_budget_commits_partial_page) {
+    void* const base = platform::vm_reserve(page);
+    REQUIRE(base != nullptr);
+    (void)memory_commit(MemoryTag::tests, base, 100);
+}
+
+TEST_CASE(budget_stops_on_partial_page) {
+    test::require_child_stops("child_budget_commits_partial_page", "bytes % platform::page_size == 0");
+}
+
+#endif
 
 #if defined(WIMBLE_ASAN)
 
@@ -112,7 +167,7 @@ TEST_CASE(budget_decommit_and_release_remove_poison) {
     memory_decommit(MemoryTag::tests, base + 2 * page, 2 * page);
     REQUIRE(!WIMBLE_ASAN_IS_POISONED(base + 2 * page));
     REQUIRE(WIMBLE_ASAN_IS_POISONED(base));
-    memory_release(MemoryTag::tests, base, 2 * page);
+    memory_release(MemoryTag::tests, base, 4 * page, 2 * page);
     REQUIRE(!WIMBLE_ASAN_IS_POISONED(base));
 }
 

@@ -13,5 +13,6 @@ namespace wimble::detail {
 #if defined(WIMBLE_ASSERTS)
 #define WIMBLE_ASSERT(condition, ...) WIMBLE_CHECK(condition, __VA_ARGS__)
 #else
-#define WIMBLE_ASSERT(condition, ...) ((void)sizeof(!(condition)))
+// sizeof hiçbir şeyi çalıştırmaz ama koşuldaki ve mesajdaki değişkenleri kullanılmış sayar.
+#define WIMBLE_ASSERT(condition, ...) ((void)sizeof((WIMBLE_CHECK(condition, __VA_ARGS__), 0)))
 #endif

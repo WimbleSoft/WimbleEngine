@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -20,7 +21,8 @@ constinit const Registration* g_registrations = nullptr;
 constinit std::atomic<u64> g_progress{0};
 constinit std::atomic<u64> g_watchdog_limit_ns{30'000'000'000};
 constinit std::atomic<const char*> g_current_case{"(none)"};
-constinit std::atomic<u32> g_watchdog_stop{0};
+constinit std::atomic<bool> g_watchdog_stop{false};
+constinit std::atomic<bool> g_child_running{false};
 const char* g_program = "";
 
 struct ReportEntry {
@@ -33,8 +35,13 @@ std::vector<ReportEntry> g_reports;
 void watchdog() {
     u64 seen = g_progress.load(std::memory_order_relaxed);
     u64 seen_at = platform::now_ns();
-    while (g_watchdog_stop.load(std::memory_order_acquire) == 0) {
-        (void)platform::wait_on_address_for(g_watchdog_stop, 0, 100'000'000);
+    while (!g_watchdog_stop.load(std::memory_order_acquire)) {
+        // platform'un beklemesi kullanılmaz: denenen kod bozuksa gözcü de uyuyup kalırdı.
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        // Çocuğun kendi gözcüsü var, burada süre sayılmaz.
+        if (g_child_running.load(std::memory_order_relaxed)) {
+            progress();
+        }
         const u64 value = g_progress.load(std::memory_order_relaxed);
         const u64 now = platform::now_ns();
         if (value != seen) {
@@ -113,6 +120,9 @@ int run_child_case(const char* name) {
 int run_tests(const std::vector<const Registration*>& tests, unsigned long repeat) {
     for (unsigned long turn = 0; turn < repeat; ++turn) {
         for (const Registration* const it : tests) {
+            // Test süreci çökertirse adı görünsün.
+            std::printf("[ .. ] %s\n", it->name);
+            std::fflush(stdout);
             const u64 start = platform::now_ns();
             run_case(*it);
             std::printf("[ ok ] %s (%.1f ms)\n", it->name, static_cast<double>(platform::now_ns() - start) / 1e6);
@@ -166,8 +176,7 @@ int run(int argc, char** argv) {
 
     std::thread watchdog_thread(watchdog);
     const int result = child != nullptr ? run_child_case(child) : run_tests(tests, repeat);
-    g_watchdog_stop.store(1, std::memory_order_release);
-    platform::wake_one(g_watchdog_stop);
+    g_watchdog_stop.store(true, std::memory_order_release);
     watchdog_thread.join();
     return result;
 }
@@ -216,13 +225,29 @@ ChildResult run_child(const char* name, u64 affinity_mask) {
         command += prefix;
     }
     command += "\"" + std::string(g_program) + "\" --child " + name;
-    command += " >\"" + output_path + "\" 2>\"" + error_path + "\"\"";
+    command += " >\"" + output_path + "\" 2>\"" + error_path + "\"";
+    if (affinity_mask != 0) {
+        // start çıkış kodunu yalnızca errorlevel'a yazar, cmd'nin kendisi 0 dönerdi.
+        command += " & call exit %^errorlevel%";
+    }
+    command += "\"";
 
     std::fflush(nullptr);
     progress();
+    g_child_running.store(true, std::memory_order_relaxed);
     const int exit_code = std::system(command.c_str());
     progress();
+    g_child_running.store(false, std::memory_order_relaxed);
     return {exit_code, read_and_remove(output_path), read_and_remove(error_path)};
+}
+
+void require_child_stops(const char* name, std::string_view text) {
+    const ChildResult result = run_child(name);
+    if (result.exit_code != 3 || result.error.find(text) == std::string::npos) {
+        fail(__FILE__, __LINE__,
+             std::string(name) + " should exit with 3 and print \"" + std::string(text) + "\"\n  exit code: " +
+                 std::to_string(result.exit_code) + "\n  stderr: " + result.error);
+    }
 }
 
 } // namespace wimble::test

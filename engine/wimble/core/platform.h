@@ -16,7 +16,8 @@ inline constexpr usize reserve_granularity = 64 * kib;
 // Yeni commit edilen sayfalar sıfırdır.
 [[nodiscard]] bool vm_commit(void* address, usize bytes);
 void vm_decommit(void* address, usize bytes);
-void vm_release(void* base);
+// reserved_bytes, vm_reserve'e verilen boyuttur.
+void vm_release(void* base, usize reserved_bytes);
 // Süreç başından beri yapılan vm_commit çağrıları, başarısızlar dahil.
 [[nodiscard]] u64 vm_commit_call_count();
 

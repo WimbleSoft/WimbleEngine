@@ -34,8 +34,11 @@ void for_each_relation(LOGICAL_PROCESSOR_RELATIONSHIP relation, const Visit& vis
     GetLogicalProcessorInformationEx(relation, nullptr, &bytes);
     WIMBLE_CHECK(bytes != 0, "GetLogicalProcessorInformationEx error %lu", GetLastError());
 
-    void* const memory = vm_reserve(bytes);
-    WIMBLE_CHECK(memory != nullptr && vm_commit(memory, bytes), "topology buffer, error %lu", GetLastError());
+    // İkinci çağrı bytes'ı değiştirebilir.
+    const usize reserved_bytes = bytes;
+    void* const memory = vm_reserve(reserved_bytes);
+    WIMBLE_CHECK(memory != nullptr && vm_commit(memory, reserved_bytes), "topology buffer, error %lu",
+                 GetLastError());
     const BOOL ok = GetLogicalProcessorInformationEx(
         relation, static_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(memory), &bytes);
     WIMBLE_CHECK(ok != 0, "GetLogicalProcessorInformationEx error %lu", GetLastError());
@@ -46,7 +49,7 @@ void for_each_relation(LOGICAL_PROCESSOR_RELATIONSHIP relation, const Visit& vis
         visit(*info);
         offset += info->Size;
     }
-    vm_release(memory);
+    vm_release(memory, reserved_bytes);
 }
 
 } // namespace
@@ -70,7 +73,8 @@ void vm_decommit(void* address, usize bytes) {
     WIMBLE_CHECK(ok != 0, "VirtualFree(MEM_DECOMMIT) error %lu", GetLastError());
 }
 
-void vm_release(void* base) {
+void vm_release(void* base, [[maybe_unused]] usize reserved_bytes) {
+    // Windows aralığın boyutunu kendisi bilir, MEM_RELEASE 0 ister.
     const BOOL ok = VirtualFree(base, 0, MEM_RELEASE);
     WIMBLE_CHECK(ok != 0, "VirtualFree(MEM_RELEASE) error %lu", GetLastError());
 }

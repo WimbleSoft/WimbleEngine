@@ -22,8 +22,9 @@ void set_memory_budget(MemoryTag tag, usize limit);
 // Adres ve boyut sayfa katı olmalı, aralıkta önceden commit edilmiş sayfa bulunmamalı.
 [[nodiscard]] bool memory_commit(MemoryTag tag, void* address, usize bytes);
 void memory_decommit(MemoryTag tag, void* address, usize bytes);
-// Ayrılmış aralığı bırakır. Commit edilmiş kısım aralığın ilk committed_bytes baytı olmalı.
-void memory_release(MemoryTag tag, void* base, usize committed_bytes);
+// Ayrılmış aralığı bırakır. reserved_bytes, vm_reserve'e verilen boyuttur.
+// Commit edilmiş kısım aralığın ilk committed_bytes baytı olmalı.
+void memory_release(MemoryTag tag, void* base, usize reserved_bytes, usize committed_bytes);
 
 // Başarısızlığı null ile bildirmeyen sistemler için: ok değilse etiket, istenen ve sınırla WIMBLE_CHECK.
 void check_memory(bool ok, MemoryTag tag, usize requested);

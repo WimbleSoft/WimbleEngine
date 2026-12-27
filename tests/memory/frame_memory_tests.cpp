@@ -1,4 +1,5 @@
 #include "memory/budget_scope.h"
+#include "memory/no_heap.h"
 #include "support/test.h"
 #include "wimble/core/config.h"
 #include "wimble/core/platform.h"
@@ -49,6 +50,23 @@ TEST_CASE(frame_memory_slots_do_not_share_memory) {
     }
 }
 
+TEST_CASE(frame_memory_slots_advance_separately) {
+    FrameMemory frames;
+    frames.init({.slot_count = 2});
+    u8* const first = static_cast<u8*>(frames.alloc(0, 64));
+    (void)frames.alloc(1, 64);
+    REQUIRE(frames.alloc(0, 64) == first + 64);
+}
+
+TEST_CASE(frame_memory_aligns_to_16_or_as_asked) {
+    FrameMemory frames;
+    frames.init({.slot_count = 1});
+    (void)frames.alloc(0, 1, 1);
+    REQUIRE_EQ(reinterpret_cast<std::uintptr_t>(frames.alloc(0, 8)) % 16, 0);
+    (void)frames.alloc(0, 1, 1);
+    REQUIRE_EQ(reinterpret_cast<std::uintptr_t>(frames.alloc(0, 8, 64)) % 64, 0);
+}
+
 TEST_CASE(frame_memory_commits_up_front_then_in_64k_steps) {
     FrameMemory frames;
     frames.init({.slot_count = 1});
@@ -79,6 +97,15 @@ TEST_CASE(frame_memory_returns_everything_on_destroy) {
     REQUIRE(frames.alloc(0, 16) != nullptr);
 }
 
+TEST_CASE(frame_memory_destructor_is_harmless_after_destroy) {
+    {
+        FrameMemory frames;
+        frames.init({.slot_count = 2});
+        frames.destroy();
+    }
+    REQUIRE_EQ(memory_usage(MemoryTag::frame).current, 0);
+}
+
 CHILD_CASE(child_frame_memory_over_budget) {
     set_memory_budget(MemoryTag::frame, mib);
     FrameMemory frames;
@@ -95,3 +122,50 @@ TEST_CASE(frame_memory_stops_over_budget) {
     REQUIRE(result.error.find("requested=65536") != std::string::npos);
     REQUIRE(result.error.find("limit=1048576") != std::string::npos);
 }
+
+CHILD_CASE(child_frame_memory_initial_commit_over_budget) {
+    set_memory_budget(MemoryTag::frame, mib);
+    FrameMemory frames;
+    frames.init({.slot_count = 1, .initial_commit = 2 * mib});
+}
+
+TEST_CASE(frame_memory_stops_when_initial_commit_is_over_budget) {
+    test::require_child_stops("child_frame_memory_initial_commit_over_budget", "tag=frame");
+}
+
+TEST_CASE(frame_memory_can_use_the_whole_budget) {
+    // 16 adımın biri yuva dizisine, ikisi iki arenanın ilk commit'ine gider.
+    const test::BudgetScope scope(MemoryTag::frame, mib);
+    FrameMemory frames;
+    frames.init({.slot_count = 1, .initial_commit = 64 * kib});
+    for (int i = 0; i < 14; ++i) {
+        REQUIRE(frames.alloc(0, 64 * kib) != nullptr);
+    }
+}
+
+TEST_CASE(frame_memory_does_not_touch_the_heap) {
+    test::require_no_heap([] {
+        FrameMemory frames;
+        frames.init({.slot_count = 2});
+        bool ok = true;
+        for (int frame = 0; frame < 10; ++frame) {
+            ok = ok && frames.alloc(1, 300 * kib) != nullptr;
+            frames.next_frame();
+        }
+        return ok;
+    });
+}
+
+#if defined(WIMBLE_ASSERTS)
+
+CHILD_CASE(child_frame_memory_bad_slot) {
+    FrameMemory frames;
+    frames.init({.slot_count = 2});
+    (void)frames.alloc(2, 8);
+}
+
+TEST_CASE(frame_memory_stops_on_slot_out_of_range) {
+    test::require_child_stops("child_frame_memory_bad_slot", "slot < slot_count_");
+}
+
+#endif

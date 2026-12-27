@@ -1,5 +1,6 @@
 #include "support/heap_counter.h"
 #include "support/test.h"
+#include "wimble/core/platform.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -10,9 +11,13 @@
 using namespace wimble;
 
 CHILD_CASE(child_require_eq_fails) {
-    const volatile int four = 4;
-    const int left = four;
+    const int left = test::opaque(4);
     REQUIRE_EQ(left, 5);
+}
+
+CHILD_CASE(child_require_fails) {
+    const bool no = test::opaque(false);
+    REQUIRE(no);
 }
 
 TEST_CASE(support_failed_comparison_exits_and_prints_values) {
@@ -21,6 +26,24 @@ TEST_CASE(support_failed_comparison_exits_and_prints_values) {
     REQUIRE(result.error.find("left == 5") != std::string::npos);
     REQUIRE(result.error.find("left:  4") != std::string::npos);
     REQUIRE(result.error.find("right: 5") != std::string::npos);
+}
+
+TEST_CASE(support_failed_condition_exits) {
+    REQUIRE_EQ(test::run_child("child_require_fails").exit_code, 1);
+}
+
+TEST_CASE(support_masked_child_returns_its_exit_code) {
+    const u64 mask = platform::query_cpu_topology().core_masks[0];
+    REQUIRE_EQ(test::run_child("child_require_eq_fails", mask).exit_code, 1);
+}
+
+TEST_CASE(support_every_comparison_can_fail) {
+    REQUIRE(!test::Equal::test(1, 2));
+    REQUIRE(!test::NotEqual::test(1, 1));
+    REQUIRE(!test::Less::test(1, 1));
+    REQUIRE(!test::LessEqual::test(2, 1));
+    REQUIRE(!test::Greater::test(1, 1));
+    REQUIRE(!test::GreaterEqual::test(1, 2));
 }
 
 CHILD_CASE(child_stalls) {

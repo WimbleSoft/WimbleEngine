@@ -16,7 +16,9 @@ struct ArenaDesc {
     MemoryTag tag;
     usize reserve_bytes;
     usize initial_commit = 0;
-    usize commit_step = 64 * kib; // ikinin kuvveti, en az bir sayfa
+    // İkinin kuvveti, en az bir sayfa. Bütçe bu adımlarla harcanır: sığacak bir istek de null dönebilir,
+    // küçük bütçede adım küçültülür.
+    usize commit_step = 64 * kib;
 };
 
 struct ArenaMark {

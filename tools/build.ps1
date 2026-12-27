@@ -80,6 +80,8 @@ catch {
     $exitCode = 1
 }
 finally {
+    # Oturumda kalirsa sonraki elle calistirmaya eski commit yazilir.
+    Remove-Item Env:WIMBLE_COMMIT -ErrorAction SilentlyContinue
     Pop-Location
 }
 exit $exitCode

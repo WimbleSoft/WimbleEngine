@@ -38,12 +38,13 @@ Araçlar: cl 19.52.37032 (MSVC 14.52.37025), CMake 4.3.1, Ninja 1.13.2, Windows 
 
 ## Kod
 
-- Kapalı `WIMBLE_ASSERT(c)`: `((void)sizeof(!(c)))`. `((void)0)` yazılırsa kullanılmayan değişken uyarısı release derlemesini kırar.
+- Kapalı `WIMBLE_ASSERT(c, ...)`: `((void)sizeof((WIMBLE_CHECK(c, __VA_ARGS__), 0)))`. Hiçbir şey çalışmaz ama koşuldaki ve mesajdaki değişkenler kullanılmış sayılır. `((void)0)` ya da yalnızca koşulu alan bir biçim, kullanılmayan değişken uyarısıyla release derlemesini kırar.
 - `/W4`'te sık düşülen uyarılar: daraltan dönüşüm (C4244, C4267), işaretli ve işaretsiz karşılaştırma (C4018), gölgelenen yerel ad (C4456), adsız struct (C4201), kullanılmayan parametre (C4100) ve static fonksiyon (C4505), koşulda atama (C4706).
 - `platform_windows.cpp` kendi kütüphanelerini `#pragma comment(lib, "Synchronization.lib")` ile bağlar.
 - 16 baytlık `std::atomic` MSVC'de kilitsiz değil. Kilitsiz olması gereken her atomik `static_assert(std::atomic<T>::is_always_lock_free)` ile denetlenir.
 - `__SANITIZE_ADDRESS__`, `/fsanitize=address` ile kendiliğinden tanımlı. Zehirleme: `<sanitizer/asan_interface.h>`, `VirtualAlloc` belleğinde çalışıyor.
 - `_CrtSetAllocHook` asan altında hiç çağrılmıyor.
+- `cmd /c start /b /wait` çıkış kodunu yalnızca errorlevel'a yazar, cmd'nin kendisi 0 döner. Kod `& call exit %^errorlevel%` ile alınır.
 - `abort()` debug CRT'de süreci kapatmayıp bekletir. Test ve benchmark `main()`'i ilk iş olarak `_set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT)` çağırır, `_DEBUG` altında `_CRT_WARN`, `_CRT_ERROR` ve `_CRT_ASSERT` raporlarını stderr'e yönlendirir.
 - `_HAS_EXCEPTIONS=0` ile `<thread>`, `<execution>` (`std::for_each(par)` dahil), `<vector>`, `<map>`, `<mutex>`, `<random>`, `<fstream>`, `<format>` uyarısız derlenir.
 - `/fp:precise` bu sürümde `a*b+c`'yi FMA'ya çevirmez.
@@ -57,4 +58,5 @@ Araçlar: cl 19.52.37032 (MSVC 14.52.37025), CMake 4.3.1, Ninja 1.13.2, Windows 
 - `SetThreadAffinityMask`, süreç maskesinin dışında kalan ve gerçekten var olan tek bir işlemci istense bile 0 döner (hata 87). Makinede hiç olmayan işlemcilerin bitlerini ise sessizce atar.
 - `atomic_thread_fence(seq_cst)` yaklaşık 3,7 ns, `_mm_pause` yaklaşık 12 ns. `WakeByAddressSingle`, kimse uyumuyorsa 4 ns, uyuyan varsa çağırana 1-7 us.
 - `GetProcessTimes` 15,6 ms adımlarla ilerliyor, kısa ölçümde kullanılmaz.
+- Yeni derlenen bir program ilk çalıştırmada dakikalarca başlamayabilir (bir kez 7 dakika görüldü), büyük olasılıkla Kaspersky taramasından. Süreç hiç işlemci kullanmaz ve kapatılamaz, sonra kendiliğinden başlar. Aynı dosyanın sonraki çalıştırmaları gecikmez.
 - Masaüstünde boştaki arka plan yükü %5 ile %45 arasında değişiyor. Süreler yük yokken ve birkaç kez ölçülmeli.

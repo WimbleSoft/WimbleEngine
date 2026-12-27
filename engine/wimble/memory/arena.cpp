@@ -28,7 +28,7 @@ void Arena::destroy() {
     if (base_ == nullptr) {
         return;
     }
-    memory_release(tag_, base_, committed_);
+    memory_release(tag_, base_, reserved_, committed_);
     base_ = nullptr;
     offset_ = 0;
     committed_ = 0;

@@ -1,4 +1,5 @@
 #include "memory/budget_scope.h"
+#include "memory/no_heap.h"
 #include "support/test.h"
 #include "wimble/core/config.h"
 #include "wimble/core/platform.h"
@@ -7,6 +8,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <latch>
 #include <thread>
 #include <vector>
 
@@ -14,10 +16,12 @@ using namespace wimble;
 
 namespace {
 
-// Havuzu sonuna kadar boşaltır, blokları adres sırasıyla döndürür.
+// Havuzu sonuna kadar boşaltır, blokları adres sırasıyla döndürür. Her blok bir sonraki alınmadan
+// doldurulur: sonraki alloc'un commit'i, erken verilmiş bir bloğu gizlerdi.
 std::vector<u8*> take_all(BlockPool& pool) {
     std::vector<u8*> blocks;
     while (void* const block = pool.alloc()) {
+        std::memset(block, 0xAB, pool.block_size());
         blocks.push_back(static_cast<u8*>(block));
     }
     std::sort(blocks.begin(), blocks.end());
@@ -40,7 +44,6 @@ TEST_CASE(block_pool_blocks_are_aligned_and_separate) {
     REQUIRE_EQ(blocks.size(), 1500);
     for (u8* const block : blocks) {
         REQUIRE_EQ(reinterpret_cast<std::uintptr_t>(block) % 64, 0);
-        std::memset(block, 0xAB, pool.block_size());
     }
     require_separate(blocks, pool.block_size());
 }
@@ -83,9 +86,13 @@ TEST_CASE(block_pool_supports_blocks_larger_than_the_step) {
     const std::vector<u8*> blocks = take_all(pool);
     REQUIRE_EQ(blocks.size(), 7);
     require_separate(blocks, 24 * kib);
-    for (u8* const block : blocks) {
-        std::memset(block, 0xAB, 24 * kib);
-    }
+}
+
+TEST_CASE(block_pool_uses_its_commit_step) {
+    BlockPool pool;
+    REQUIRE(pool.init({.tag = MemoryTag::tests, .block_size = 4 * kib, .capacity = 100, .commit_step = 16 * kib}));
+    REQUIRE(pool.alloc() != nullptr);
+    REQUIRE_EQ(memory_usage(MemoryTag::tests).current, platform::page_size + 16 * kib);
 }
 
 TEST_CASE(block_pool_returns_null_when_budget_is_full) {
@@ -104,6 +111,34 @@ TEST_CASE(block_pool_init_fails_cleanly_over_budget) {
     BlockPool pool;
     REQUIRE(!pool.init({.tag = MemoryTag::tests, .block_size = 64, .capacity = 100'000}));
     REQUIRE_EQ(memory_usage(MemoryTag::tests).current, 0);
+}
+
+TEST_CASE(block_pool_init_fails_when_address_space_is_not_enough) {
+    BlockPool pool;
+    REQUIRE(!pool.init({.tag = MemoryTag::tests, .block_size = usize{1} << 40, .capacity = 1000}));
+    REQUIRE_EQ(memory_usage(MemoryTag::tests).current, 0);
+}
+
+TEST_CASE(block_pool_failed_init_returns_address_space) {
+    // Her deneme bağ dizisi için 16 GB adres ayırır, 9000'i alana sığmaz.
+    const test::BudgetScope scope(MemoryTag::tests, platform::page_size);
+    for (int i = 0; i < 9000; ++i) {
+        BlockPool pool;
+        REQUIRE(!pool.init({.tag = MemoryTag::tests, .block_size = 64, .capacity = 0xFFFFFFF0}));
+    }
+    test::require_address_space_left();
+}
+
+TEST_CASE(block_pool_starts_over_after_destroy) {
+    BlockPool pool;
+    for (int turn = 0; turn < 2; ++turn) {
+        REQUIRE(pool.init({.tag = MemoryTag::tests, .block_size = 16 * kib, .capacity = 40}));
+        const std::vector<u8*> blocks = take_all(pool);
+        REQUIRE_EQ(blocks.size(), 40);
+        pool.free(blocks[0]);
+        pool.destroy();
+        REQUIRE_EQ(memory_usage(MemoryTag::tests).current, 0);
+    }
 }
 
 TEST_CASE(block_pool_is_safe_across_threads) {
@@ -173,6 +208,7 @@ TEST_CASE(block_pool_grows_once_across_threads) {
                 for (u32 i = 0; i < per_thread; ++i) {
                     void* const block = pool.alloc();
                     REQUIRE(block != nullptr);
+                    std::memset(block, 0xAB, 16 * kib);
                     mine.push_back(static_cast<u8*>(block));
                 }
             });
@@ -193,6 +229,71 @@ TEST_CASE(block_pool_grows_once_across_threads) {
     }
 }
 
+TEST_CASE(block_pool_first_blocks_commit_once_across_threads) {
+    constexpr u32 thread_count = 8;
+    const test::BudgetScope scope(MemoryTag::tests, 64 * mib);
+    for (int turn = 0; turn < 20; ++turn) {
+        BlockPool pool;
+        REQUIRE(pool.init({.tag = MemoryTag::tests, .block_size = 64, .capacity = 4096}));
+        const usize links = memory_usage(MemoryTag::tests).current;
+        std::latch start(thread_count);
+        std::vector<std::thread> threads;
+        for (u32 t = 0; t < thread_count; ++t) {
+            threads.emplace_back([&pool, &start] {
+                start.arrive_and_wait();
+                u8* const block = static_cast<u8*>(pool.alloc());
+                REQUIRE(block != nullptr);
+                block[0] = 1;
+            });
+        }
+        for (std::thread& thread : threads) {
+            thread.join();
+        }
+        // Kilidi bekleyen thread yeniden bakmadan büyütseydi ikinci adım da commit edilirdi.
+        REQUIRE_EQ(memory_usage(MemoryTag::tests).current - links, 64 * kib);
+    }
+}
+
+TEST_CASE(block_pool_does_not_touch_the_heap) {
+    test::require_no_heap([] {
+        BlockPool pool;
+        const bool ok = pool.init({.tag = MemoryTag::tests, .block_size = 64, .capacity = 5000});
+        u32 count = 0;
+        while (ok && pool.alloc() != nullptr) {
+            ++count;
+        }
+        return count == 5000;
+    });
+}
+
+#if defined(WIMBLE_ASSERTS)
+
+CHILD_CASE(child_block_pool_frees_foreign_block) {
+    BlockPool pool;
+    BlockPool other;
+    REQUIRE(pool.init({.tag = MemoryTag::tests, .block_size = 64, .capacity = 100}));
+    REQUIRE(other.init({.tag = MemoryTag::tests, .block_size = 64, .capacity = 100}));
+    REQUIRE(pool.alloc() != nullptr);
+    void* const foreign = other.alloc();
+    REQUIRE(foreign != nullptr);
+    pool.free(foreign);
+}
+
+CHILD_CASE(child_block_pool_frees_block_never_taken) {
+    BlockPool pool;
+    REQUIRE(pool.init({.tag = MemoryTag::tests, .block_size = 64, .capacity = 100}));
+    u8* const block = static_cast<u8*>(pool.alloc());
+    REQUIRE(block != nullptr);
+    pool.free(block + 64);
+}
+
+TEST_CASE(block_pool_stops_on_foreign_block) {
+    test::require_child_stops("child_block_pool_frees_foreign_block", "block does not belong to this pool");
+    test::require_child_stops("child_block_pool_frees_block_never_taken", "block does not belong to this pool");
+}
+
+#endif
+
 #if defined(WIMBLE_ASAN)
 
 TEST_CASE(block_pool_poisons_free_blocks) {
@@ -205,6 +306,7 @@ TEST_CASE(block_pool_poisons_free_blocks) {
     REQUIRE(WIMBLE_ASAN_IS_POISONED(block + 64));
     pool.free(block);
     REQUIRE(WIMBLE_ASAN_IS_POISONED(block));
+    REQUIRE(WIMBLE_ASAN_IS_POISONED(block + 63));
     REQUIRE(pool.alloc() == block);
     REQUIRE(!WIMBLE_ASAN_IS_POISONED(block));
     pool.destroy();

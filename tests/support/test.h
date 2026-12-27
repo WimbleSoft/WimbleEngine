@@ -42,6 +42,16 @@ struct ChildResult {
 // Programı --child <name> ile yeniden başlatır ve bitmesini bekler. affinity_mask 0 değilse süreç maskesi olur.
 [[nodiscard]] ChildResult run_child(const char* name, u64 affinity_mask = 0);
 
+// Çocuk durum WIMBLE_CHECK ya da WIMBLE_ASSERT ile durmalı: çıkış kodu 3, stderr'de text.
+void require_child_stops(const char* name, std::string_view text);
+
+// Değeri derleyiciden saklar. Kalacağı derlemede bilinen bir denetimin devamı ulaşılmaz sayılır (C4702).
+template <class T>
+[[nodiscard]] T opaque(T value) {
+    const volatile T hidden = value;
+    return hidden;
+}
+
 // Mesajı yazar ve süreci 1 koduyla kapatır. İstisna olmadığı ve her thread'den çağrılabildiği için
 // ilk hata bütün çalıştırmayı bitirir.
 [[noreturn]] void fail(const char* file, int line, const std::string& message);
