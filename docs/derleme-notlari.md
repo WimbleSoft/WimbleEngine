@@ -52,6 +52,25 @@ Araçlar: cl 19.52.37032 (MSVC 14.52.37025), CMake 4.3.1, Ninja 1.13.2, Windows 
 - `noexcept`, `/EHs-c-` ile uyarısız derlenir. Her yere yazmak gerekmez, `std::is_nothrow_*` ile denetlenen yerde yazılır.
 - `GetProcessMemoryInfo` ek kütüphane istemez.
 
+## Grafik (2. aşama)
+
+- Vulkan SDK 1.4.370.0, `C:\VulkanSDK\1.4.370.0`. Yalnızca dosyalar kopyalandı: `VULKAN_SDK` değişkeni ve kayıt defteri girdisi yok. CMake önce `$ENV{VULKAN_SDK}`'ye, yoksa `C:/VulkanSDK/*` içindeki en yeni sürüme bakar.
+- Doğrulama katmanı `<sdk>\Bin` içinde ve sistemde kayıtlı değil. Program, `vkCreateInstance`'tan önce kendi ortamında `VK_ADD_LAYER_PATH`'i bu klasöre ayarlar. DX12 debug layer (`d3d12SDKLayers.dll`) kurulu ve çalışıyor.
+- Başka programların Vulkan katmanları da yükleniyor (Steam, Rockstar, NVIDIA, AMD). Doğrulama mesajı onlardan gelirse mesajda katman adı görünür.
+- İki kart da (RTX 4080 SUPER, işlemcideki AMD Radeon) şunları destekliyor: feature level 12_0, shader model 6.8, kaynak bağlama tier 3, Enhanced Barriers, GPU upload heap, Vulkan 1.3 ve üstü.
+- **dxc:** DXIL için Windows SDK'daki `$ENV{WindowsSdkVerBinPath}x64/dxc.exe` (`VsDevCmd` ayarlar, sonunda `\` var), çünkü imza için gereken `dxil.dll` onun yanında. SPIR-V için `<sdk>/Bin/dxc.exe`, denetim `<sdk>/Bin/spirv-val.exe --target-env vulkan1.3`.
+  - DXIL: `-nologo -T vs_6_6 -E main -HV 2021 -WX -Wno-ignored-attributes -Fh <dosya> -Vn <ad>`. Son `-Wno` olmadan `[[vk::...]]` nitelikleri hata sayılıyor.
+  - SPIR-V: `-nologo -spirv -fspv-target-env=vulkan1.3 -T vs_6_6 -E main -HV 2021 -WX -Fh <dosya> -Vn <ad>`. `spirv-val` ikili dosya ister, onun için ayrıca `-Fo`.
+  - İkisi de `const unsigned char <ad>[] = {...};` yazar. Hizalama garantisi yok, Vulkan `pCode` için 4 bayt hizalı kopya gerekir. DXIL başlığının başında açıklama satırları var.
+- Denenen ve iki derleyicide de geçen bağlama bildirimi:
+  ```hlsl
+  [[vk::push_constant]] ConstantBuffer<Push> push : register(b0);
+  [[vk::binding(0, 0)]] ByteAddressBuffer g_buffers[] : register(t0, space1);
+  [[vk::binding(1, 0)]] Texture2D<float4> g_textures[] : register(t0, space2);
+  [[vk::binding(2, 0)]] SamplerState g_samplers[] : register(s0, space0);
+  ```
+- `.tools/ref/` (git'e girmez): `d3d12.h`, `d3d12sdklayers.h`, `dxgi*.h`, `vulkan_core.h`, `vulkan_win32.h` kopyaları. Yalnızca okumak için, derlemeye girmez. İmza ve alan adından emin değilsen buradan bak.
+
 ## Makine
 
 - L3 grubu 0: 96 MB, mantıksal çekirdek 0-15 (maske `0x0000FFFF`). L3 grubu 1: 32 MB, 16-31 (`0xFFFF0000`). SMT kardeşleri yan yana bitler: çekirdek k, bit 2k ve 2k+1.

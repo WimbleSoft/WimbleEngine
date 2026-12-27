@@ -6,9 +6,9 @@ Sıfırdan yazılan, üretim seviyesinde bir 3D oyun motoru. Bu dosya 27 Aralık
 
 - 27 Aralık 2026: Fatih C++'ı seçti, 1. aşama bitti. Ne elde edildiği, ne harcandığı ve bilinen sınırlar: `docs/asama-1-sonuc.md`. Kodun uyduğu sözleşme: `docs/asama-1.md`.
 - 1. aşamanın kodu `main` dalında.
-- 2. aşama onaylanmadı. Yeni bir aşamaya Fatih "başla" demeden geçme.
+- 2. aşama 27 Aralık'ta Fatih'in onayıyla başladı, `claude/stage-2` dalında. Sözleşme: `docs/asama-2.md`. Yeni bir aşamaya Fatih "başla" demeden geçme.
 - Bir program ya da kütüphane indirmeden önce Fatih'e sor.
-- Kurulu: Visual Studio 2026 C++ (MSVC 14.52), Windows SDK 10.0.26100, Git. CMake 4.3 ve Ninja Visual Studio'nun içinde, PATH'te değil. Kurulu değil: Vulkan SDK (2. aşamada gerekecek).
+- Kurulu: Visual Studio 2026 C++ (MSVC 14.52), Windows SDK 10.0.26100, Git. CMake 4.3 ve Ninja Visual Studio'nun içinde, PATH'te değil. Vulkan SDK 1.4.370.0 `C:\VulkanSDK` altında. Kurulu değil: MSVC'nin ARM64 derleyicisi (Fatih onayladı, ilk deneme yarım kaldı).
 - `.tools/` (git'e girmez): Godot 4.8, dışa aktarma şablonu ve godot-cpp. Yalnızca `bench/godot/run.ps1` kullanıyor.
 - Unreal Engine 5.9 `D:\Epic Games\UE_5.9` klasöründe kurulu. `bench/unreal/run.ps1` onunla aynı kalabalığı ve hafif döngüyü ölçer, sonuç: `docs/unreal-karsilastirma.md`.
 - Derleme ve test: `tools/build.ps1 -Preset release -Test`. Diğer preset'ler `debug`, `asan`, `stress`.
