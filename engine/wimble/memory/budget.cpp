@@ -24,7 +24,8 @@ static_assert(std::atomic<usize>::is_always_lock_free);
 // MemoryTag sırasıyla.
 constinit Budget g_budgets[] = {
     {"jobs", 64 * mib},     {"ecs", 1024 * mib},    {"commands", 256 * mib},
-    {"frame", 256 * mib},   {"samples", 512 * mib}, {"tests", 1024 * mib},
+    {"frame", 256 * mib},   {"gpu", 64 * mib},      {"samples", 512 * mib},
+    {"tests", 1024 * mib},
 };
 static_assert(sizeof(g_budgets) / sizeof(g_budgets[0]) == static_cast<usize>(MemoryTag::count));
 

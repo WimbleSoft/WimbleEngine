@@ -4,7 +4,7 @@
 
 namespace wimble {
 
-enum class MemoryTag : u8 { jobs, ecs, commands, frame, samples, tests, count };
+enum class MemoryTag : u8 { jobs, ecs, commands, frame, gpu, samples, tests, count };
 
 struct MemoryUsage {
     usize limit;
