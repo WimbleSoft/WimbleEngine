@@ -3,14 +3,15 @@
 .SYNOPSIS
   .claude-runner\inbox klasörüne bırakılan işleri sırayla `claude -p` ile çalıştırır.
 .DESCRIPTION
-  ANTHROPIC_API_KEY'in tanımlı olduğu PowerShell penceresinde Fatih tarafından başlatılır.
+  Install-Runner.ps1 kurulduysa oturum açılınca arka planda başlar. Elle başlatmak için
+  ANTHROPIC_API_KEY'in tanımlı olduğu bir PowerShell penceresi gerekir.
   Yalnızca `claude -p` çalıştırır; iş dosyası komut ya da ek CLI seçeneği veremez.
   İş biçimi README.md dosyasında. Durdurmak için Ctrl+C.
 #>
 [CmdletBinding()]
 param(
-    # Bu başlatma boyunca harcanabilecek toplam üst sınır.
-    [ValidateRange(0.01, 200)][double]$TotalBudgetUsd = 20,
+    # Son 31 günde harcanabilecek toplam üst sınır. Yeniden başlatmak sıfırlamaz.
+    [ValidateRange(0.01, 200)][double]$TotalBudgetUsd = 180,
     # Tek bir işin isteyebileceği en yüksek sınır.
     [ValidateRange(0.01, 200)][double]$MaxJobBudgetUsd = 10,
     [string]$ClaudePath,
@@ -71,10 +72,34 @@ function Get-Field($Object, [string]$Name) {
     return $null
 }
 
+function Get-Now { return [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
+
+# Harcama kaydı diskte durur ki sınır yeniden başlatınca sıfırlanmasın.
+# 31 günlük pencere, fatura dönemi hangi gün başlarsa başlasın tek dönemde sınırın aşılmasını önler.
+function Read-Ledger {
+    if (-not (Test-Path -LiteralPath $ledgerPath)) { return }
+    $since = (Get-Now) - 31 * 86400
+    ([IO.File]::ReadAllText($ledgerPath, $utf8) | ConvertFrom-Json).entries | Where-Object { $_.at -gt $since }
+}
+
+function Set-Spend([string]$Key, [double]$Usd) {
+    $entries = @(@($script:ledger) | Where-Object { $_ -and $_.key -ne $Key })
+    $script:ledger = @($entries + [pscustomobject]@{ key = $Key; at = (Get-Now); usd = $Usd })
+    Write-JsonFile $ledgerPath @{ entries = $script:ledger }
+}
+
+function Get-Spent {
+    $since = (Get-Now) - 31 * 86400
+    $sum = 0.0
+    foreach ($e in @($script:ledger)) { if ($e -and $e.at -gt $since) { $sum += [double]$e.usd } }
+    return $sum
+}
+
 function Write-Status([string]$State, $JobId) {
+    $script:lastStatus = Get-Date
     Write-JsonFile (Join-Path $QueueRoot 'status.json') ([ordered]@{
         state = $State; job = $JobId; pid = $PID; updatedAt = (Get-Date).ToString('o')
-        spentUsd = [Math]::Round($script:spent, 4); totalBudgetUsd = $TotalBudgetUsd
+        spentUsd = [Math]::Round((Get-Spent), 4); totalBudgetUsd = $TotalBudgetUsd
     })
 }
 
@@ -193,7 +218,9 @@ function Complete-Job([string]$Path, [string]$Id, $Result) {
     Move-Item -LiteralPath $Path -Destination (Join-Path $finished "$safe.json") -Force
 }
 
-$script:spent = 0.0
+$ledgerPath = Join-Path $QueueRoot 'spend.json'
+$script:ledger = @()
+$script:lastStatus = [DateTime]::MinValue
 try {
     $lock = [IO.File]::Open((Join-Path $QueueRoot 'runner.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 } catch [IO.IOException] {
@@ -201,6 +228,9 @@ try {
 }
 
 try {
+    # Kayıt okunamazsa sınır da bilinmez, o yüzden hata verip dur.
+    $script:ledger = @(Read-Ledger)
+
     # Yarım kalan iş yeniden denenmez: ne kadar harcadığı ve neyi değiştirdiği bilinmiyor.
     foreach ($old in @(Get-ChildItem -LiteralPath $running -Filter '*.json' -File)) {
         Complete-Job $old.FullName $old.BaseName ([ordered]@{
@@ -208,7 +238,7 @@ try {
     }
 
     Write-Host "Hazır. İşler bekleniyor: $inbox"
-    Write-Host ('Toplam sınır: {0} $. Durdurmak için Ctrl+C.' -f $TotalBudgetUsd.ToString($inv))
+    Write-Host ('31 günlük sınır: {0} $. Durdurmak için Ctrl+C.' -f $TotalBudgetUsd.ToString($inv))
 
     while ($true) {
         # Henüz yazılmakta olan dosyayı alma.
@@ -217,7 +247,7 @@ try {
             Sort-Object Name | Select-Object -First 1
 
         if (-not $next) {
-            Write-Status 'idle' $null
+            if ($script:lastStatus -lt (Get-Date).AddSeconds(-30)) { Write-Status 'idle' $null }
             if ($ExitWhenEmpty -and -not (Get-ChildItem -LiteralPath $inbox -Filter '*.json' -File)) { break }
             Start-Sleep -Seconds 2
             continue
@@ -230,8 +260,8 @@ try {
             if ($id -cnotmatch '\A[a-z0-9][a-z0-9\-]{0,63}\z') { throw 'Dosya adı yalnızca küçük harf, rakam ve tire içerebilir.' }
             if (Test-Path -LiteralPath (Join-Path $results "$id.json")) { throw 'Bu kimlikle bir sonuç zaten var.' }
             $job = Read-Job $path
-            $left = $TotalBudgetUsd - $script:spent
-            if ($job.budget -gt $left) { throw ('Toplam sınırda {0:0.00} $ kaldı, iş {1:0.00} $ istiyor.' -f $left, $job.budget) }
+            $left = $TotalBudgetUsd - (Get-Spent)
+            if ($job.budget -gt $left) { throw ('31 günlük sınırda {0:0.00} $ kaldı, iş {1:0.00} $ istiyor.' -f $left, $job.budget) }
         } catch {
             Write-Host "[$id] reddedildi: $($_.Exception.Message)"
             Complete-Job $path $id ([ordered]@{ id = $id; state = 'rejected'; error = $_.Exception.Message; costUsd = 0 })
@@ -241,6 +271,9 @@ try {
         $active = Join-Path $running $next.Name
         Move-Item -LiteralPath $path -Destination $active
         $started = Get-Date
+        # Önce tam bütçeyi yaz: bilgisayar iş ortasında kapanırsa harcama eksik sayılmasın.
+        $spendKey = '{0}@{1}' -f $id, $started.ToString('yyyyMMddHHmmss')
+        Set-Spend $spendKey $job.budget
         Write-Status 'running' $id
         Write-Host ('[{0}] başladı ({1}, en çok {2} $)' -f $id, $job.mode, $job.budget.ToString($inv))
 
@@ -250,8 +283,9 @@ try {
         $cli = $null
         if ($run) { $cli = ConvertFrom-CliOutput $run.stdout }
         $cost = Get-Field $cli 'total_cost_usd'
-        # Maliyet bilinmiyorsa en kötü durumu say. Süreç hiç başlamadıysa harcama yok.
-        if ($null -ne $cost) { $script:spent += [double]$cost } elseif ($run) { $script:spent += $job.budget }
+        # Maliyet bilinmiyorsa kayıt tam bütçede kalır.
+        if ($null -ne $cost) { Set-Spend $spendKey ([double]$cost) }
+        $script:lastStatus = [DateTime]::MinValue
 
         $subtype = Get-Field $cli 'subtype'
         $ok = $run -and $cli -and -not $run.timedOut -and $run.exitCode -eq 0 -and
@@ -277,7 +311,7 @@ try {
             stdout = $(if ($run -and -not $cli) { $run.stdout } else { $null })
             stderr = $(if ($run) { $run.stderr } else { $null })
         })
-        Write-Host ('[{0}] {1}. Bu oturumda sayılan: {2:0.0000} $' -f $id, $(if ($ok) { 'bitti' } else { "başarısız: $failure".TrimEnd('.') }), $script:spent)
+        Write-Host ('[{0}] {1}. Son 31 gün: {2:0.0000} $' -f $id, $(if ($ok) { 'bitti' } else { "başarısız: $failure".TrimEnd('.') }), (Get-Spent))
     }
 } finally {
     try { Write-Status 'stopped' $null } catch { }

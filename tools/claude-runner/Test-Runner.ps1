@@ -96,6 +96,24 @@ try {
     $status = [IO.File]::ReadAllText((Join-Path $queue 'status.json'), $utf8) | ConvertFrom-Json
     Assert 'harcama toplanır' ($status.state -eq 'stopped' -and $status.spentUsd -eq 2.75)
 
+    Add-Job 'n-restart' '{"prompt":"x","maxBudgetUsd":3}'
+    & $runner -QueueRoot $queue -ClaudePath $fake -ExitWhenEmpty -TotalBudgetUsd 5
+    Assert 'yeniden başlatmak sınırı sıfırlamaz' ((Get-Result 'n-restart').state -eq 'rejected')
+
+    $ledger = Join-Path $queue 'spend.json'
+    $old = [IO.File]::ReadAllText($ledger, $utf8) | ConvertFrom-Json
+    foreach ($e in $old.entries) { $e.at -= 32 * 86400 }
+    [IO.File]::WriteAllText($ledger, ($old | ConvertTo-Json -Depth 5), $utf8)
+    Add-Job 'o-expired' '{"prompt":"x","maxBudgetUsd":3}'
+    & $runner -QueueRoot $queue -ClaudePath $fake -ExitWhenEmpty -TotalBudgetUsd 5
+    Assert '31 günden eski harcama düşer' ((Get-Result 'o-expired').state -eq 'done')
+
+    [IO.File]::WriteAllText($ledger, 'bozuk', $utf8)
+    Add-Job 'p-corrupt' '{"prompt":"x","maxBudgetUsd":1}'
+    $stopped = $false
+    try { & $runner -QueueRoot $queue -ClaudePath $fake -ExitWhenEmpty } catch { $stopped = $true }
+    Assert 'harcama kaydı bozuksa iş çalışmaz' ($stopped -and (Test-Path (Join-Path $inbox 'p-corrupt.json')))
+
     $leak = @(Get-ChildItem -LiteralPath $queue -Recurse -File | Where-Object { [IO.File]::ReadAllText($_.FullName).Contains($secret) })
     Assert 'anahtar hiçbir dosyada yok' ($leak.Count -eq 0)
 } finally {

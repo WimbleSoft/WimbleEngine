@@ -2,9 +2,21 @@
 
 Claude `.claude-runner\inbox` klasörüne iş dosyası bırakır, bu betik işleri sırayla `claude -p` ile çalıştırır.
 
-## Başlatma
+## Kurulum
 
-Betiği Fatih, `ANTHROPIC_API_KEY`'i tanımladığı PowerShell penceresinde başlatır. Claude başlatmaz.
+Fatih bir kez kendi PowerShell penceresinde çalıştırır. Çalıştırıcı hemen başlar, sonra da her Windows oturumu açılışında arka planda kendiliğinden başlar.
+
+```powershell
+& "C:\Projects\WimbleEngine\tools\claude-runner\Install-Runner.ps1"
+```
+
+Anahtar `%LOCALAPPDATA%\WimbleEngine\claude-runner.key` dosyasında Windows kullanıcı şifrelemesiyle (DPAPI) saklanır. Başka bir Windows kullanıcısı açamaz, aynı kullanıcıyla çalışan programlar açabilir. Anahtarı değiştirmek için kurulumu yeniden çalıştır, kaldırmak için sonuna `-Remove` ekle.
+
+Arka planda başlayamazsa nedeni `.claude-runner\background-error.txt` dosyasına yazılır.
+
+## Elle başlatma
+
+`ANTHROPIC_API_KEY`'in tanımlı olduğu bir PowerShell penceresinde:
 
 ```powershell
 & "C:\Projects\WimbleEngine\tools\claude-runner\Start-Runner.ps1"
@@ -12,7 +24,7 @@ Betiği Fatih, `ANTHROPIC_API_KEY`'i tanımladığı PowerShell penceresinde ba�
 
 Betik başlarken `claude auth status` ile CLI'ın API anahtarını kullandığını doğrular. Masaüstü uygulamasının içinden başlatılırsa CLI abonelik oturumunu kullanır, bu yüzden betik orada çalışmayı reddeder.
 
-Pencere açık kaldığı sürece çalışır, Ctrl+C ile durur. `-TotalBudgetUsd` bir başlatmanın toplam sınırını (varsayılan 20), `-MaxJobBudgetUsd` tek işin sınırını (varsayılan 10) değiştirir.
+Elle başlatılınca pencere açık kaldığı sürece çalışır, Ctrl+C ile durur. `-TotalBudgetUsd` son 31 günün toplam sınırını (varsayılan 180), `-MaxJobBudgetUsd` tek işin sınırını (varsayılan 10) değiştirir.
 
 ## İş dosyası
 
@@ -41,11 +53,11 @@ Başka alan içeren iş reddedilir.
 ## Sonuç
 
 - `.claude-runner\results\<kimlik>.json`: `state` (`done`, `failed`, `rejected`), `result`, `costUsd`, `error`.
-- `.claude-runner\status.json`: çalıştırıcının durumu. Çalışırken birkaç saniyede bir yenilenir; `updatedAt` eskiyse çalıştırıcı kapanmıştır.
+- `.claude-runner\status.json`: çalıştırıcının durumu. En geç 30 saniyede bir yenilenir; `updatedAt` eskiyse çalıştırıcı kapanmıştır.
 
 `costUsd` CLI'ın tahminidir ve bütçe sınırı az miktarda aşılabilir. Gerçek harcama Console'da görünür. Maliyeti okunamayan iş, toplam sınırdan tam bütçesiyle düşülür.
 
-Anahtar hiçbir dosyaya yazılmaz, yalnızca pencerenin ortamından `claude` sürecine geçer.
+31 günlük harcama `.claude-runner\spend.json` dosyasında tutulur. Anahtar kuyruğa, sonuçlara ya da depoya yazılmaz.
 
 ## Test
 

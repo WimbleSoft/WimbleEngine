@@ -67,8 +67,8 @@ Bunları Claude önerdi, Fatih henüz onaylamadı. 1. maddeyi kod yazmadan önce
 - Etkileşimli oturum Ultra limitinden harcar, API kredisi orada geçmez.
 - `claude -p`, krediye bağlı Console organizasyonunun API anahtarıyla çalışınca krediden harcar. Uzun ve tarifi net işleri buna ver: testleriyle bir modül, bir benchmark'ı hızlandırma, gece kod taraması.
 - Her `claude -p` çalıştırmasına `--max-budget-usd` ile üst sınır koy.
-- `claude -p` işlerini Fatih'e girdirme. `.claude-runner\inbox` klasörüne iş dosyası bırak, Fatih'in açık tuttuğu çalıştırıcı işler. Biçim: `tools/claude-runner/README.md`. Çalıştırıcıyı Claude başlatmaz, çünkü masaüstü uygulamasından başlayan işler krediden düşmüyor.
-- API anahtarı yalnızca o işi başlatan terminalde tanımlanır. Depoya, bu dosyaya ya da sohbete yazılmaz.
+- `claude -p` işlerini Fatih'e girdirme. `.claude-runner\inbox` klasörüne iş dosyası bırak, Windows oturumu açılınca arka planda başlayan çalıştırıcı işler. Biçim: `tools/claude-runner/README.md`. Çalıştırıcıyı Claude başlatmaz, çünkü masaüstü uygulamasından başlayan işler krediden düşmüyor.
+- API anahtarı çalıştırıcı için Fatih'in bilgisayarında Windows şifrelemesiyle saklanır, anahtarı yalnızca Fatih girer. Depoya, bu dosyaya ya da sohbete yazılmaz. Claude anahtar dosyasını açmaz.
 - Kullanılmayan kredi her fatura döneminin sonunda silinir.
 - Kullanılmayan eklentiler kapalı kalsın, tanımları her adımda yeniden okunuyor.
 
