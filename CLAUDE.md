@@ -21,6 +21,9 @@ Sıfırdan yazılan, üretim seviyesinde bir 3D oyun motoru. Bu dosya 27 Aralık
 - Platformlar: PC, PlayStation, Xbox. Linux da olabilir.
 - Gerçek bir oyunu yayınlayabilecek seviyede olacak.
 - Kapsam yalnızca motor. Oyun içeriği ayrı bir iş.
+- Yalnızca oyun motoru. Film, archviz gibi oyun dışı kullanımlar için özellik eklenmez (27 Aralık).
+- Büyük ölçekli oyunlarda en az 60 fps hedeflenir (27 Aralık).
+- Gelecek konsol nesline ve ARM işlemcilere hazır olunacak (27 Aralık).
 - Kod, derleme, test ve çalıştırma Fatih'in Windows makinesinde yapılacak. Bulut oturumu kullanma.
 - Ultra aboneliğiyle gelen aylık 200 $ API kredisi bu projede kullanılacak.
 
@@ -42,6 +45,16 @@ Bunları Claude önerdi, Fatih henüz onaylamadı. Varsayılan alınıyorlar, 27
 - **Aydınlatma:** Radiance cache ve donanım ray tracing, az ışın, düşük çözünürlükte toplama. Kaliteyi ölçmek için ayrıca yavaş ama doğru bir referans path tracer.
 - **Platform:** Her grafik API'si ortak bir arayüzün arkasında ayrı backend olur. Konsol backend'leri sonradan eklenebilmeli.
 - **Konsol SDK'ları:** İçerikleri gizlilik anlaşmasına tabi. Şartlara bakılmadan bu depoya konmamalı ve Claude ile paylaşılmamalı. Fatih paylaşırsa uyar.
+
+## Gelecek nesil (öneri)
+
+Donanım bilgisi ve kaynaklar "Referans sayılar" bölümünde. PS6 rakamları sızıntı, kesinleşince güncelle.
+
+- **60 fps:** Bütün sistemler 16,6 ms'ye sığar. Kare üretme (frame generation) ile çıkan kare sayılmaz. Çözünürlük GPU yüküne göre değişir. Simülasyon adımı çizimden ayrı olur, uzaktaki varlıklar daha seyrek güncellenir.
+- **CPU:** Hedef oyuna 7 çekirdek. Taşınabilir cihaz için 4 çekirdekte de çalışmalı. Kalabalık testleri 4 ve 7 çekirdekle sınırlı da ölçülür.
+- **Bellek bant genişliği:** GPU gücü bant genişliğinden hızlı artıyor. Render geçişleri okudukları ve yazdıkları bayt için de bütçe alır.
+- **GPU:** Işın izleme ve yapay zekâyla büyütme/gürültü giderme baştan arayüzde yer alır, ama ikisi de olmadan çalışan bir yol kalır. GPU kendi işini üretir (indirect çizim, sonra work graphs).
+- **ARM:** x86'ya özgü kod tek başlıkta toplanır, SIMD ince bir katmanın arkasında SSE/AVX ve NEON olur. ARM'ın bellek sıralaması daha gevşek, job system gerçek ARM işlemcide sınanmadan hazır sayılmaz.
 
 ## Ölçüm
 
@@ -95,3 +108,8 @@ Aralık 2026'da bakıldı, çoğu otomatik özetten okundu. Bir karara dayanak y
 - **ReSTIR GI:** Benzer sürede 12-166 kat az hata, ama RTX 3090'da 9-18 ms. Konsol için pahalı. [Makale](https://doi.org/10.1111/cgf.14378)
 - **Unreal Engine 5:** Oyun simülasyonu tek çekirdeğe dayanıyor, UE6'da değişmesi planlanıyor. [Haber](https://www.notebookcheck.net/The-future-of-game-development-Unreal-Engine-6-is-set-to-impress.1010918.0.html)
 - **GTA 6:** PS5'te 1440p ve 30 fps, uzun patlamalı çatışmalarda 20'lerin ortası ([forum aktarımı](https://www.neogaf.com/threads/digital-foundry-grand-theft-auto-6-digital-foundry-tech-review-the-game-of-the-generation.1703495/)). Series S'te 720p ve sık sık 30'un altı ([VGC](https://www.videogameschronicle.com/news/gta-6-xbox-series-s-performance-analysis-admires-the-effort-but-says-significant-frame-drops-are-a-problem/)).
+- **PS6 (sızıntı, Sony açıklamadı):** Oyuna 7 Zen 6c çekirdeği, 52 RDNA 5 birimi, 34-40 TFLOPS, 640 GB/s, 30 ya da 40 GB bellek. Taşınabilir model: oyuna 4 çekirdek, 16 birim. Çıkış 2027-2029 arası söyleniyor. [Wccftech](https://wccftech.com/roundup/playstation-6-everything-we-know-release-date-specs-price-games/)
+- **Sony ve AMD'nin açıkladığı teknikler:** Radiance Cores (ışın izleme), Neural Arrays (yapay zekâ), Universal Compression (bellek trafiği). [Engadget](https://www.engadget.com/gaming/playstation/sony-and-amd-tease-the-gpu-tech-theyre-building-for-the-next-playstation-172500942.html)
+- **60 fps kuralı:** PS6 için zorunluluk haberi bulunamadı. Tek stüdyodan gelen sızıntıya göre Sony, düşük güç modunda kareyi düşürmek yerine çözünürlüğü düşürüp 60'ı korumayı istiyor. [TheGamePost](https://thegamepost.com/new-playstation-6-handheld-leak-claims-sony-ps5-low-power-mode-60-fps-games-launch/)
+- **Yeni Xbox (Project Helix):** Xbox ve PC oyunlarını çalıştıracak. [Microsoft](https://developer.microsoft.com/en-us/games/articles/2026/03/gdc-2026-building-for-the-future-with-xbox/)
+- **Switch 2 (ARM):** Oyuna yaklaşık 1 GHz'lik 6 çekirdek ve 9 GB bellek. [Notebookcheck](https://www.notebookcheck.net/Digital-Foundry-confirms-Nintendo-Switch-2-specs-with-CPU-GPU-and-surprising-memory-allocation-details.1015981.0.html)
