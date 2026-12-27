@@ -1,6 +1,6 @@
 # Godot karşılaştırması
 
-[asama-1.md](asama-1.md) dosyasındaki kalabalık sahnesinin aynısı Godot 4.8'de, görüntüsüz çalışır. Godot bilgileri 4.8 kaynak kodundan ve belgelerinden, bu makinede henüz denenmedi.
+[asama-1.md](asama-1.md) dosyasındaki kalabalık sahnesinin aynısı Godot 4.8'de, görüntüsüz çalışır. Derleme, dışa aktarma ve çalıştırma akışı 27 Aralık 2026'da bu makinede küçük bir projeyle baştan sona denendi. Aşağıda "denendi" yazmayan Godot bilgileri kaynak kodundan ve belgelerinden.
 
 ## Sürümler
 
@@ -40,10 +40,39 @@ Doğru sürümlerde sapan ajan en çok %0,1, denenen en hafif hatada en az %5 ç
 
 ## Godot tarafı
 
+Araçlar `.tools/` altında (git'e girmez): `godot-4.8/Godot_v4.8-stable_win64_console.exe`, `godot-4.8-templates/windows_release_x86_64.exe`, `godot-cpp/` (10.0.1-stable). Editör `._sc_` dosyası sayesinde ayarlarını kendi klasörüne yazıyor.
+
 - Yayın şablonu `--path`, `--script`, `--scene` ve `--main-pack` kabul etmez. Proje dışa aktarılır: `<editör> --headless --path <proje> --export-release <preset> <exe>`, sonra `<exe> --headless --fixed-fps 60 -- --variant=.. --agents=.. --threads=.. --out=<mutlak yol>`. Çıktı klasörü önceden oluşturulur.
-- `export_presets.cfg` betikle yazılır, `custom_template/release` şablonun yolunu gösterir. Şablon AppData'ya kurulmaz.
+- **İlk içe aktarma çöküyor (denendi):** `.godot` klasörü yokken `--import` ya da `--export-release` işini bitirir, sonra kapanırken 0xC0000005 ile düşer. İkinci `--import` 0 ile çıkar. Betik `--import`'u bir kez çıkış koduna bakmadan, bir kez de 0 bekleyerek çalıştırır, sonra dışa aktarır ve ondan da 0 bekler. Her adım 4-8 saniye.
+- `export_presets.cfg` betikle yazılır, `custom_template/release` şablonun yolunu gösterir. Şablon AppData'ya kurulmaz. Denenen içerik:
+  ```ini
+  [preset.0]
+
+  name="bench"
+  platform="Windows Desktop"
+  runnable=true
+  export_filter="all_resources"
+  include_filter=""
+  exclude_filter=""
+  export_path=""
+
+  [preset.0.options]
+
+  custom_template/release="C:/.../windows_release_x86_64.exe"
+  debug/export_console_wrapper=0
+  binary_format/embed_pck=false
+  binary_format/architecture="x86_64"
+  codesign/enable=false
+  application/modify_resources=false
+  ```
+  Çıktı üç dosya: `.exe`, `.pck` ve eklentinin DLL'i.
 - Betik `-GodotEditor`, `-GodotTemplate` ve `-GodotCppDir` alır, hiçbir şey indirmez. Her Godot süreci için `APPDATA` ve `LOCALAPPDATA` `build/` altında bir klasöre ayarlanır.
 - Godot'nun Windows sürümü GUI programıdır, PowerShell 5.1 `&` ile çağırınca beklemez. `Start-Process -PassThru` ile başlatılır, zaman aşımıyla beklenir, çıkış kodu denetlenir. Eksik `--out` dosyası hatadır.
 - `project.godot`: `debug/file_logging/enable_file_logging.pc=false`.
-- `.gdextension` dosyasında yapı etiketi olmayan tek girdi: `windows.x86_64 = <template_release dll>`. Yalnızca `windows.release.x86_64` yazılırsa editör eklentiyi bulamaz.
+- Dışa aktarılan programda `get_tree().quit(7)` çıkış kodu 7 olarak geliyor, `OS.has_feature("template_release")` doğru, `OS.is_debug_build()` yanlış (denendi). Raporda bu ikisi denetlenir.
+- C++ sınıfındaki `_physics_process` ezmesi, `set_physics_process` çağrılmadan her adımda çağrılıyor. Önceliği -1000 ve 1000 olan iki düğüm bütün ajanlardan önce ve sonra çalışıyor (10.000 ajanla denendi).
+- `add_native_group_task`, 256 parça: `high_priority` ile 1,2 ms, düşük öncelikle 3,3 ms (denendi).
+- `.gdextension` dosyasında yapı etiketi olmayan tek girdi: `windows.x86_64 = <template_release dll>` (denendi). Yalnızca `windows.release.x86_64` yazılırsa editör eklentiyi bulamaz.
 - `bench/godot/extension` ayrı bir CMake projesidir, kökteki `CMakeLists.txt` onu bilmez. `GODOT_CPP_DIR` zorunlu, `GODOTCPP_API_VERSION=4.8`, `GODOTCPP_TARGET=template_release`, `/O2 /arch:AVX2 /fp:precise`. godot-cpp hazır kütüphane yasağından ve `/WX`'ten muaf, başlıkları SYSTEM olarak eklenir.
+- Denenen kurulum: `set(GODOTCPP_API_VERSION "4.8" CACHE STRING "" FORCE)`, aynı biçimde `GODOTCPP_TARGET`, `GODOTCPP_SYSTEM_HEADERS ON` ve `GODOTCPP_BUILD_PROFILE` (dosya yolu), sonra `add_subdirectory("${GODOT_CPP_DIR}" godot-cpp EXCLUDE_FROM_ALL)` ve `target_link_libraries(<hedef> PRIVATE godot::cpp)`. Kendi dosyamız bu biçimde `/W4 /WX` ile uyarısız derleniyor. godot-cpp'nin CMake dosyaları Python ister, bu makinede var.
+- Yapı profili (`{"enabled_classes": ["Node3D", "RefCounted", "WorkerThreadPool", ...]}`) yalnızca gereken sınıfları derler: 70 dosya, 20 paralel işle 10 saniye. Kullanılan her sınıfın başlığı açıkça include edilir (`godot_cpp/classes/ref_counted.hpp` gibi).

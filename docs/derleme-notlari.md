@@ -48,11 +48,13 @@ Araçlar: cl 19.52.37032 (MSVC 14.52.37025), CMake 4.3.1, Ninja 1.13.2, Windows 
 - `_HAS_EXCEPTIONS=0` ile `<thread>`, `<execution>` (`std::for_each(par)` dahil), `<vector>`, `<map>`, `<mutex>`, `<random>`, `<fstream>`, `<format>` uyarısız derlenir.
 - `/fp:precise` bu sürümde `a*b+c`'yi FMA'ya çevirmez.
 - `__FUNCSIG__` içinde `struct` ve `__cdecl` geçer, derleyiciye özgüdür.
+- `noexcept`, `/EHs-c-` ile uyarısız derlenir. Her yere yazmak gerekmez, `std::is_nothrow_*` ile denetlenen yerde yazılır.
+- `GetProcessMemoryInfo` ek kütüphane istemez.
 
 ## Makine
 
 - L3 grubu 0: 96 MB, mantıksal çekirdek 0-15 (maske `0x0000FFFF`). L3 grubu 1: 32 MB, 16-31 (`0xFFFF0000`). SMT kardeşleri yan yana bitler: çekirdek k, bit 2k ve 2k+1.
-- `SetThreadAffinityMask` süreç maskesinin dışına taşan bir bitte bile hata 87 verir.
+- `SetThreadAffinityMask`, süreç maskesinin dışında kalan ve gerçekten var olan tek bir işlemci istense bile 0 döner (hata 87). Makinede hiç olmayan işlemcilerin bitlerini ise sessizce atar.
 - `atomic_thread_fence(seq_cst)` yaklaşık 3,7 ns, `_mm_pause` yaklaşık 12 ns. `WakeByAddressSingle`, kimse uyumuyorsa 4 ns, uyuyan varsa çağırana 1-7 us.
 - `GetProcessTimes` 15,6 ms adımlarla ilerliyor, kısa ölçümde kullanılmaz.
 - Masaüstünde boştaki arka plan yükü %5 ile %45 arasında değişiyor. Süreler yük yokken ve birkaç kez ölçülmeli.
