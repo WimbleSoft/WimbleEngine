@@ -127,7 +127,9 @@ void visit_rows(TypeList<Ts...> data, const QueryState& state, usize begin, usiz
 } // namespace detail
 
 // World::query döndürür, kopyalanabilir, dünya yaşadıkça geçerlidir. Verisine World ya da SystemContext üzerinden
-// erişilir. Sayılar yapısal değişiklikle değişir, sistemler çalışırken sabittir.
+// erişilir, denetimli derlemede ikisi de başka dünyanın sorgusunu yakalar. Sayılar yapısal değişiklikle değişir,
+// sistemler çalışırken sabittir. chunk_count() ve entity_count() dünyayı denetleyemez, dünyası yok edilmiş sorguda
+// çağrılmaz.
 template <class... Terms>
 class Query {
 public:
@@ -156,9 +158,10 @@ private:
     friend class World;
     friend class SystemContext;
 
-    explicit Query(const QueryState* state) : state_(state) {}
+    Query(const QueryState* state, u64 world) : state_(state), world_(world) {}
 
     const QueryState* state_ = nullptr;
+    u64 world_ = 0; // World::id_, 0 hiçbir dünya değildir
 };
 
 } // namespace wimble

@@ -1,6 +1,8 @@
 #pragma once
 
+#include "support/job_scope.h"
 #include "wimble/core/types.h"
+#include "wimble/ecs/schedule.h"
 #include "wimble/ecs/world.h"
 
 namespace wimble::test {
@@ -44,7 +46,22 @@ void register_components();
 // Entity tablosu ile chunk satırları birbirini gösteriyor mu, sayılar tutuyor mu, boş chunk kalmış mı.
 void require_consistent(const World& world);
 
-// Çocuk süreç WIMBLE_CHECK ile kapanmalı ve stderr'e message'ı yazmalı.
-void require_child_check(const char* name, const char* message);
+// Tek entity'li bir dünyada "suspect" adlı tek sistem çalıştırır. body(SystemContext&, World&, Entity). Bileşenler
+// önceden kaydedilmiş olmalı.
+template <class F>
+void run_one_system(const SystemAccess& access, const F& body) {
+    JobScope jobs(JobSystemDesc{.worker_count = 1});
+    World world;
+    world.init();
+    const Entity entity = world.create_entity(Number{1});
+    Schedule schedule;
+    schedule.init(world, *jobs);
+    World* const target = &world;
+    schedule.add_system("suspect", access, [target, entity, &body](SystemContext& context) {
+        body(context, *target, entity);
+    });
+    schedule.build();
+    schedule.update();
+}
 
 } // namespace wimble::test

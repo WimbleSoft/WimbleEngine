@@ -18,6 +18,8 @@ if(NOT WIMBLE_PRESET MATCHES "^(debug|release|asan|stress)$")
 endif()
 
 add_library(wimble_options INTERFACE)
+# /fp:precise: ilk Clang preset'i -ffp-contract=off ister (clang-cl'de /clang:-ffp-contract=off), yoksa a * b + c
+# birlestirilir ve kalabaligin durum ozeti MSVC'ninkinden ayrilir.
 target_compile_options(wimble_options INTERFACE
     /W4 /WX /permissive- /utf-8 /Zc:__cplusplus /Zc:preprocessor /EHs-c- /GR- /fp:precise /wd4324)
 target_compile_definitions(wimble_options INTERFACE _HAS_EXCEPTIONS=0 _CRT_SECURE_NO_WARNINGS)

@@ -222,8 +222,9 @@ u64 run_random_operations(u32 workers, u32 batches) {
     test::register_components();
     test::JobScope jobs(JobSystemDesc{.worker_count = workers != 0 ? workers : 1u});
     World world;
-    // En çok 250 kadar canlı entity ve 32 archetype bu sınıra sığar, havuza dönmeyen chunk'lar sığmaz.
-    world.init({.max_chunks = 128});
+    // En çok 250 kadar canlı entity ve 32 archetype bu sınıra sığar, havuza dönmeyen chunk'lar sığmaz. Archetype
+    // tablosu 64 yuvadır, çakışmalar da denenir.
+    world.init({.max_chunks = 128, .max_archetypes = 32});
     const auto ids = world.query<const Id>();
     test::Random random{42};
     Model model;

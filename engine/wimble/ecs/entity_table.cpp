@@ -24,8 +24,9 @@ Entity EntityTable::create() {
     ++alive_count_;
     if (first_free_ != none) {
         const u32 index = first_free_;
-        const EntityRecord& record = records_[index];
+        EntityRecord& record = records_[index];
         first_free_ = record.row;
+        record.generation = record.chunk;
         return {index, record.generation};
     }
     const u32 index = static_cast<u32>(records_.size());
@@ -37,12 +38,13 @@ void EntityTable::release(Entity entity) {
     WIMBLE_ASSERT(find(entity) != nullptr);
     EntityRecord& record = records_[entity.index];
     --alive_count_;
-    if (record.generation == std::numeric_limits<u32>::max()) {
+    const u32 generation = record.generation;
+    record.generation = 0;
+    if (generation == std::numeric_limits<u32>::max()) {
         // Nesil başa sarsaydı eski tutamaçlar yeniden geçerli olurdu, yuva bir daha kullanılmaz.
-        record.generation = 0;
         return;
     }
-    ++record.generation;
+    record.chunk = generation + 1;
     record.row = first_free_;
     first_free_ = entity.index;
 }

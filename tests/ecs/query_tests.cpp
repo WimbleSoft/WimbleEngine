@@ -1,6 +1,11 @@
 #include "ecs/ecs_support.h"
+#include "memory/budget_scope.h"
+#include "support/job_scope.h"
 #include "support/test.h"
 #include "wimble/ecs/world.h"
+
+#include <atomic>
+#include <thread>
 
 using namespace wimble;
 using test::Huge;
@@ -116,6 +121,51 @@ TEST_CASE(ecs_query_numbers_its_chunks) {
     REQUIRE_EQ(numbers.entity_count(), 2600);
 }
 
+// Her çağrı yeni kayıt açsaydı, sorgusunu her karede alan kod belleği doldururdu.
+TEST_CASE(ecs_equal_queries_share_their_record) {
+    test::register_components();
+    const test::BudgetScope scope(MemoryTag::ecs, 64 * mib);
+    World world;
+    world.init();
+    (void)world.query<const Number, Without<Tag>>();
+    const usize before = memory_usage(MemoryTag::ecs).current;
+    for (int i = 0; i < 1000; ++i) {
+        (void)world.query<Number, Without<Tag>>();
+    }
+    REQUIRE_EQ(memory_usage(MemoryTag::ecs).current, before);
+}
+
+// Yalnızca okuyan dolaşmalar paralel olabilir. Kilit sayacı bir artırmayı kaybederse sonraki değişiklik süreci
+// durdurur.
+TEST_CASE(ecs_world_can_be_read_by_two_jobs) {
+    test::register_components();
+    test::JobScope jobs(JobSystemDesc{.worker_count = 2});
+    World world;
+    world.init();
+    for (u64 i = 0; i < 100; ++i) {
+        world.create_entity(Number{i});
+    }
+    const auto numbers = world.query<const Number>();
+    std::atomic<u64> sum{0};
+    for (int round = 0; round < 50; ++round) {
+        std::atomic<u32> arrived{0};
+        jobs->parallel_for(2, 1, [&](usize, usize, u32) {
+            arrived.fetch_add(1);
+            while (arrived.load() < 2) {
+                std::this_thread::yield();
+            }
+            u64 local = 0;
+            for (int i = 0; i < 1000; ++i) {
+                world.for_each(numbers, [&local](Entity, const Number& number) { local += number.value; });
+            }
+            sum.fetch_add(local);
+        });
+        world.destroy_entity(world.create_entity(Tag{}));
+        test::progress();
+    }
+    REQUIRE_EQ(sum.load(), u64{50} * 2 * 1000 * 4950);
+}
+
 // --- Süreci kapatması beklenen durumlar ---
 
 CHILD_CASE(child_ecs_changes_structure_while_iterating) {
@@ -128,6 +178,6 @@ CHILD_CASE(child_ecs_changes_structure_while_iterating) {
 }
 
 TEST_CASE(ecs_structure_is_fixed_while_iterating) {
-    test::require_child_check("child_ecs_changes_structure_while_iterating",
+    test::require_child_stops("child_ecs_changes_structure_while_iterating",
                               "entity destroyed while systems run or a query is iterated");
 }

@@ -89,11 +89,15 @@ public:
                 const f32 dx = self.x - other->x;
                 const f32 dz = self.z - other->z;
                 const f32 r = std::sqrt(dx * dx + dz * dz);
-                // Ajanın kendisi de listededir, uzaklığı 0 olduğu için elenir.
-                if (0.0f < r && r < interaction_radius) {
-                    push_x += dx / r * (1.0f - r / interaction_radius);
-                    push_z += dz / r * (1.0f - r / interaction_radius);
-                }
+                // samples/crowd/simulation.cpp ile aynı döngü. Ajanın kendisi de listededir, uzaklığı 0 olduğu için
+                // elenir. Dal tahmin edilemez, bu yüzden seçim kullanılır. && yazılırsa derleyici yine dal üretir ve
+                // kazanç gider.
+                const bool inside = (0.0f < r) & (r < interaction_radius);
+                const f32 divisor = r > 1e-30f ? r : 1e-30f; // sıfır olmayan r en az 3,7e-23
+                const f32 away_x = dx / divisor * (1.0f - r / interaction_radius);
+                const f32 away_z = dz / divisor * (1.0f - r / interaction_radius);
+                push_x += inside ? away_x : 0.0f;
+                push_z += inside ? away_z : 0.0f;
             }
         }
         return {push_x, push_z};

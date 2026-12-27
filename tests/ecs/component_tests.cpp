@@ -46,8 +46,8 @@ CHILD_CASE(child_ecs_type_with_two_names) {
 }
 
 TEST_CASE(ecs_component_names_must_be_unique) {
-    test::require_child_check("child_ecs_name_used_by_two_types", "'shared_name' collides with 'shared_name'");
-    test::require_child_check("child_ecs_type_with_two_names", "'first_name' is registered again as 'second_name'");
+    test::require_child_stops("child_ecs_name_used_by_two_types", "'shared_name' collides with 'shared_name'");
+    test::require_child_stops("child_ecs_type_with_two_names", "'first_name' is registered again as 'second_name'");
 }
 
 namespace {
@@ -92,10 +92,16 @@ CHILD_CASE(child_ecs_registers_every_component) {
     REQUIRE_EQ(matching.entity_count(), 1);
     const auto excluded = world.query<const Numbered<255>, Without<Numbered<64>>>();
     REQUIRE_EQ(excluded.entity_count(), 0);
+    // İki entity yalnızca maskenin sonraki kelimelerinde ayrılır, sorgu son kelimeye de bakmalı.
+    world.create_entity(Numbered<0>{1});
+    REQUIRE_EQ((world.query<const Numbered<0>>().entity_count()), 2);
+    REQUIRE_EQ((world.query<const Numbered<0>, With<Numbered<255>>>().entity_count()), 1);
+    REQUIRE_EQ((world.query<const Numbered<0>, With<Numbered<254>>>().entity_count()), 0);
+    REQUIRE_EQ((world.query<const Numbered<0>, Without<Numbered<255>>>().entity_count()), 1);
 
     functions[max_components](names[max_components].c_str());
 }
 
 TEST_CASE(ecs_component_limit_is_256_types) {
-    test::require_child_check("child_ecs_registers_every_component", "exceeds the limit of 256 types");
+    test::require_child_stops("child_ecs_registers_every_component", "exceeds the limit of 256 types");
 }

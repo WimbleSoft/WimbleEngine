@@ -49,18 +49,19 @@ std::uint64_t private_bytes() {
 }
 
 std::uint64_t measure_cycles_per_second() {
-    constexpr int window_count = 10;
-    constexpr std::uint64_t window_ns = 20'000'000;
+    // Kısa pencereler: yüklü makinede uzun pencerelerin hepsi kesiliyor ve hız düşük çıkıyor.
+    constexpr int window_count = 200;
+    constexpr std::uint64_t window_ns = 1'000'000;
     double best = 0;
     for (int window = 0; window < window_count; ++window) {
-        const std::uint64_t start_cycles = thread_cycles();
+        // Çevrim okumaları zaman okumalarının içinde kalır: hız olduğundan yüksek çıkamaz, en yükseği almak güvenlidir.
         const std::uint64_t start = now_ns();
-        std::uint64_t elapsed = 0;
-        do {
-            elapsed = now_ns() - start;
-        } while (elapsed < window_ns);
+        const std::uint64_t start_cycles = thread_cycles();
+        while (now_ns() - start < window_ns) {
+        }
         const std::uint64_t cycles = thread_cycles() - start_cycles;
-        // Thread'in kesildiği pencere düşük çıkar, en yükseği alınır.
+        const std::uint64_t elapsed = now_ns() - start;
+        // Thread'in kesildiği pencere düşük çıkar.
         const double rate = static_cast<double>(cycles) * 1e9 / static_cast<double>(elapsed);
         best = rate > best ? rate : best;
     }

@@ -144,6 +144,7 @@ void Schedule::init(World& world, JobSystem& jobs, const ScheduleDesc& desc) {
     world_ = &world;
     jobs_ = &jobs;
     max_systems_ = desc.max_systems;
+    command_commit_ = desc.command_commit;
     systems_ = static_cast<detail::SystemRecord*>(
         allocate(desc.max_systems * sizeof(detail::SystemRecord), alignof(detail::SystemRecord)));
 
@@ -152,11 +153,15 @@ void Schedule::init(World& world, JobSystem& jobs, const ScheduleDesc& desc) {
         allocate(worker_count * sizeof(detail::WorkerCommands), alignof(detail::WorkerCommands)));
     for (; worker_count_ < worker_count; ++worker_count_) {
         detail::WorkerCommands* const worker = new (&workers_[worker_count_]) detail::WorkerCommands;
-        check_memory(worker->arena.init({.tag = MemoryTag::commands,
-                                         .reserve_bytes = command_reserve_bytes,
-                                         .initial_commit = desc.command_commit}),
-                     MemoryTag::commands, desc.command_commit);
+        init_command_arena(worker->arena);
     }
+}
+
+void Schedule::init_command_arena(Arena& arena) const {
+    check_memory(arena.init({.tag = MemoryTag::commands,
+                             .reserve_bytes = command_reserve_bytes,
+                             .initial_commit = command_commit_}),
+                 MemoryTag::commands, command_commit_);
 }
 
 void* Schedule::allocate(usize bytes, usize alignment) {
@@ -255,8 +260,19 @@ void Schedule::apply_commands() {
             }
         }
     }
+    // Her arena gördüğü en büyük güncelleme kadar bellek tutar. Büyük bir yük her seferinde başka worker'a düşerse
+    // toplam, worker sayısıyla çarpılırdı. Bu yüzden bütçenin yarısı dolunca büyümüş arenalar başlangıç boyuna iner.
+    // Sınırları: tek güncellemenin ihtiyacı bütçeyi aşarsa süreç yine durur, bütçe de süreçteki bütün Schedule'ların
+    // ortağıdır.
+    const MemoryUsage usage = memory_usage(MemoryTag::commands);
+    const bool crowded = usage.current > usage.limit / 2;
     for (u32 i = 0; i < worker_count_; ++i) {
-        workers_[i].arena.reset();
+        Arena& arena = workers_[i].arena;
+        arena.reset();
+        if (crowded && arena.committed() > command_commit_) {
+            arena.destroy();
+            init_command_arena(arena);
+        }
     }
 }
 

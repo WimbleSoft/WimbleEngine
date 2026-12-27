@@ -38,9 +38,6 @@ void Commands::add_block(usize bytes) {
         stream_ = new (allocate(sizeof(detail::CommandStream)))
             detail::CommandStream{key_, memory_->streams, nullptr};
         memory_->streams = stream_;
-        if (owner_ == nullptr) {
-            owner_ = stream_;
-        }
     }
     const usize payload = bytes > block_payload_bytes ? bytes : block_payload_bytes;
     detail::CommandBlock* const block =

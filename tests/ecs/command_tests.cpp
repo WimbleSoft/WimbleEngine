@@ -124,6 +124,8 @@ TEST_CASE(ecs_commands_apply_in_recording_order) {
             commands.add<Number>(entity, {1});
         }
         context.parallel_for(100, 1, [&](usize begin, usize, Commands& part) {
+            // İç içe çağrı parçanın sıradaki yerini değiştirmez.
+            context.parallel_for(2, 1, [](usize, usize, Commands&) {});
             for (int i = 1; i < 4; ++i) {
                 part.add<Number>(entities[i], {begin + 10});
             }
@@ -180,6 +182,7 @@ TEST_CASE(ecs_later_commands_reach_a_pending_entity) {
             // Gövdenin yazıcısı paralel çağrının iki yanında da aynıdır.
             const PendingEntity around = context.commands().create_entity(Id{3000});
             context.parallel_for(2, 1, [](usize, usize, Commands&) {});
+            context.commands().add<Velocity>(around, {1.0f, 1.0f});
             context.commands().add<Number>(around, {77});
         });
         schedule.build();
@@ -326,6 +329,7 @@ TEST_CASE(ecs_warm_update_does_not_allocate) {
     const auto numbers = world.query<const Number>();
     Schedule schedule;
     schedule.init(world, *jobs);
+    REQUIRE_GE(memory_usage(MemoryTag::commands).current, 4 * ScheduleDesc{}.command_commit);
     // Her güncelleme bütün entity'leri yeniler, bir karenin komutları worker başına baştan ayrılan 64 KB'a sığar.
     schedule.add_system("replace", SystemAccess().read<Number>(), [numbers](SystemContext& context) {
         context.parallel_for(count, 8, [](usize begin, usize end, Commands& commands) {
@@ -360,6 +364,45 @@ TEST_CASE(ecs_warm_update_does_not_allocate) {
     REQUIRE_EQ(mallocs_after, mallocs);
     REQUIRE_EQ(world.entities().alive_count(), count);
     REQUIRE_EQ(schedule.skipped_commands(), 0);
+}
+
+// Her turda başka bir worker çok komut kaydeder. Bir turun ihtiyacı sınırın dörtte biri, bellek worker sayısıyla
+// büyürse dördüncü turda biter.
+TEST_CASE(ecs_command_memory_does_not_grow_with_the_workers) {
+    constexpr u32 workers = 8;
+    constexpr u64 commands_per_turn = 250;
+    test::register_components();
+    const test::BudgetScope scope(MemoryTag::commands, 8 * mib);
+    test::JobScope jobs(JobSystemDesc{.worker_count = workers});
+    World world;
+    world.init();
+    const Entity dead = world.create_entity();
+    world.destroy_entity(dead);
+    JobSystem* const system = &*jobs;
+    u32 turn = 0;
+    Schedule schedule;
+    schedule.init(world, *jobs);
+    schedule.add_system("heavy", SystemAccess(), [&turn, system, dead](SystemContext& context) {
+        std::atomic<u32> started{0};
+        // Her worker'a tam bir parça düşer, sırası gelen kaydeder. Hedef ölü: dünya değişmez.
+        context.parallel_for(workers, 1, [&](usize, usize, Commands& commands) {
+            started.fetch_add(1, std::memory_order_acq_rel);
+            while (started.load(std::memory_order_acquire) != workers) {
+                std::this_thread::yield();
+            }
+            if (system->worker_index() == turn % workers) {
+                for (u64 i = 0; i < commands_per_turn; ++i) {
+                    commands.add(dead, Huge{});
+                }
+            }
+        });
+    });
+    schedule.build();
+    for (; turn < 3 * workers; ++turn) {
+        schedule.update();
+        REQUIRE_EQ(schedule.skipped_commands(), commands_per_turn);
+        test::progress();
+    }
 }
 
 // --- Süreci kapatması beklenen durumlar ---
@@ -405,6 +448,18 @@ CHILD_CASE(child_ecs_part_records_through_the_body_writer) {
     });
 }
 
+// Kendi iç çağrısından dönmek, kapalı bir yazıcıyı açmamalı.
+CHILD_CASE(child_ecs_nested_part_records_after_its_own_call) {
+    run_body([](SystemContext& context) {
+        context.parallel_for(1, 1, [&context](usize, usize, Commands&) {
+            context.parallel_for(1, 1, [&context](usize, usize, Commands& inner) {
+                context.parallel_for(1, 1, [](usize, usize, Commands&) {});
+                inner.create_entity();
+            });
+        });
+    });
+}
+
 CHILD_CASE(child_ecs_pending_entity_leaves_its_part) {
     run_body([](SystemContext& context) {
         const PendingEntity pending = context.commands().create_entity();
@@ -415,10 +470,10 @@ CHILD_CASE(child_ecs_pending_entity_leaves_its_part) {
 TEST_CASE(ecs_commands_are_only_recorded_by_their_part) {
     for (const char* const name :
          {"child_ecs_nested_part_records", "child_ecs_nested_part_records_through_the_outer_writer",
-          "child_ecs_part_records_through_the_body_writer"}) {
-        test::require_child_check(name, "commands recorded inside a parallel_for");
+          "child_ecs_part_records_through_the_body_writer", "child_ecs_nested_part_records_after_its_own_call"}) {
+        test::require_child_stops(name, "commands recorded inside a parallel_for");
     }
-    test::require_child_check("child_ecs_pending_entity_leaves_its_part", "belongs to other commands");
+    test::require_child_stops("child_ecs_pending_entity_leaves_its_part", "belongs to other commands");
 }
 
 #endif

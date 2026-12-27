@@ -13,6 +13,7 @@ using namespace wimble;
 using test::Id;
 using test::Number;
 using test::Position;
+using test::run_one_system;
 using test::Tag;
 using test::Velocity;
 
@@ -49,6 +50,61 @@ TEST_CASE(ecs_access_conflicts_only_when_one_side_writes) {
         REQUIRE_EQ(it.a->conflicts_with(*it.b), it.conflict);
         REQUIRE_EQ(it.b->conflicts_with(*it.a), it.conflict);
     }
+}
+
+// Yazdığını bildiren sistem aynı veriyi ayrıca bildirmeden okuyabilmeli.
+TEST_CASE(ecs_declared_write_allows_reading) {
+    test::register_components();
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    World world;
+    world.init();
+    const Entity entity = world.create_entity(Number{5});
+    const auto numbers = world.query<const Number>();
+    u64 shared = 7;
+    const Resource<u64> resource = world.add_resource("shared", shared);
+    u64 sum = 0;
+    Schedule schedule;
+    schedule.init(world, *jobs);
+    schedule.add_system(
+        "reader", SystemAccess().write<Number>().write(resource), [&, numbers](SystemContext& context) {
+            context.for_each(numbers, [&sum](Entity, const Number& number) { sum += number.value; });
+            sum += context.get<const Number>(entity).value + context.read(resource);
+        });
+    schedule.build();
+    schedule.update();
+    REQUIRE_EQ(sum, 17);
+}
+
+// Kaynak maskesinin bütün bitleri: 32'den sonrası kayarsa ayrı kaynaklar çakışır.
+TEST_CASE(ecs_all_64_resources_are_distinct) {
+    World world;
+    world.init();
+    int objects[World::max_resources] = {};
+    std::vector<Resource<int>> resources;
+    for (int& object : objects) {
+        resources.push_back(world.add_resource("resource", object));
+    }
+    for (u32 i = 0; i < World::max_resources; ++i) {
+        const SystemAccess one = SystemAccess().write(resources[i]);
+        for (u32 k = 0; k < World::max_resources; ++k) {
+            REQUIRE_EQ(one.conflicts_with(SystemAccess().read(resources[k])), i == k);
+            REQUIRE_EQ(one.can_write_resource(k), i == k);
+        }
+    }
+}
+
+// İki adla kaydedilen nesneyi yazan sistemler aynı anda çalışmamalı.
+TEST_CASE(ecs_one_object_is_one_resource) {
+    World world;
+    world.init();
+    int object = 0;
+    int other = 0;
+    const Resource<int> first = world.add_resource("first", object);
+    const Resource<int> second = world.add_resource("second", other);
+    const Resource<int> again = world.add_resource("again", object);
+    REQUIRE_NE(second.index, first.index);
+    REQUIRE_EQ(again.index, first.index);
+    REQUIRE(SystemAccess().write(again).conflicts_with(SystemAccess().write(first)));
 }
 
 namespace {
@@ -252,6 +308,7 @@ TEST_CASE(ecs_system_times_do_not_count_waiting) {
         world.init();
         Schedule schedule;
         schedule.init(world, *jobs);
+        schedule.add_system("idle", SystemAccess(), [](SystemContext&) {});
         const SystemId busy = schedule.add_system("busy", SystemAccess(), [](SystemContext& context) {
             spin_for(2 * ms);
             context.parallel_for(4, 1, [&context](usize, usize, Commands&) {
@@ -260,6 +317,8 @@ TEST_CASE(ecs_system_times_do_not_count_waiting) {
             });
         });
         schedule.build();
+        // İki kez: süreler son güncellemenindir, toplanmaz.
+        schedule.update();
         schedule.update();
         const SystemTimes times = schedule.times(busy);
         // Toplam iş 2 + 4 + 8, en uzun zincir 2 + 1 + 1.
@@ -274,27 +333,6 @@ TEST_CASE(ecs_system_times_do_not_count_waiting) {
 
 // --- Süreci kapatması beklenen durumlar ---
 
-namespace {
-
-// Tek entity'li bir dünyada tek sistem çalıştırır. body(SystemContext&, World&, Entity)
-template <class F>
-void run_one_system(const SystemAccess& access, const F& body) {
-    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
-    World world;
-    world.init();
-    const Entity entity = world.create_entity(Number{1});
-    Schedule schedule;
-    schedule.init(world, *jobs);
-    World* const target = &world;
-    schedule.add_system("suspect", access, [target, entity, &body](SystemContext& context) {
-        body(context, *target, entity);
-    });
-    schedule.build();
-    schedule.update();
-}
-
-} // namespace
-
 CHILD_CASE(child_ecs_structure_changes_in_a_system) {
     test::register_components();
     run_one_system(SystemAccess(), [](SystemContext&, World& world, Entity) { world.create_entity(); });
@@ -306,8 +344,8 @@ CHILD_CASE(child_ecs_query_created_in_a_system) {
 }
 
 TEST_CASE(ecs_structure_is_fixed_while_systems_run) {
-    test::require_child_check("child_ecs_structure_changes_in_a_system", "entity created while systems run");
-    test::require_child_check("child_ecs_query_created_in_a_system", "query created while systems run");
+    test::require_child_stops("child_ecs_structure_changes_in_a_system", "entity created while systems run");
+    test::require_child_stops("child_ecs_query_created_in_a_system", "query created while systems run");
 }
 
 #if defined(WIMBLE_ASSERTS)
@@ -319,6 +357,7 @@ void run_with_query(const SystemAccess& access, const F& body) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
     World world;
     world.init();
+    world.create_entity(Number{1});
     const auto numbers = world.query<T>();
     Schedule schedule;
     schedule.init(world, *jobs);
@@ -354,6 +393,20 @@ CHILD_CASE(child_ecs_undeclared_parallel_chunks) {
     test::register_components();
     run_with_query<Number>(SystemAccess().read<Number>(), [](SystemContext& context, const auto& numbers) {
         context.parallel_for_each_chunk(numbers, 1, [](const ChunkView&, Number*, Commands&) {});
+    });
+}
+
+CHILD_CASE(child_ecs_undeclared_visit) {
+    test::register_components();
+    run_with_query<Number>(SystemAccess().read<Number>(), [](SystemContext& context, const auto& numbers) {
+        context.visit_chunk(numbers, 0, [](const ChunkView&, Number*) {});
+    });
+}
+
+CHILD_CASE(child_ecs_visit_past_the_last_chunk) {
+    test::register_components();
+    run_with_query<const Number>(SystemAccess().read<Number>(), [](SystemContext& context, const auto& numbers) {
+        context.visit_chunk(numbers, 1, [](const ChunkView&, const Number*) {});
     });
 }
 
@@ -411,16 +464,20 @@ CHILD_CASE(child_ecs_undeclared_resource_write) {
 }
 
 TEST_CASE(ecs_undeclared_access_is_caught) {
-    test::require_child_check("child_ecs_undeclared_read", "'suspect' reads component 'number'");
+    test::require_child_stops("child_ecs_undeclared_read", "'suspect' reads component 'number'");
     for (const char* const name :
          {"child_ecs_undeclared_write", "child_ecs_undeclared_parallel_rows", "child_ecs_undeclared_parallel_chunks",
-          "child_ecs_undeclared_get_write"}) {
-        test::require_child_check(name, "'suspect' writes component 'number'");
+          "child_ecs_undeclared_visit", "child_ecs_undeclared_get_write"}) {
+        test::require_child_stops(name, "'suspect' writes component 'number'");
     }
-    test::require_child_check("child_ecs_undeclared_get_read", "'suspect' reads component 'number'");
-    test::require_child_check("child_ecs_get_around_the_context", "through SystemContext::get");
-    test::require_child_check("child_ecs_undeclared_resource_read", "'suspect' reads resource 'shared'");
-    test::require_child_check("child_ecs_undeclared_resource_write", "'suspect' writes resource 'shared'");
+    test::require_child_stops("child_ecs_undeclared_get_read", "'suspect' reads component 'number'");
+    test::require_child_stops("child_ecs_get_around_the_context", "through SystemContext::get");
+    test::require_child_stops("child_ecs_undeclared_resource_read", "'suspect' reads resource 'shared'");
+    test::require_child_stops("child_ecs_undeclared_resource_write", "'suspect' writes resource 'shared'");
+}
+
+TEST_CASE(ecs_visited_chunk_must_exist) {
+    test::require_child_stops("child_ecs_visit_past_the_last_chunk", "index < query.chunk_count()");
 }
 
 #endif

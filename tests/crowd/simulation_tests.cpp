@@ -6,10 +6,12 @@
 #include "support/test.h"
 #include "wimble/core/platform.h"
 
+#include <algorithm>
 #include <bit>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <vector>
 
 using namespace wimble;
@@ -125,6 +127,88 @@ TEST_CASE(crowd_matches_the_reference_from_extreme_positions) {
     }
 }
 
+// Ajan hedefinin üstünde durur: istenen hız, itme ve hız sıfırdır. İlk durakta matris başlangıçtakidir, ikincisinde
+// iki sürüm de öncekini korumalı.
+TEST_CASE(crowd_matches_the_reference_at_rest) {
+    test::JobScope jobs(JobSystemDesc{.worker_count = 2});
+    crowd::Simulation simulation;
+    simulation.init(*jobs);
+    simulation.spawn(1);
+    ReferenceCrowd reference(1);
+    World& world = simulation.world();
+    const auto agents = world.query<crowd::Position, crowd::Velocity, crowd::Goal>();
+    for (const f32 place : {0.25f, 0.75f}) {
+        ReferenceAgent& expected = reference.agents[0];
+        expected.x = expected.goal_x = place;
+        expected.z = expected.goal_z = place + 0.125f;
+        expected.velocity_x = expected.velocity_z = 0.0f;
+        world.for_each(agents,
+                       [place](Entity, crowd::Position& position, crowd::Velocity& velocity, crowd::Goal& goal) {
+                           position = {place, place + 0.125f};
+                           goal = {place, place + 0.125f};
+                           velocity = {0.0f, 0.0f};
+                       });
+        for (u32 step = 1; step <= 10; ++step) {
+            simulation.step();
+            reference.step();
+            require_same(simulation, reference, step);
+        }
+    }
+}
+
+// Hızı eşiğin hemen altında ve üstünde: dönme yalnızca üstünde değişir. İlk adım hızı 13/15'ine indirir.
+TEST_CASE(crowd_matches_the_reference_around_the_turning_speed) {
+    for (const f32 speed : {5e-7f, 1.1e-6f, 1.2e-6f, 5e-6f}) {
+        test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+        crowd::Simulation simulation;
+        simulation.init(*jobs);
+        simulation.spawn(1);
+        ReferenceCrowd reference(1);
+        World& world = simulation.world();
+        ReferenceAgent& expected = reference.agents[0];
+        expected.x = expected.goal_x = 0.5f;
+        expected.z = expected.goal_z = 0.5f;
+        expected.velocity_x = speed;
+        world.for_each(world.query<crowd::Position, crowd::Velocity, crowd::Goal>(),
+                       [speed](Entity, crowd::Position& position, crowd::Velocity& velocity, crowd::Goal& goal) {
+                           position = {0.5f, 0.5f};
+                           goal = {0.5f, 0.5f};
+                           velocity = {speed, 0.0f};
+                       });
+        simulation.step();
+        reference.step();
+        require_same(simulation, reference, 1);
+    }
+}
+
+// Izgaranın şerit sayısı 32.768 ajanın, parça sayısı yaklaşık 46.000 ajanın üstünde sınırına varır.
+TEST_CASE(crowd_matches_the_reference_with_100000_agents) {
+    test::JobScope jobs(JobSystemDesc{.worker_count = 6});
+    crowd::Simulation simulation;
+    simulation.init(*jobs);
+    simulation.spawn(100'000);
+    ReferenceCrowd reference(100'000);
+    for (u32 step = 1; step <= 2; ++step) {
+        simulation.step();
+        reference.step();
+        require_same(simulation, reference, step);
+        test::progress();
+    }
+}
+
+// Referans da aynı bayraklarla derlenir: derleyici a * b + c'yi birleştirirse ikisinde birden birleştirir ve
+// karşılaştırma bunu görmez. Değer MSVC'nin ve birleştirmesi kapatılmış Clang'ın verdiği.
+TEST_CASE(crowd_digest_is_the_same_on_every_compiler) {
+    test::JobScope jobs(JobSystemDesc{.worker_count = 3});
+    crowd::Simulation simulation;
+    simulation.init(*jobs);
+    simulation.spawn(1000);
+    for (int step = 0; step < 60; ++step) {
+        simulation.step();
+    }
+    REQUIRE_EQ(simulation.digest(), 0x5277AE02A8B90280);
+}
+
 TEST_CASE(crowd_digest_does_not_depend_on_the_worker_count) {
     constexpr u32 steps = test::slow_divisor == 1 ? 200 : 40;
     constexpr u32 steps_per_digest = 20;
@@ -227,6 +311,7 @@ TEST_CASE(crowd_system_times_add_up_to_the_step) {
     crowd::Simulation simulation;
     simulation.init(*jobs);
     simulation.spawn(5000);
+    u64 least[crowd::Simulation::system_count] = {~u64{0}, ~u64{0}, ~u64{0}};
     for (int step = 0; step < 20; ++step) {
         const u64 start = platform::now_ns();
         simulation.step();
@@ -236,10 +321,16 @@ TEST_CASE(crowd_system_times_add_up_to_the_step) {
             const SystemTimes times = simulation.system_times(system);
             REQUIRE_GT(times.wall_ns, 0);
             REQUIRE_GT(times.work_ns, 0);
+            REQUIRE_LE(times.work_ns, times.wall_ns * jobs->worker_count());
             total += times.wall_ns;
+            least[system] = std::min(least[system], times.work_ns);
         }
         REQUIRE_LE(total, elapsed);
     }
+    // Yönelme diğerlerinden çok daha pahalıdır: süreler kendi adlarına yazılmalı.
+    REQUIRE(std::string_view(crowd::Simulation::system_names[1]) == "steer");
+    REQUIRE_GT(least[1], least[0]);
+    REQUIRE_GT(least[1], least[2]);
 }
 
 // --- Durum dosyası ---
@@ -270,6 +361,7 @@ TEST_CASE(crowd_state_file_holds_twenty_bytes_per_agent) {
     char path[L_tmpnam];
     REQUIRE(std::tmpnam(path) != nullptr);
     REQUIRE(simulation.write_state(path));
+    REQUIRE(simulation.write_state(path)); // var olan dosyanın yerine geçer
     std::string written(expected.size() + 1, '\0'); // fazladan yazılan bayt da görülsün
     std::FILE* const file = std::fopen(path, "rb");
     REQUIRE(file != nullptr);
@@ -314,6 +406,7 @@ TEST_CASE(crowd_state_comparison_allows_one_percent_to_deviate) {
     actual[199].z += 0.002f;
     result = crowd::compare_states(expected.data(), actual.data(), 200);
     REQUIRE_EQ(result.deviating, 3);
+    REQUIRE_EQ(result.max_deviation, 0.25);
     REQUIRE(!result.valid);
 }
 
@@ -338,9 +431,73 @@ TEST_CASE(crowd_state_comparison_rejects_any_other_goal) {
 
 TEST_CASE(crowd_state_comparison_counts_nan_as_a_deviation) {
     const std::vector<crowd::StateRecord> expected = make_states(10);
-    std::vector<crowd::StateRecord> actual = expected;
-    actual[3].x = std::bit_cast<f32>(0x7FC00000u);
-    const crowd::StateComparison result = crowd::compare_states(expected.data(), actual.data(), 10);
-    REQUIRE_EQ(result.deviating, 1);
-    REQUIRE(!result.valid);
+    using Record = crowd::StateRecord;
+    for (f32 Record::*const field : {&Record::x, &Record::z, &Record::goal_x, &Record::goal_z}) {
+        std::vector<Record> actual = expected;
+        actual[3].*field = std::bit_cast<f32>(0x7FC00000u);
+        const crowd::StateComparison result = crowd::compare_states(expected.data(), actual.data(), 10);
+        REQUIRE_EQ(result.deviating + result.goal_mismatches, 1);
+        REQUIRE(!result.valid);
+    }
 }
+
+// --- Süreci kapatması beklenen durumlar ---
+
+namespace {
+
+// 0 numaralı ajan silinmiş, satırına son ajan taşınmış: ızgara ile özetin dayandığı sıra bozuktur.
+template <class F>
+void run_without_agent_zero(const F& use) {
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    crowd::Simulation simulation;
+    simulation.init(*jobs);
+    simulation.spawn(10);
+    World& world = simulation.world();
+    Entity first{};
+    world.for_each(world.query<const crowd::AgentId>(), [&first](Entity entity, const crowd::AgentId& id) {
+        if (id.value == 0) {
+            first = entity;
+        }
+    });
+    world.destroy_entity(first);
+    use(simulation);
+}
+
+} // namespace
+
+CHILD_CASE(child_crowd_digest_out_of_order) {
+    run_without_agent_zero([](crowd::Simulation& simulation) { (void)simulation.digest(); });
+}
+
+CHILD_CASE(child_crowd_spawns_too_many) {
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    crowd::Simulation simulation;
+    simulation.init(*jobs);
+    simulation.spawn(crowd::Simulation::max_agents + 1);
+}
+
+CHILD_CASE(child_crowd_spawns_twice) {
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    crowd::Simulation simulation;
+    simulation.init(*jobs);
+    simulation.spawn(10);
+    simulation.spawn(10);
+}
+
+TEST_CASE(crowd_misuse_stops_the_process) {
+    test::require_child_stops("child_crowd_digest_out_of_order", "agent 9 is stored at row 0");
+    test::require_child_stops("child_crowd_spawns_too_many", "8388609 agents requested, limit is 8388608");
+    test::require_child_stops("child_crowd_spawns_twice", "agents are already spawned");
+}
+
+#if defined(WIMBLE_ASSERTS)
+
+CHILD_CASE(child_crowd_steps_out_of_order) {
+    run_without_agent_zero([](crowd::Simulation& simulation) { simulation.step(); });
+}
+
+TEST_CASE(crowd_step_checks_the_agent_order) {
+    test::require_child_stops("child_crowd_steps_out_of_order", "agents are not stored in the order of their numbers");
+}
+
+#endif

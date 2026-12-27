@@ -65,6 +65,7 @@ struct alignas(64) WorkerCommands {
     Arena arena;
     CommandStream* streams = nullptr;
     SystemPart* current = nullptr; // bu worker'ın en içte çalıştırdığı parça
+    u64 last_writer = 0; // bu bellekle kurulan son yazıcının numarası, güncellemeler arasında da artar
 };
 
 template <class T>
@@ -77,11 +78,13 @@ class PendingEntity {
 private:
     friend class Commands;
 
-    PendingEntity(const detail::CreateCommand* command, const detail::CommandStream* owner)
-        : command_(command), owner_(owner) {}
+    PendingEntity(const detail::CreateCommand* command, const detail::WorkerCommands* memory, u64 writer)
+        : command_(command), memory_(memory), writer_(writer) {}
 
     const detail::CreateCommand* command_;
-    const detail::CommandStream* owner_;
+    // Yazıcının kimliği. Arenadaki bir adres yetmezdi: sıfırlanan arena sonraki güncellemede aynı adresi verir.
+    const detail::WorkerCommands* memory_;
+    u64 writer_;
 };
 
 // Yapısal değişiklikleri kaydeder, Schedule::update bütün sistemler bitince uygular. Yalnızca verildiği parçada
@@ -103,7 +106,7 @@ public:
         [[maybe_unused]] u8* value = memory + sizeof(detail::CreateCommand);
         [[maybe_unused]] u8* data = value + count * sizeof(ComponentValue);
         (store(value, data, components), ...);
-        return {command, owner_};
+        return {command, memory_, writer_};
     }
 
     void destroy_entity(Entity entity) { push(detail::CommandKind::destroy, entity, nullptr, 0, 0); }
@@ -142,7 +145,7 @@ private:
     friend class detail::SystemPart;
 
     Commands(detail::WorkerCommands& memory, const JobSystem& jobs, u32 worker, const detail::StreamKey& key, bool open)
-        : memory_(&memory), jobs_(&jobs), key_(key), worker_(worker), open_(open) {}
+        : memory_(&memory), writer_(++memory.last_writer), jobs_(&jobs), key_(key), worker_(worker), open_(open) {}
 
     template <class T>
     static void store(u8*& value, u8*& data, [[maybe_unused]] const T& component) {
@@ -164,7 +167,8 @@ private:
     }
 
     [[nodiscard]] const detail::CreateCommand* resolve(const PendingEntity& entity) const {
-        WIMBLE_ASSERT(entity.owner_ == owner_, "pending entity belongs to other commands");
+        WIMBLE_ASSERT(entity.memory_ == memory_ && entity.writer_ == writer_,
+                      "pending entity belongs to other commands");
         return entity.command_;
     }
 
@@ -178,13 +182,13 @@ private:
     void begin_stream(const detail::StreamKey& key);
 
     detail::WorkerCommands* memory_;
+    u64 writer_; // memory_ içinde tek
     const JobSystem* jobs_;
     detail::StreamKey key_;
     // İlk komutta açılır, komut kaydetmeyen parça bellek kullanmaz.
     detail::CommandStream* stream_ = nullptr;
     detail::CommandBlock* block_ = nullptr;
     usize block_left_ = 0;
-    const detail::CommandStream* owner_ = nullptr; // açılan ilk akış, yazıcının kimliği
     u32 worker_;
     bool open_;
 };

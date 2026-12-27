@@ -25,7 +25,7 @@
 - Godot `--headless --fixed-fps 60`, `physics_ticks_per_second = 60`. `--fixed-fps` olmadan adımlar gerçek zamana yayılır ve soğuk önbellekle ölçülür.
 - Adım süresi: en düşük `process_physics_priority`'li başlangıç düğümü ile en yüksek öncelikli bitiş düğümü arasındaki QPC farkı. `process_priority` fizik çağrılarını sıralamaz. Proje kendi adımlarını sayar, sonuncudan sonra çıkar.
 - QPC, `QueryProcessCycleTime` ve private bellek, `wimble_bench` ile GDExtension'a derlenen aynı küçük C++ dosyasından gelir. GDScript sürümleri de onu kullanır.
-- CPU süresi: ölçülen adımlar boyunca `QueryProcessCycleTime` farkı, çevrim hızına ve adım sayısına bölünür. Çevrim hızı her çalıştırmada bir kez, meşgul bir thread'de 20 ms'lik 10 pencerenin en yükseğiyle bulunur.
+- CPU süresi: ölçülen adımlar boyunca `QueryProcessCycleTime` farkı, çevrim hızına ve adım sayısına bölünür. Çevrim hızı her çalıştırmada bir kez, meşgul bir thread'de 1 ms'lik 200 pencerenin en yükseğiyle bulunur.
 - Private bellek ajanlar oluşturulmadan hemen önce ve son ölçülen adımdan sonra okunur. Raporda taban ve ajan başına fark ayrı sütundur.
 - İki program aynı çekirdek maskesi ve aynı thread sayısıyla başlatılır (Godot'da `threading/worker_pool/max_threads`). Her çalıştırmadan önce 1 saniyelik toplam CPU yükü ölçülüp sonuçla birlikte yazılır.
 

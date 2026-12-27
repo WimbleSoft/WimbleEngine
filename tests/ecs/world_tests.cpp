@@ -257,12 +257,18 @@ TEST_CASE(ecs_world_returns_all_memory) {
     test::register_components();
     const test::BudgetScope scope(MemoryTag::ecs, 64 * mib);
     World world;
-    for (int turn = 0; turn < 3; ++turn) {
+    int objects[3] = {};
+    for (int& object : objects) {
         world.init();
         for (u64 i = 0; i < 5000; ++i) {
             world.create_entity(Number{i}, Position{});
         }
         REQUIRE_EQ((world.query<const Number, With<Position>>().entity_count()), 5000);
+        // Yeni dünya baştan başlar: önceki turdan boş yuva ya da kaynak kalmaz.
+        const Entity last = world.create_entity();
+        REQUIRE_EQ(last.index, 5000);
+        world.destroy_entity(last);
+        REQUIRE_EQ(world.add_resource("object", object).index, 0);
         world.destroy();
         REQUIRE_EQ(memory_usage(MemoryTag::ecs).current, 0);
     }
@@ -312,8 +318,8 @@ CHILD_CASE(child_ecs_runs_out_of_chunks) {
 }
 
 TEST_CASE(ecs_world_misuse_stops_the_process) {
-    test::require_child_check("child_ecs_component_does_not_fit", "does not fit in a chunk: number, too_large");
-    test::require_child_check("child_ecs_destroys_twice", "is not alive");
-    test::require_child_check("child_ecs_gets_a_missing_component", "has no component 'velocity'");
-    test::require_child_check("child_ecs_runs_out_of_chunks", "out of memory: tag=ecs requested=16384");
+    test::require_child_stops("child_ecs_component_does_not_fit", "does not fit in a chunk: number, too_large");
+    test::require_child_stops("child_ecs_destroys_twice", "is not alive");
+    test::require_child_stops("child_ecs_gets_a_missing_component", "has no component 'velocity'");
+    test::require_child_stops("child_ecs_runs_out_of_chunks", "out of memory: tag=ecs requested=16384");
 }

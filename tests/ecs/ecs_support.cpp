@@ -3,7 +3,6 @@
 #include "support/test.h"
 
 #include <cstring>
-#include <string>
 
 namespace wimble::test {
 
@@ -72,15 +71,6 @@ void require_consistent(const World& world) {
         }
     }
     REQUIRE_EQ(total, world.entities().alive_count());
-}
-
-void require_child_check(const char* name, const char* message) {
-    const ChildResult result = run_child(name);
-    if (result.exit_code != 3 || result.error.find(message) == std::string::npos) {
-        fail(__FILE__, __LINE__,
-             std::string(name) + " exited with " + std::to_string(result.exit_code) + ", expected 3 and \"" + message +
-                 "\", stderr:\n" + result.error);
-    }
 }
 
 } // namespace wimble::test

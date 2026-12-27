@@ -2,6 +2,7 @@
 #include "crowd/reference.h"
 #include "support/test.h"
 
+#include <bit>
 #include <cmath>
 
 using namespace wimble;
@@ -155,4 +156,45 @@ TEST_CASE(crowd_reference_keeps_the_rotation_without_speed) {
     for (usize i = 0; i < 12; ++i) {
         REQUIRE_EQ(agent.matrix[i], matrix[i]);
     }
+}
+
+// Sınırların iki yanı: hedef yarıçapı, etkileşim yarıçapı ve dönme eşiği. Birbirini etkilememesi gereken ajanların
+// arası 2 m'den fazladır.
+TEST_CASE(crowd_reference_follows_the_limits_of_the_contract) {
+    ReferenceCrowd scene(6);
+    scene.side = 100.0f;
+    // Hedefine 1/60 m yürür: 1,005 -> 0,98833 m, yalnızca yeni konumuyla varmış olur.
+    scene.agents[0] = {
+        .x = 5.0f, .z = 5.0f, .velocity_x = 1.0f, .goal_x = 6.005f, .goal_z = 5.0f, .pref_speed = 1.0f};
+    // 1,02 -> 1,00333 m: henüz varmadı.
+    scene.agents[1] = {
+        .x = 15.0f, .z = 5.0f, .velocity_x = 1.0f, .goal_x = 16.02f, .goal_z = 5.0f, .pref_speed = 1.0f};
+    // Aralarında 1,9 m var: 1 * (1 - 0,95) * 4 = 0,2 m/s, bu adımda 8/60'ı.
+    scene.agents[2] = {.x = 25.0f, .z = 5.0f, .goal_x = 25.0f, .goal_z = 5.0f, .pref_speed = 1.0f};
+    scene.agents[3] = {.x = 26.9f, .z = 5.0f, .goal_x = 26.9f, .goal_z = 5.0f, .pref_speed = 1.0f};
+    // Hedeflerinin üstünde, hız 13/15'ine iner: 1,3e-6 ajanı döndürür, 0,87e-6 döndürmez.
+    scene.agents[4] = {
+        .x = 35.0f, .z = 5.0f, .velocity_x = 1.5e-6f, .goal_x = 35.0f, .goal_z = 5.0f, .pref_speed = 1.0f};
+    scene.agents[5] = {
+        .x = 45.0f, .z = 5.0f, .velocity_x = 1.0e-6f, .goal_x = 45.0f, .goal_z = 5.0f, .pref_speed = 1.0f};
+    scene.step();
+    REQUIRE_EQ(scene.agents[0].goal_count, 1);
+    REQUIRE_EQ(scene.agents[1].goal_count, 0);
+    REQUIRE_NEAR(scene.agents[2].velocity_x, -0.0266667);
+    REQUIRE_NEAR(scene.agents[3].velocity_x, 0.0266667);
+    REQUIRE_NEAR(scene.agents[4].matrix[2], 1.0);
+    REQUIRE_EQ(scene.agents[5].matrix[2], 0.0f);
+    REQUIRE_EQ(scene.agents[5].matrix[0], 1.0f);
+}
+
+// Her z satırında bir komşu. Değer proje dışında hesaplandı, satırlar ters sırayla toplansa 0xBE5E78C4 çıkardı.
+TEST_CASE(crowd_reference_adds_the_rows_in_order) {
+    ReferenceCrowd scene(4);
+    scene.side = 100.0f;
+    scene.agents[0] = {.x = 5.0f, .z = 5.0f, .goal_x = 5.0f, .goal_z = 5.0f, .pref_speed = 1.0f};
+    scene.agents[1] = {.x = 5.375f, .z = 3.75f, .goal_x = 5.375f, .goal_z = 3.75f, .pref_speed = 1.0f};
+    scene.agents[2] = {.x = 6.5f, .z = 5.25f, .goal_x = 6.5f, .goal_z = 5.25f, .pref_speed = 1.0f};
+    scene.agents[3] = {.x = 5.25f, .z = 6.25f, .goal_x = 5.25f, .goal_z = 6.25f, .pref_speed = 1.0f};
+    scene.step();
+    REQUIRE_EQ(std::bit_cast<u32>(scene.agents[0].velocity_x), 0xBE5E78C5u);
 }

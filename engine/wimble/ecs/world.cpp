@@ -2,6 +2,7 @@
 
 #include "wimble/memory/budget.h"
 
+#include <atomic>
 #include <bit>
 #include <cstring>
 #include <new>
@@ -12,6 +13,9 @@ namespace {
 
 constexpr u32 empty_slot = 0xFFFFFFFF;
 constexpr usize storage_reserve_bytes = 256 * mib;
+
+// Süreçte son kurulan dünyanın numarası.
+constinit std::atomic<u64> g_last_world_id{0};
 
 void write_component(const Archetype& archetype, u32 chunk, u32 row, const ComponentValue& value) {
     const usize size = component_info(value.component).size;
@@ -49,6 +53,7 @@ void World::init(const WorldDesc& desc) {
     table_mask_ = table_size - 1;
     max_archetypes_ = desc.max_archetypes;
     max_chunks_ = desc.max_chunks;
+    id_ = g_last_world_id.fetch_add(1, std::memory_order_relaxed) + 1;
 }
 
 void World::destroy() {
@@ -56,6 +61,7 @@ void World::destroy() {
         return;
     }
     check_unlocked("world destroyed");
+    id_ = 0;
     for (Archetype* const archetype : archetypes_) {
         archetype->~Archetype();
     }
@@ -232,15 +238,22 @@ const QueryState* World::find_or_create_query(const ComponentMask& required, con
     return query;
 }
 
-u32 World::add_resource_name(const char* name) {
+u32 World::find_or_add_resource(const char* name, const void* object) {
     check_unlocked("resource added");
+    for (u32 i = 0; i < resource_count_; ++i) {
+        if (resource_objects_[i] == object) {
+            return i;
+        }
+    }
     WIMBLE_CHECK(resource_count_ < max_resources, "resource '%s' exceeds the limit of %u", name, max_resources);
     resource_names_[resource_count_] = name;
+    resource_objects_[resource_count_] = object;
     return resource_count_++;
 }
 
 void World::check_unlocked(const char* action) const {
-    WIMBLE_CHECK(!running_ && iterating_ == 0, "%s while systems run or a query is iterated", action);
+    WIMBLE_CHECK(!running_ && iterating_.load(std::memory_order_relaxed) == 0,
+                 "%s while systems run or a query is iterated", action);
 }
 
 } // namespace wimble

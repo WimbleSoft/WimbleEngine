@@ -104,21 +104,22 @@ docs/
 
 ## ECS
 
-- **Entity:** 32 bit indeks, 32 bit nesil. Nesil 0 geçersizdir. Nesli en büyük değere ulaşan yuva yeniden kullanılmaz. Silinmiş entity'nin tutamacı geçersizdir.
+- **Entity:** 32 bit indeks, 32 bit nesil. Nesil 0 geçersizdir. Nesli en büyük değere ulaşan yuva yeniden kullanılmaz. Silinmiş entity'nin tutamacı da hiç verilmemiş tutamaç da geçersizdir.
 - **Bileşen:** `trivially_copyable`, en çok 64 bayt hizalı. Açık kayıt, süreç genelinde. Kalıcı kimlik kayıtta verilen ad metninin 64 bit özetidir, çakışma `WIMBLE_CHECK`. Maskelerdeki sıkı indeks ayrıdır ve kayıt çağrılarının sırasıyla verilir. Aynı tip ve adla yeniden kayıt aynı indeksi döner. Statik başlatıcılardan kayıt yapılmaz. Boş tipler etikettir, chunk'ta yer tutmaz. En az 256 tip.
 - **Chunk:** 16 KB, bileşen başına ayrı ve 64 bayt hizalı dizi. Entity dizisi chunk'ın içindeki ilk dizidir. Üst veri (dolu satır sayısı gibi) chunk'ta değil, archetype'taki sıkı dizilerde durur, yoksa 16 KB hizalı başlıklar aynı L1 kümesine yığılır. Kapasite, bütün diziler için `align64(n * boyut)` toplamı 16384'ü aşmayan en büyük `n`. `n` sıfırsa bileşen adlarını yazan `WIMBLE_CHECK`.
 - Entity tablosu sanal bellek üzerinde büyür, taşınmaz.
-- **Sorgu:** Okunan ve yazılan bileşenler, `With` ve `Without`. Chunk ve entity bazında dolaşma, ikisinin de paralel sürümü. Archetype listesi yalnızca archetype oluşturulurken güncellenir, dolaşırken değişmez.
+- **Sorgu:** Okunan ve yazılan bileşenler, `With` ve `Without`. Chunk ve entity bazında dolaşma, ikisinin de paralel sürümü. Archetype listesi yalnızca archetype oluşturulurken güncellenir, dolaşırken değişmez. Sorgu yalnızca alındığı dünyada ve o dünya yok edilene kadar kullanılır, denetimli derlemede assert yakalar.
 - **Yapısal değişiklik:** Entity oluşturma, silme, bileşen ekleme, çıkarma. Sistem çalışmazken doğrudan yapılır. Sistemler çalışırken doğrudan yapısal değişiklik ve yeni sorgu oluşturma `WIMBLE_CHECK`; o sırada komut kaydedilir.
 - **Komutlar:** Güncellemedeki bütün sistemler bittikten sonra çağıran thread'de bir kez, sırayla uygulanır. Aynı güncellemedeki sistemler sonucu görmez.
   - Sıra anahtarı: sistemin kayıt sırası, sistem içindeki paralel çağrı numarası, parçanın ilk öğe indeksi, parça içindeki sıra. Çalıştıran worker sırayı etkilemez.
   - Kayıt sırasında oluşturma gerçek `Entity` döndürmez. Yalnızca aynı akıştaki sonraki komutlara hedef olabilen `PendingEntity` döner. Bileşen verisine yazılamaz.
   - Ölü entity'ye verilen komut atlanır ve sayılır. Var olan bileşeni eklemek değerini değiştirir, olmayanı çıkarmak etkisizdir, son yazan kazanır.
-- **Sistemler:** Her sistem okuduğu ve yazdığı bileşenleri ve kaynakları bildirir. Kaynak, bileşen olmayan paylaşılan veridir (kalabalık ızgarası gibi) ve çakışma hesabına aynı kuralla girer. Çakışmayanlar aynı anda çalışır, çakışanlar kayıt sırasını korur. Çalıştırma TaskGraph üzerinden.
+  - Komut arenaları büyüklüğünü güncellemeler arasında korur. `commands` etiketi sınırının yarısını aşmışsa güncellemenin sonunda başlangıç boyuna iner, yoksa toplam worker sayısıyla büyürdü. Tek güncellemenin ihtiyacı sınırı aşarsa süreç durur. Sınır, süreçteki bütün Schedule'ların ortağıdır.
+- **Sistemler:** Her sistem okuduğu ve yazdığı bileşenleri ve kaynakları bildirir. Kaynak, bileşen olmayan paylaşılan veridir (kalabalık ızgarası gibi) ve çakışma hesabına aynı kuralla girer. Aynı nesne yeniden kaydedilirse ilk kaydın indeksi döner. Çakışmayanlar aynı anda çalışır, çakışanlar kayıt sırasını korur. Çalıştırma TaskGraph üzerinden.
   - Sistem gövdesi kimliğini ve bildirdiği erişimi taşıyan bir bağlamı parametre olarak alır, her paralel parça kendi komut yazıcısını parametre olarak alır. İkisi de thread-local tutulmaz, çünkü bekleyen thread başka sistemin işini çalıştırır. Parçanın içinden açılan `parallel_for` içinde komut kaydedilemez, assert yakalar.
   - Denetimli derlemede bildirilmemiş erişim yakalanır.
   - Sistem başına iki süre kaydedilir: baştan sona duvar süresi (bekleme sırasında çalıştırılan başka işleri içerebilir) ve sistemin kendi işlerinin toplam süresi. Süre chunk başına değil, iş başına ölçülür.
-- **Tekrarlanabilirlik:** Aynı girdi, kaç worker olursa olsun, dünyayı bit bit aynı duruma getirir.
+- **Tekrarlanabilirlik:** Aynı girdi, kaç worker olursa olsun, dünyayı bit bit aynı duruma getirir. Derleyiciler arasında da aynı kalması için Clang preset'leri `-ffp-contract=off` ile derlenir.
 
 ## Kalabalık sahnesi
 
@@ -163,7 +164,7 @@ Denetim: `h(1,0) = 0x229DE055`, `h(7,1) = 0x8B877B07`, `h(999,2) = 0x8717D615`, 
   - **Jobs:** iç içe `parallel_for`, adet 0 ve tane 0, dolu kuyruk, hiç kullanılmamış kuyruktan alma, tek worker, yığındaki sayaç, worker olmayan thread'den çağrı, beklemeden kapatma. Boştakiler uyuduktan sonra uyuyan bekleyenin uyanması. Uyuyan worker'a tek iş gönderme, çok kez. Kur ve kapat: 2 worker ile 20.000, 32 worker ile 500 döngü (`debug` ve `asan`'da onda biri).
   - **TaskGraph:** sıra, aynı grafın en az 10.000 kez arka arkaya çalışması ve her düğümün tam bir kez çalışması, dolu kuyrukla 10.000 düğümlük zincir.
   - **ECS:** eski tutamaç, chunk sınırı, yalnızca etiketli archetype, chunk'a tek entity sığan archetype, ekleyip çıkarınca verinin korunması, sorgunun yeni archetype'ı görmesi, bildirilmemiş erişim, aynı kaynağı yazan ve okuyan sistemlerin sırası. Komutların 1, 2, 7 ve 32 worker'da aynı dünyayı vermesi. Rastgele işlemlerin basit bir referans modelle karşılaştırılması.
-  - **Kalabalık:** N = 1.000, 5.000 ve 10.000 için 1, 2, 7 ve 32 worker'da aynı durum özeti (5.000'de kenar tam hücre sınırına gelir). 60 karelik ısınmadan sonraki 300 karede 0 heap ayırma ve 0 commit. Basit, tek thread'li, ECS'siz bir referans uygulamayla bit bit aynı sonuç.
+  - **Kalabalık:** N = 1.000, 5.000 ve 10.000 için 1, 2, 7 ve 32 worker'da aynı durum özeti (5.000'de kenar tam hücre sınırına gelir). 60 karelik ısınmadan sonraki 300 karede 0 heap ayırma ve 0 commit. Basit, tek thread'li, ECS'siz bir referans uygulamayla bit bit aynı sonuç, 100.000 ajanda da. 1.000 ajanın 60 adım sonraki durum özeti her derleyicide `0x5277AE02A8B90280`.
 
 ## Ölçüm
 

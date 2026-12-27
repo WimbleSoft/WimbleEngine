@@ -18,6 +18,8 @@ TEST_CASE(ecs_entity_handles_go_stale) {
 
     table.release(first);
     REQUIRE(table.find(first) == nullptr);
+    // Sıradaki tutamaç henüz verilmedi.
+    REQUIRE(table.find(Entity{first.index, first.generation + 1}) == nullptr);
     REQUIRE(table.find(second) != nullptr);
     REQUIRE_EQ(table.alive_count(), 1);
 

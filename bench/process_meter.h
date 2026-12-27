@@ -13,7 +13,7 @@ namespace process_meter {
 // Sürecin bütün thread'lerinin toplam çevrimi, QueryProcessCycleTime.
 [[nodiscard]] std::uint64_t process_cycles();
 [[nodiscard]] std::uint64_t private_bytes();
-// Çağıran thread'i 200 ms meşgul eder: 20 ms'lik 10 pencerenin en yükseği.
+// Çağıran thread'i 200 ms meşgul eder: 1 ms'lik 200 pencerenin en yükseği.
 [[nodiscard]] std::uint64_t measure_cycles_per_second();
 
 } // namespace process_meter

@@ -11,6 +11,7 @@
 #include "wimble/memory/arena.h"
 #include "wimble/memory/block_pool.h"
 
+#include <atomic>
 #include <type_traits>
 
 namespace wimble {
@@ -98,33 +99,36 @@ public:
         ComponentMask required;
         ComponentMask excluded;
         (detail::Term<Terms>::add_to(required, excluded), ...);
-        return Query<Terms...>(find_or_create_query(required, excluded));
+        return Query<Terms...>(find_or_create_query(required, excluded), id_);
     }
 
     // Sistemlerin dışında dolaşma. function(const ChunkView&, Ts*...), sırayla sorgunun With ve Without dışındaki
-    // terimleri. Dolaşırken yapısal değişiklik WIMBLE_CHECK.
+    // terimleri. Dolaşırken yapısal değişiklik WIMBLE_CHECK. Yalnızca okuyan işler aynı anda dolaşabilir.
     template <class... Terms, class F>
     void for_each_chunk(const Query<Terms...>& query, const F& function) {
         WIMBLE_ASSERT(!running_, "systems iterate through SystemContext");
-        ++iterating_;
+        check_query(query);
+        iterating_.fetch_add(1, std::memory_order_relaxed);
         detail::visit_chunks(typename Query<Terms...>::Data{}, *query.state_, 0, detail::all_chunks, function);
-        --iterating_;
+        iterating_.fetch_sub(1, std::memory_order_relaxed);
     }
     // function(Entity, Ts&...)
     template <class... Terms, class F>
     void for_each(const Query<Terms...>& query, const F& function) {
         WIMBLE_ASSERT(!running_, "systems iterate through SystemContext");
-        ++iterating_;
+        check_query(query);
+        iterating_.fetch_add(1, std::memory_order_relaxed);
         detail::visit_rows(typename Query<Terms...>::Data{}, *query.state_, 0, detail::all_chunks, function);
-        --iterating_;
+        iterating_.fetch_sub(1, std::memory_order_relaxed);
     }
 
     // --- Kaynaklar ---
 
-    // name ve object dünya yaşadıkça geçerli kalmalı.
+    // name ve object dünya yaşadıkça geçerli kalmalı. Aynı nesne başka adla da gelse aynı kaynaktır: ilk kaydın
+    // indeksi döner ve ilk ad kalır. Yoksa onu yazan iki sistem çakışmıyor görünürdü.
     template <class T>
     [[nodiscard]] Resource<T> add_resource(const char* name, T& object) {
-        return {&object, add_resource_name(name)};
+        return {&object, find_or_add_resource(name, &object)};
     }
     [[nodiscard]] const char* resource_name(u32 index) const { return resource_names_[index]; }
 
@@ -146,9 +150,13 @@ private:
     void add_component(Entity entity, u32 component, const void* value);
     void remove_component(Entity entity, u32 component);
     [[nodiscard]] const QueryState* find_or_create_query(const ComponentMask& required, const ComponentMask& excluded);
-    [[nodiscard]] u32 add_resource_name(const char* name);
+    [[nodiscard]] u32 find_or_add_resource(const char* name, const void* object);
 
     void check_unlocked(const char* action) const;
+    template <class... Terms>
+    void check_query(const Query<Terms...>& query) const {
+        WIMBLE_ASSERT(query.world_ == id_, "query belongs to another world");
+    }
     [[nodiscard]] Archetype& find_or_create_archetype(const ComponentMask& mask);
     [[nodiscard]] RowPosition append_row(Archetype& archetype, Entity entity);
     void remove_row(Archetype& archetype, RowPosition position);
@@ -184,9 +192,11 @@ private:
     QueryState* queries_ = nullptr;
 
     const char* resource_names_[max_resources] = {};
+    const void* resource_objects_[max_resources] = {};
     u32 resource_count_ = 0;
 
-    u32 iterating_ = 0;
+    u64 id_ = 0; // her init'te yeni, süreçte tek; kurulu değilken 0
+    std::atomic<u32> iterating_{0}; // süren dolaşmalar, birden çok işten gelebilir
     bool running_ = false; // Schedule::update sistemleri çalıştırırken
 };
 

@@ -7,9 +7,9 @@
 namespace wimble {
 
 struct EntityRecord {
-    u32 generation; // boş yuvada bir sonraki tutamacın nesli, emekli yuvada 0
+    u32 generation; // boş ve emekli yuvada 0: verilmemiş tutamaç geçerli görünmez
     u32 archetype;
-    u32 chunk;
+    u32 chunk; // boş yuvada bir sonraki tutamacın nesli
     u32 row; // boş yuvada sonraki boş yuva
 };
 

@@ -104,20 +104,20 @@ public:
     // function(const ChunkView&, Ts*...)
     template <class... Terms, class F>
     void for_each_chunk(const Query<Terms...>& query, const F& function) const {
-        check_access(typename Query<Terms...>::Data{});
+        check_access(query);
         detail::visit_chunks(typename Query<Terms...>::Data{}, *query.state_, 0, detail::all_chunks, function);
     }
     // function(Entity, Ts&...)
     template <class... Terms, class F>
     void for_each(const Query<Terms...>& query, const F& function) const {
-        check_access(typename Query<Terms...>::Data{});
+        check_access(query);
         detail::visit_rows(typename Query<Terms...>::Data{}, *query.state_, 0, detail::all_chunks, function);
     }
     // Sorgunun index. chunk'ı, for_each_chunk ile aynı imza. index < query.chunk_count().
     template <class... Terms, class F>
     void visit_chunk(const Query<Terms...>& query, usize index, const F& function) const {
+        check_access(query);
         WIMBLE_ASSERT(index < query.chunk_count());
-        check_access(typename Query<Terms...>::Data{});
         detail::visit_chunks(typename Query<Terms...>::Data{}, *query.state_, index, index + 1, function);
     }
 
@@ -138,7 +138,7 @@ public:
     // function(const ChunkView&, Ts*..., Commands&). grain chunk sayısıdır.
     template <class... Terms, class F>
     void parallel_for_each_chunk(const Query<Terms...>& query, usize grain, const F& function) {
-        check_access(typename Query<Terms...>::Data{});
+        check_access(query);
         const QueryState* const state = query.state_;
         parallel_for(query.chunk_count(), grain, [state, &function](usize begin, usize end, Commands& commands) {
             detail::visit_chunks(typename Query<Terms...>::Data{}, *state, begin, end,
@@ -150,7 +150,7 @@ public:
     // function(Entity, Ts&..., Commands&). grain yine chunk sayısıdır.
     template <class... Terms, class F>
     void parallel_for_each(const Query<Terms...>& query, usize grain, const F& function) {
-        check_access(typename Query<Terms...>::Data{});
+        check_access(query);
         const QueryState* const state = query.state_;
         parallel_for(query.chunk_count(), grain, [state, &function](usize begin, usize end, Commands& commands) {
             detail::visit_rows(typename Query<Terms...>::Data{}, *state, begin, end,
@@ -197,8 +197,14 @@ private:
 
     void run_parts(usize count, usize grain, PartFunction function, const void* body);
 
+    // Her dolaşma buradan geçer: sorgu bu dünyanın mı, bileşenleri bildirilmiş mi.
+    template <class... Terms>
+    void check_access(const Query<Terms...>& query) const {
+        world_->check_query(query);
+        check_components(typename Query<Terms...>::Data{});
+    }
     template <class... Ts>
-    void check_access(detail::TypeList<Ts...>) const {
+    void check_components(detail::TypeList<Ts...>) const {
         (check_component<Ts>(), ...);
     }
     template <class T>
@@ -263,6 +269,7 @@ public:
 private:
     [[nodiscard]] void* allocate(usize bytes, usize alignment);
     SystemId add(const char* name, const SystemAccess& access, detail::SystemFunction function, const void* body);
+    void init_command_arena(Arena& arena) const;
     void run_system(detail::SystemRecord& system, u32 worker);
     void apply_commands();
     void apply(detail::CommandHeader& header);
@@ -273,6 +280,7 @@ private:
     TaskGraph graph_;
     detail::SystemRecord* systems_ = nullptr;
     detail::WorkerCommands* workers_ = nullptr;
+    usize command_commit_ = 0; // worker başına başlangıç boyu
     u32 worker_count_ = 0;
     u32 system_count_ = 0;
     u32 max_systems_ = 0;
