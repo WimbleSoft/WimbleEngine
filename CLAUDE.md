@@ -5,7 +5,7 @@ Sıfırdan yazılan, üretim seviyesinde bir 3D oyun motoru. Bu dosya 27 Aralık
 ## Durum
 
 - 27 Aralık 2026: Fatih C++'ı seçti, 1. aşama bitti. Ne elde edildiği, ne harcandığı ve bilinen sınırlar: `docs/asama-1-sonuc.md`. Kodun uyduğu sözleşme: `docs/asama-1.md`.
-- Kod `claude/stage-1` dalında, `main`'e henüz birleştirilmedi.
+- 1. aşamanın kodu `main` dalında.
 - 2. aşama onaylanmadı. Yeni bir aşamaya Fatih "başla" demeden geçme.
 - Bir program ya da kütüphane indirmeden önce Fatih'e sor.
 - Kurulu: Visual Studio 2026 C++ (MSVC 14.52), Windows SDK 10.0.26100, Git. CMake 4.3 ve Ninja Visual Studio'nun içinde, PATH'te değil. Kurulu değil: Vulkan SDK (2. aşamada gerekecek).
