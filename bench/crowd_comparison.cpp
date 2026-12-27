@@ -4,6 +4,7 @@
 #include "crowd/state.h"
 #include "process_meter.h"
 #include "wimble/core/assert.h"
+#include "wimble/core/config.h"
 #include "wimble/core/file.h"
 #include "wimble/core/log.h"
 #include "wimble/core/platform.h"
@@ -24,6 +25,7 @@ namespace {
 constexpr u32 warmup_steps = 60;
 constexpr u32 last_step = 360;
 constexpr u64 time_limit_ns = 60'000'000'000;
+constexpr u64 frame_ns = 1'000'000'000 / 60;
 
 // 1 ile limit arasında bir sayı değilse 0.
 u32 parse_count(const char* text, u32 limit) {
@@ -58,6 +60,7 @@ int run_crowd(int argc, char** argv) {
     u32 threads = 0;
     const char* result_path = nullptr;
     const char* state_path = nullptr;
+    bool paced = false;
     bool known = argc % 2 == 0;
     for (int i = 0; known && i < argc; i += 2) {
         const std::string_view name = argv[i];
@@ -70,12 +73,15 @@ int run_crowd(int argc, char** argv) {
             result_path = value;
         } else if (name == "--state") {
             state_path = value;
+        } else if (name == "--pace") {
+            paced = std::string_view(value) == "60";
+            known = paced;
         } else {
             known = false;
         }
     }
     if (!known || agents == 0 || threads == 0 || result_path == nullptr || state_path == nullptr) {
-        log_error("usage: wimble_bench --crowd --agents N --threads T --out <json> --state <bin>");
+        log_error("usage: wimble_bench --crowd --agents N --threads T --out <json> --state <bin> [--pace 60]");
         return 2;
     }
 
@@ -106,7 +112,13 @@ int run_crowd(int argc, char** argv) {
     }
 
     const u64 cycles_before = process_meter::process_cycles();
+    u64 next_frame = process_meter::now_ns();
     while (steps_done < last_step && process_meter::now_ns() < deadline) {
+        // Oyundaki gibi: adımlar arasında worker'lar uyur, süreye uyanmaları da girer.
+        while (paced && process_meter::now_ns() < next_frame) {
+            cpu_relax();
+        }
+        next_frame += frame_ns;
         const u64 start = process_meter::now_ns();
         simulation.step();
         step_ns.push_back(process_meter::now_ns() - start);
@@ -126,7 +138,10 @@ int run_crowd(int argc, char** argv) {
     text += "  \"threads\": " + std::to_string(threads) + ",\n";
     text += "  \"warmup_steps\": " + std::to_string(warmup_steps) + ",\n";
     text += "  \"steps_done\": " + std::to_string(steps_done) + ",\n";
-    text += "  \"cpu_cycles\": " + std::to_string(cycles_after - cycles_before) + ",\n";
+    // Tempolu ölçümde beklemenin kendisi de işlemciyi kullanır, sayı anlamsız olur.
+    if (!paced) {
+        text += "  \"cpu_cycles\": " + std::to_string(cycles_after - cycles_before) + ",\n";
+    }
     text += "  \"cycles_per_second\": " + std::to_string(cycles_per_second) + ",\n";
     text += "  \"private_base_bytes\": " + std::to_string(private_base) + ",\n";
     text += "  \"private_end_bytes\": " + std::to_string(private_end) + ",\n";

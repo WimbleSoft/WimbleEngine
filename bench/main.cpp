@@ -43,7 +43,7 @@ int main(int argc, char** argv) {
             json_path = argv[++i];
         } else {
             log_error("usage: wimble_bench [--filter name] [--json file]\n"
-                      "       wimble_bench --crowd --agents N --threads T --out <json> --state <bin>\n"
+                      "       wimble_bench --crowd --agents N --threads T --out <json> --state <bin> [--pace 60]\n"
                       "       wimble_bench --crowd-compare <a.bin> <b.bin>");
             return 2;
         }

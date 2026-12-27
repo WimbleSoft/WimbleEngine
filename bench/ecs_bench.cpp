@@ -1,6 +1,7 @@
 #include "bench.h"
 #include "wimble/core/assert.h"
 #include "wimble/core/platform.h"
+#include "wimble/ecs/schedule.h"
 #include "wimble/ecs/world.h"
 #include "wimble/jobs/job_system.h"
 #include "wimble/memory/arena.h"
@@ -138,4 +139,84 @@ WIMBLE_BENCHMARK(ecs_iterate, {.count = 10'000}, {.count = 100'000}, {.count = 1
     state.set_field("entities_per_chunk", static_cast<double>(world.archetypes()[0]->capacity));
     state.set_samples(std::move(ecs_samples), count * repeats);
     state.set_worker_masks({system.worker_mask(0)});
+}
+
+// Aynı döngü çok çekirdekte. Düz dizi, ECS'in parçalarıyla aynı büyüklükte parçalara bölünür, ikisi dönüşümlü ölçülür.
+WIMBLE_BENCHMARK(ecs_iterate_parallel, {.count = 100'000, .workers = 8}, {.count = 100'000, .workers = 16},
+                 {.count = 100'000, .workers = 32}, {.count = 1'000'000, .workers = 8},
+                 {.count = 1'000'000, .workers = 16}, {.count = 1'000'000, .workers = 32}) {
+    constexpr float dt = 1.0f / 60.0f;
+    constexpr usize warmup = 10;
+    constexpr usize sample_count = 300;
+    constexpr double sample_ns = 3e5;
+
+    JobSystem system;
+    system.init({.worker_count = state.workers()});
+    const usize count = state.count();
+    register_component<Position>("position");
+    register_component<Velocity>("velocity");
+    World world;
+    world.init();
+    const auto moving = world.query<Position, const Velocity>();
+    Arena arena;
+    WIMBLE_CHECK(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 64 * mib}));
+    Position* const positions = static_cast<Position*>(arena.alloc(count * sizeof(Position), 64));
+    Velocity* const velocities = static_cast<Velocity*>(arena.alloc(count * sizeof(Velocity), 64));
+    WIMBLE_CHECK(positions != nullptr && velocities != nullptr);
+    for (usize i = 0; i < count; ++i) {
+        positions[i] = {0.0f, 0.0f};
+        velocities[i] = {1.0f, 2.0f};
+        world.create_entity(positions[i], velocities[i]);
+    }
+
+    const usize capacity = world.archetypes()[0]->capacity;
+    const usize grain = std::max<usize>(1, moving.chunk_count() / (usize{4} * state.workers()));
+
+    // Motorun kendi yolu: her geçiş sorgudan başlar. Zamanlayıcının güncelleme maliyeti geçişlere bölünür.
+    u64 passes = 1;
+    Schedule schedule;
+    schedule.init(world, system);
+    schedule.add_system("integrate", SystemAccess{}.read<Velocity>().write<Position>(),
+                        [&moving, &passes, grain](SystemContext& context) {
+                            const Kernel kernel = g_kernel;
+                            for (u64 pass = 0; pass < passes; ++pass) {
+                                context.parallel_for_each_chunk(
+                                    moving, grain,
+                                    [kernel](const ChunkView& chunk, Position* rows, const Velocity* row_velocities,
+                                             Commands&) { kernel(rows, row_velocities, chunk.count, dt); });
+                            }
+                        });
+    schedule.build();
+    const auto run_ecs = [&schedule] { schedule.update(); };
+    const auto run_baseline = [&system, positions, velocities, count, grain, capacity] {
+        const Kernel kernel = g_kernel;
+        system.parallel_for(count, grain * capacity, [positions, velocities, kernel](usize begin, usize end, u32) {
+            kernel(positions + begin, velocities + begin, end - begin, dt);
+        });
+    };
+
+    const double call_ns = time_calls(10, run_baseline) / 10.0;
+    const u64 repeats = std::max<u64>(1, static_cast<u64>(sample_ns / std::max(call_ns, 1.0)));
+    passes = repeats;
+    std::vector<double> ecs_samples;
+    std::vector<double> baseline_samples;
+    for (usize sample = 0; sample < warmup + sample_count; ++sample) {
+        const double early = sample % 2 == 0 ? time_calls(1, run_ecs) : 0.0;
+        const double baseline_ns = time_calls(repeats, run_baseline);
+        const double ecs_ns = sample % 2 == 0 ? early : time_calls(1, run_ecs);
+        if (sample >= warmup) {
+            ecs_samples.push_back(ecs_ns);
+            baseline_samples.push_back(baseline_ns);
+        }
+    }
+    bench::keep(positions[0]);
+
+    state.set_field("ratio_median", median_of(ecs_samples) / median_of(baseline_samples));
+    state.set_field("baseline_median_ns", median_of(baseline_samples) / static_cast<double>(count * repeats));
+    state.set_samples(std::move(ecs_samples), count * repeats);
+    std::vector<u64> masks;
+    for (u32 worker = 0; worker < system.worker_count(); ++worker) {
+        masks.push_back(system.worker_mask(worker));
+    }
+    state.set_worker_masks(std::move(masks));
 }

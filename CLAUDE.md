@@ -10,6 +10,7 @@ Sıfırdan yazılan, üretim seviyesinde bir 3D oyun motoru. Bu dosya 27 Aralık
 - Bir program ya da kütüphane indirmeden önce Fatih'e sor.
 - Kurulu: Visual Studio 2026 C++ (MSVC 14.52), Windows SDK 10.0.26100, Git. CMake 4.3 ve Ninja Visual Studio'nun içinde, PATH'te değil. Kurulu değil: Vulkan SDK (2. aşamada gerekecek).
 - `.tools/` (git'e girmez): Godot 4.8, dışa aktarma şablonu ve godot-cpp. Yalnızca `bench/godot/run.ps1` kullanıyor.
+- Unreal Engine 5.9 `D:\Epic Games\UE_5.9` klasöründe kurulu. `bench/unreal/run.ps1` onunla aynı kalabalığı ve hafif döngüyü ölçer, sonuç: `docs/unreal-karsilastirma.md`.
 - Derleme ve test: `tools/build.ps1 -Preset release -Test`. Diğer preset'ler `debug`, `asan`, `stress`.
 
 ## Fatih'in kararları

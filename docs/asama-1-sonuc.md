@@ -46,7 +46,7 @@ Ryzen 9 9950X3D, Windows 11, MSVC 14.52, `release`. Ölçüm sırasında makined
 
 **ECS neden tutmadı:** 16 KB'lık bir chunk'a 680 satır sığıyor, işlemci her chunk'ta dizileri okumaya baştan başlıyor. Fark 100.000 entity'de yaklaşık 2 mikrosaniye. 32 KB'lık chunk %6-10, 64 KB'lık chunk %5-9 geride kaldı. Büyük chunk az entity'li archetype'larda bellek harcar, bu yüzden boyut değiştirilmedi.
 
-**Çok çekirdekte fark kalmıyor.** Aynı döngü 8, 16 ve 32 worker'a dağıtılınca ECS'in süresi, aynı büyüklükte parçalara bölünen düz diziye göre 100.000 entity'de %6 kısa, 1.000.000 entity'de %1-2 uzun (üç turun ortancası). Bu kadar hafif bir döngüde süreyi dağıtma maliyeti ve bellek belirliyor.
+**Çok çekirdekte fark küçülüyor.** Aynı döngü 8, 16 ve 32 worker'a dağıtılınca ECS, aynı büyüklükte parçalara bölünen düz dizinin 100.000 entity'de en çok %2 gerisinde. 1.000.000 entity'de 8 worker'da %10, 16'da %5 geride, 32'de eşit (beş turun ortancası). Bu kadar hafif bir döngüde süreyi dağıtma maliyeti ve bellek belirliyor. İlk ölçümde blok listesi önceden hazırlanmıştı ve ECS'in sorgu yolu atlanıyordu, bu sayılar düzeltilmiş ölçümün. Unreal'daki karşılığı: [unreal-karsilastirma.md](unreal-karsilastirma.md).
 
 Kalabalık örneği 16, 32 ve 64 KB'lık chunk'larla, adım süresi milisaniye, beş turun ortancası:
 
