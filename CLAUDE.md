@@ -25,6 +25,7 @@ Sıfırdan yazılan, üretim seviyesinde bir 3D oyun motoru. Bu dosya 27 Aralık
 - Yalnızca oyun motoru. Film, archviz gibi oyun dışı kullanımlar için özellik eklenmez (27 Aralık).
 - Büyük ölçekli oyunlarda en az 60 fps hedeflenir (27 Aralık).
 - Gelecek konsol nesline ve ARM işlemcilere hazır olunacak (27 Aralık).
+- Oyun verisi 16 KB'lık bloklarla ECS'te durur. Oyuncu, boss, kapı gibi tekil nesneler için üstünde bir actor katmanı olur (27 Aralık).
 - Kod, derleme, test ve çalıştırma Fatih'in Windows makinesinde yapılacak. Bulut oturumu kullanma.
 - Ultra aboneliğiyle gelen aylık 200 $ API kredisi bu projede kullanılacak.
 
@@ -40,7 +41,8 @@ Bunları Claude önerdi, Fatih henüz onaylamadı. Varsayılan alınıyorlar, 27
 ## Mimari ilkeler (öneri)
 
 - **CPU:** Simülasyon baştan bütün çekirdeklere dağıtılır, tek bir oyun thread'i olmaz.
-- **Veri:** ECS, struct-of-arrays, önbellek dostu erişim.
+- **Veri:** ECS, struct-of-arrays, önbellek dostu erişim. Blok boyutu 3. aşamanın sahnesinde 4 ve 7 çekirdekle yeniden ölçülür. ECS'in düz diziye göre kaybı karenin %1'ini aşarsa karar yeniden açılır.
+- **Actor katmanı:** Actor kendi verisini tutmaz, ECS'teki entity'ye erişen ince bir arayüzdür, yani eşitlenecek ikinci kopya olmaz. Mermi, kalabalık ve trafik gibi çok sayıdaki nesneler doğrudan ECS sistemleriyle yazılır. Actor başına maliyet yazılınca ölçülür. Unreal'da nesne başına bir actor'ın maliyeti: `docs/unreal-karsilastirma.md`.
 - **RAM:** Her sistemin sabit bütçesi olur. Kare içinde heap'ten bellek ayrılmaz, arena ve havuz kullanılır. Dünya parça parça yüklenir.
 - **GPU:** Render graph, bindless kaynaklar, önceden oluşturulmuş PSO'lar, build sırasında HLSL'den derlenmiş shader'lar.
 - **Aydınlatma:** Radiance cache ve donanım ray tracing, az ışın, düşük çözünürlükte toplama. Kaliteyi ölçmek için ayrıca yavaş ama doğru bir referans path tracer.
@@ -72,7 +74,7 @@ Donanım bilgisi ve kaynaklar "Referans sayılar" bölümünde. PS6 rakamları s
 |---|---|---|---|
 | 1 (bitti) | Bellek, job system, ECS, Godot ile karşılaştırma | Tahmin aynı gün, gerçek 5 saat 45 dakika | Tahmin 5-18 $, gerçek 24 $ kredi ve plan limitinden 260 $'lık token |
 | 2 | Pencere, grafik arayüzü, Vulkan ve DX12 ile ilk görüntü | Birkaç akşam | 10-35 $ |
-| 3 | Açık dünya demosu: dünya yükleme, kalabalık, animasyon, fizik, aydınlatma | 1-2 ay | 50-175 $ |
+| 3 | Açık dünya demosu: actor katmanı, dünya yükleme, kalabalık, animasyon, fizik, aydınlatma | 1-2 ay | 50-175 $ |
 | 4 | Üretim seviyesi: editör, asset pipeline, farklı ekran kartları, optimizasyon | En az bir yıl | 200-1.050 $ |
 | 5 | PlayStation ve Xbox | Sony ve Microsoft onayına bağlı | Tahmin yok |
 
