@@ -1,0 +1,8 @@
+[configuration]
+
+entry_symbol = "crowd_bench_init"
+compatibility_minimum = "4.8"
+
+[libraries]
+
+windows.x86_64 = "res://bin/crowd_bench.dll"
