@@ -483,9 +483,9 @@ TEST_CASE(gpu_full_upload_region_stops) {
 
 #if defined(WIMBLE_ASSERTS)
 
-CHILD_CASE(gpu_dx12_stale_handle) {
+static void use_stale_handle(gpu::Api api) {
     gpu::DeviceOwner device;
-    REQUIRE(device.init({.api = gpu::Api::dx12}));
+    REQUIRE(device.init({.api = api}));
     const gpu::BufferHandle old = device->create_buffer({.bytes = 64});
     device->destroy(old);
     device->wait_idle();
@@ -495,8 +495,17 @@ CHILD_CASE(gpu_dx12_stale_handle) {
     (void)device->shader_index(old);
 }
 
+CHILD_CASE(gpu_dx12_stale_handle) {
+    use_stale_handle(gpu::Api::dx12);
+}
+
+CHILD_CASE(gpu_vulkan_stale_handle) {
+    use_stale_handle(gpu::Api::vulkan);
+}
+
 TEST_CASE(gpu_stale_handle_stops) {
     test::require_child_stops("gpu_dx12_stale_handle", "stale gpu handle");
+    test::require_child_stops("gpu_vulkan_stale_handle", "stale gpu handle");
 }
 
 #endif

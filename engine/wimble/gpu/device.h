@@ -69,7 +69,7 @@ public:
     [[nodiscard]] virtual const void* readback_data(BufferHandle buffer) const = 0;
 
     // Açık karede, her thread'den. Bellek o kare için geçerlidir. alignment ikinin kuvveti, en çok 64 KB.
-    // Bölge dolarsa WIMBLE_CHECK.
+    // Buffer içi konum ona hizalıdır, işaretçi ise yalnızca 64 bayta kadar. Bölge dolarsa WIMBLE_CHECK.
     [[nodiscard]] virtual UploadAllocation allocate_upload(usize bytes, usize alignment = 16) = 0;
 
     // En eski kare GPU'da bitene kadar bekler.

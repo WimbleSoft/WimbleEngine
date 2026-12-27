@@ -9,7 +9,7 @@
 namespace wimble::test {
 
 // Bütün GPU testleri bu listede döner.
-inline constexpr gpu::Api gpu_apis[] = {gpu::Api::dx12};
+inline constexpr gpu::Api gpu_apis[] = {gpu::Api::dx12, gpu::Api::vulkan};
 
 // Test boyunca açık bir aygıt. Çıkışta doğrulama katmanının sustuğunu da denetler.
 class GpuScope {

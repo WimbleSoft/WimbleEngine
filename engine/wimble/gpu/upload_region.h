@@ -11,7 +11,8 @@ namespace wimble::gpu {
 
 struct UploadBuffer {
     BufferHandle buffer;
-    u8* data = nullptr; // sürekli eşlenmiş, en az 64 KB hizalı
+    // Sürekli eşlenmiş. DX12'de 64 KB hizalı, Vulkan yalnızca 64 baytı garanti eder.
+    u8* data = nullptr;
 };
 
 class UploadRegion {
