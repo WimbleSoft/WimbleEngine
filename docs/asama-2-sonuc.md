@@ -40,7 +40,9 @@ Ek ölçümler:
 - Üçgen ve kalabalık iki kartta da iki API ile çiziliyor.
 - Gerçek pencere: art arda boyutlandırma, büyütme, küçültme (CPU kullanımı sıfır), F10, Esc ve kapatma. Doğrulama mesajı yok.
 
-Denenmeyenler: ARM64 derlemesi (derleyici kurulu değil), Alt+Boşluk menüsü gerçek tuşla, farklı DPI'lı iki ekran arasında taşıma, aygıt kaybı.
+- ARM64: motor, testler, ölçüm programı ve görüntüleyici `arm64` preset'iyle ilk seferde uyarısız derlendi. Makine x64 olduğu için hiçbiri çalıştırılmadı.
+
+Denenmeyenler: ARM64 programlarının çalışması ve hızı, Alt+Boşluk menüsü gerçek tuşla, farklı DPI'lı iki ekran arasında taşıma, aygıt kaybı.
 
 ## Worker yerleşimi
 

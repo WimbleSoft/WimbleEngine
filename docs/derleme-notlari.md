@@ -69,6 +69,7 @@ Araçlar: cl 19.52.37032 (MSVC 14.52.37025), CMake 4.3.1, Ninja 1.13.2, Windows 
   [[vk::binding(1, 0)]] Texture2D<float4> g_textures[] : register(t0, space2);
   [[vk::binding(2, 0)]] SamplerState g_samplers[] : register(s0, space0);
   ```
+- **ARM64:** `tools/build.ps1 -Preset arm64`, yalnızca derler. Çekirdek sayısını sınırlamak için önce `$env:CMAKE_BUILD_PARALLEL_LEVEL = 4`, 4 çekirdekle 27 saniye sürdü. Derleyici Build Tools'a `setup.exe modify --add Microsoft.VisualStudio.Component.VC.Tools.ARM64 --quiet --norestart --noUpdateInstaller` ile kuruldu.
 - **Yeni derlenen program dosyası 2,5-3 dakika okunamıyor.** Çalıştırmak beklemiyor, ama dosyayı okumak isteyen herkes bekliyor. DX12 debug layer yüklenirken programın kendi dosyasını okuduğu için denetimli derlemeler ilk açılışta takılıyor, süreç o sırada kapatılamıyor ve sonraki link LNK1104 veriyor. Hemen çalıştırılan üç denemenin üçü takıldı, önce dosyanın okunduğu iki denemenin ikisi de takılmadı. Olası neden virüs taraması, kanıtlanmadı. `build.ps1 -Test` bu yüzden testlerden önce dosyaları bir kez okur. Elle derleyip hemen çalıştırıyorsan bekle.
 - `.tools/ref/` (git'e girmez): `d3d12.h`, `d3d12sdklayers.h`, `dxgi*.h`, `vulkan_core.h`, `vulkan_win32.h` kopyaları. Yalnızca okumak için, derlemeye girmez. Glob göstermez, yolu doğrudan ver. İmza ve alan adından emin değilsen buradan bak.
 
