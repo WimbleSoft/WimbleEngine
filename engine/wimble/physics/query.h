@@ -57,7 +57,7 @@ struct Hit {
     DVec3 position{}; // değilen şeklin yüzeyinde
     Vec3 normal{}; // değilen şekilden dışarı
     f32 distance = 0.0f; // başlangıçtan, süpürmede şeklin kökünün aldığı yol
-    u8 material = 0; // Material::id ya da arazi hücresininki
+    u8 material = 0; // değilen üçgenin, hücrenin ya da şeklin malzemesi
     bool hit = false;
 };
 

@@ -53,6 +53,7 @@ struct HullContact {
     f32 separation; // seçilen eksende
     u32 point_count;
     HullContactPoint points[4];
+    u32 triangles[4]; // noktanın üçgeni, yalnızca collide_mesh ve collide_terrain yazar
 };
 
 // contact_margin'e kadar temas kurar.

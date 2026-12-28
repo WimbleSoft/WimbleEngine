@@ -1,5 +1,7 @@
 #include "wimble/physics/solver_contact.h"
 
+#include "wimble/physics/material.h"
+
 #include <cstddef>
 
 namespace wimble::physics {
@@ -14,8 +16,6 @@ constexpr usize impulse_at = offsetof(ManifoldPoint, normal_impulse) / sizeof(f3
 constexpr usize normal_at = offsetof(Manifold, normal) / sizeof(f32);
 constexpr usize friction_impulse_at = offsetof(Manifold, friction_impulse) / sizeof(f32);
 constexpr usize twist_impulse_at = offsetof(Manifold, twist_impulse) / sizeof(f32);
-constexpr usize friction_at = offsetof(Manifold, friction) / sizeof(f32);
-constexpr usize restitution_at = offsetof(Manifold, restitution) / sizeof(f32);
 static_assert(offsetof(BodyRecord, rotation) == 6 * sizeof(f32));
 static_assert(offsetof(BodyRecord, velocity) == 10 * sizeof(f32));
 
@@ -67,6 +67,76 @@ RecordMotion<W> load_velocity(const BodyRecord* const (&records)[8]) {
     return {{rows[2], rows[3], rows[4]}, {rows[5], rows[6], rows[7]}};
 }
 
+// Aynı iki malzeme çoğunlukla art arda gelir, karekök bir kez alınır.
+class MaterialMixer {
+public:
+    explicit MaterialMixer(const Material* materials)
+        : materials_(materials), mixed_(combine(materials[0], materials[0])) {}
+
+    [[nodiscard]] SurfaceMaterial mix(u8 a, u8 b) {
+        if (a != a_ || b != b_) {
+            a_ = a;
+            b_ = b;
+            mixed_ = combine(materials_[a], materials_[b]);
+        }
+        return mixed_;
+    }
+
+private:
+    const Material* materials_;
+    SurfaceMaterial mixed_;
+    u8 a_ = 0;
+    u8 b_ = 0;
+};
+
+// Sekiz yüzeyin katsayıları, nokta başına.
+struct PointMaterials {
+    alignas(simd_alignment) f32 friction[4][8];
+    alignas(simd_alignment) f32 restitution[4][8];
+    bool has_border; // bir yüzeyin noktaları farklı malzemelerde, değilse yalnızca ilk satırlar yazılıdır
+};
+
+// used'dan sonraki şeritler boştur.
+void load_materials(MaterialMixer& mixer, const Manifold* const (&manifolds)[8], u32 used, PointMaterials& out) {
+    out.has_border = false;
+    for (u32 lane = 0; lane < 8; ++lane) {
+        const Manifold& manifold = *manifolds[lane];
+        const SurfaceMaterial first =
+            lane < used ? mixer.mix(manifold.materials_a[0], manifold.material_b) : SurfaceMaterial{0.0f, 0.0f};
+        out.friction[0][lane] = first.friction;
+        out.restitution[0][lane] = first.restitution;
+        for (const u8 material : manifold.materials_a) {
+            out.has_border = out.has_border || material != manifold.materials_a[0];
+        }
+    }
+    if (!out.has_border) {
+        return;
+    }
+    for (u32 k = 1; k < 4; ++k) {
+        for (u32 lane = 0; lane < 8; ++lane) {
+            const Manifold& manifold = *manifolds[lane];
+            const SurfaceMaterial point =
+                lane < used ? mixer.mix(manifold.materials_a[k], manifold.material_b) : SurfaceMaterial{0.0f, 0.0f};
+            out.friction[k][lane] = point.friction;
+            out.restitution[k][lane] = point.restitution;
+        }
+    }
+}
+
+// İlk noktaya göre farkların toplamı: tek malzemeli yüzeyin katsayısı, ağırlıkların toplamı tam 1 olmasa da değişmez.
+template <class W>
+W weigh(const f32 (&values)[4][8], const W (&weights)[4], bool has_border) {
+    const W first = load_aligned<W>(values[0]);
+    if (!has_border) {
+        return first;
+    }
+    W sum = first;
+    for (u32 k = 1; k < 4; ++k) {
+        sum = fma(weights[k], load_aligned<W>(values[k]) - first, sum);
+    }
+    return max(sum, splat<W>(0.0f));
+}
+
 // Birden çok yuvada geçen gövdeleri bulur ve parçalarının kütlesine göre ters kütleleri büyütür.
 template <class W>
 void split_repeated_bodies(ContactBatch<W>& batch) {
@@ -105,6 +175,8 @@ void prepare_contacts(const ContactSources& sources, const ContactSet& contacts,
     const W zero = splat<W>(0.0f);
     const W one = splat<W>(1.0f);
     const W half = splat<W>(0.5f);
+    MaterialMixer mixer(sources.materials);
+    PointMaterials materials;
     for (u32 i = begin; i < end; ++i) {
         ContactBatch<W>& batch = batches[i];
         const Manifold* manifolds[8];
@@ -240,7 +312,8 @@ void prepare_contacts(const ContactSources& sources, const ContactSet& contacts,
             const Vec3W<W> away = r_a[k] - batch.center_a;
             spread = fma(weights[k], dot(away, away), spread);
         }
-        batch.friction = field(friction_at);
+        load_materials(mixer, manifolds, color.count - i * 8, materials);
+        batch.friction = weigh<W>(materials.friction, weights, materials.has_border);
         batch.twist_limit = batch.friction * sqrt(spread);
         batch.twist_mass = inverse_or_zero(dot(normal, batch.inverse_inertia_a * normal) +
                                            dot(normal, batch.inverse_inertia_b * normal));
@@ -266,7 +339,7 @@ void prepare_contacts(const ContactSources& sources, const ContactSet& contacts,
 
         // --- Sekme ---
 
-        batch.restitution = field(restitution_at);
+        batch.restitution = weigh<W>(materials.restitution, weights, materials.has_border);
         batch.bouncy_lanes = static_cast<u8>(bits(less(zero, batch.restitution)));
         if (batch.bouncy_lanes != 0) {
             const RecordMotion<W> a = load_velocity<W>(records_a);

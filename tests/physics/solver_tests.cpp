@@ -17,7 +17,7 @@ namespace {
 constexpr Vec3 z_axis{0.0f, 0.0f, 1.0f};
 
 BodyId add_with_material(World& world, const Hull& hull, BodyType type, const DVec3& position, const Quat& rotation,
-                         const Material& material, f32 density = 1000.0f, const Vec3& velocity = {}) {
+                         u8 material, f32 density = 1000.0f, const Vec3& velocity = {}) {
     ShapeDesc shape;
     shape.hull = &hull;
     shape.material = material;
@@ -72,7 +72,8 @@ f64 slide_distance(f32 degrees, u32 steps, bool along_z) {
     const f32 angle = degrees * 0.0174532925f;
     const Quat slope = along_z ? test::rotation_about({1.0f, 0.0f, 0.0f}, angle) : test::rotation_about(z_axis, -angle);
     const Vec3 downhill = along_z ? z_axis : Vec3{1.0f, 0.0f, 0.0f};
-    const Material material{.friction = 0.5f};
+    constexpr u8 material = 1;
+    world.set_material(material, {.friction = 0.5f});
     add_with_material(world, ground, BodyType::fixed, {}, slope, material);
     const DVec3 start = DVec3{} + rotate(slope, downhill * -10.0f + Vec3{0.0f, 0.75f, 0.0f});
     const BodyId id = add_with_material(world, box, BodyType::dynamic, start, slope, material);
@@ -141,10 +142,11 @@ TEST_CASE(slipped_contact_keeps_angular_momentum) {
     // uygulansaydı impuls * 15 mm kadar açısal momentum doğardı.
     const Hull box = make_box({0.08f, 0.08f, 0.08f});
     const MassProperties mass = box_mass(box);
-    const Material smooth{.friction = 0.0f};
+    constexpr u8 smooth = 1;
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
     World world;
     world.init(weightless());
+    world.set_material(smooth, {.friction = 0.0f});
     const std::vector<BodyId> bodies{
         add_with_material(world, box, BodyType::dynamic, {}, test::no_rotation, smooth),
         add_with_material(world, box, BodyType::dynamic, {0.0, 0.16, 0.0}, test::no_rotation, smooth, 1000.0f,
@@ -284,7 +286,8 @@ TEST_CASE(restitution) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
     World world;
     world.init(test::small_world());
-    const Material bouncy{.friction = 0.6f, .restitution = 0.5f};
+    constexpr u8 bouncy = 1;
+    world.set_material(bouncy, {.friction = 0.6f, .restitution = 0.5f});
     add_with_material(world, ground, BodyType::fixed, {0.0, -0.5, 0.0}, test::no_rotation, {});
     const BodyId id = add_with_material(world, box, BodyType::dynamic, {0.0, 1.5, 0.0}, test::no_rotation, bouncy);
     bool landed = false;

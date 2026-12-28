@@ -29,10 +29,19 @@ struct BodyId {
 enum class BodyType : u8 { fixed, kinematic, dynamic };
 enum class ShapeType : u8 { sphere, capsule, hull, mesh, terrain }; // terrain yalnızca karonun içinde, gövdeye verilmez
 
+inline constexpr u32 max_materials = 255; // numaralar 0-254, arazi hücresinde 255 delik demektir
+
+// Değen iki malzemenin değerinden temasınki. İkisinin kuralı farklıysa listede sonra gelen kazanır: geometrik ortalama <
+// ortalama < en küçük < çarpım < en büyük. Son dördü Unreal'ın sırasıdır. Varsayılan sürtünme kuralı en alttadır ki
+// bilerek seçilen her kural onu geçsin.
+enum class MaterialCombine : u8 { geometric_mean, average, minimum, multiply, maximum };
+
+// World::set_material ile dünyanın tablosuna yazılır, şekil yalnızca numarasını taşır.
 struct Material {
     f32 friction = 0.6f;
     f32 restitution = 0.0f;
-    u8 id = 0;
+    MaterialCombine friction_combine = MaterialCombine::geometric_mean;
+    MaterialCombine restitution_combine = MaterialCombine::maximum;
 };
 
 struct ShapeDesc {
@@ -44,7 +53,7 @@ struct ShapeDesc {
     const Hull* hull = nullptr; // kopyalanmaz, gövde silinene kadar yaşamalı
     const TriangleMesh* mesh = nullptr; // o da kopyalanmaz, yalnızca sabit gövdede
     f32 density = 1000.0f;
-    Material material;
+    u8 material = 0; // tablodaki numara. Üçgenleri malzeme taşıyan modelde onlarınki geçerlidir
 };
 
 struct BodyDesc {

@@ -203,11 +203,7 @@ Hit World::make_hit(const CastResult& result) const {
     hit.position = result.surface.position;
     hit.normal = to_vec3(result.surface.normal);
     hit.distance = static_cast<f32>(result.surface.distance);
-    hit.material = shape.material.id;
-    if (shape.type == ShapeType::terrain) {
-        const u8* const materials = shape.terrain->materials;
-        hit.material = materials != nullptr ? materials[result.surface.triangle / 2] : u8{0};
-    }
+    hit.material = material_of(shape, result.surface.triangle);
     return hit;
 }
 

@@ -107,11 +107,7 @@ OldSurface remember(const Manifold& manifold) {
 }
 
 // Noktalardan önce, yeni yuvanın kalan alanları.
-void start_surface(Manifold& manifold, const ContactPair& pair, const ShapeTable& shapes) {
-    const Material& a = shapes[pair.shape_a].material;
-    const Material& b = shapes[pair.shape_b].material;
-    manifold.friction = std::sqrt(a.friction * b.friction);
-    manifold.restitution = a.restitution > b.restitution ? a.restitution : b.restitution;
+void start_surface(Manifold& manifold, const ContactPair& pair) {
     manifold.body_a = pair.body_a;
     manifold.body_b = pair.body_b;
     manifold.point_count = 0;
@@ -141,6 +137,10 @@ void write_surface(Manifold& manifold, const OldSurface& old, const Shape& shape
         manifold.twist_impulse = old.twist_impulse;
     }
     manifold.normal = normal;
+    for (u32 i = 0; i < 4; ++i) {
+        manifold.materials_a[i] = material_of(shape_a, contact.triangles[i < contact.point_count ? i : 0]);
+    }
+    manifold.material_b = shape_b.material;
     for (u32 i = 0; i < contact.point_count; ++i) {
         const HullContactPoint& from = contact.points[i];
         ManifoldPoint& to = manifold.points[i];
@@ -199,7 +199,6 @@ void ContactSet::init(Arena& arena, u32 max_pairs, u32 max_manifolds, u32 max_bo
         color_sizes_[color] = 0;
     }
     batch_count_ = 0;
-    bouncy_count_ = 0;
 }
 
 u32 ContactSet::find_slot(u64 key) const {
@@ -300,14 +299,14 @@ void ContactSet::release_manifold(u32 manifold) {
     manifold_pool_.give_back(manifold);
 }
 
-void ContactSet::grow(u32 index, const ShapeTable& shapes) {
+void ContactSet::grow(u32 index) {
     ContactPair& pair = pairs_[index];
     WIMBLE_ASSERT(pair.has_mesh());
     u32 last = no_index;
     for_each_manifold(pair, [&last](u32 manifold) { last = manifold; });
     while (pair.cache.a < pair.cache.b && manifold_pool_.available() != 0) {
         const u32 added = manifold_pool_.take();
-        start_surface(manifolds_[added], pair, shapes);
+        start_surface(manifolds_[added], pair);
         if (last == no_index) {
             pair.manifold = added;
         } else {
@@ -401,8 +400,7 @@ ColorRequest ContactSet::color_request(u32 manifold, const Body* bodies, const u
             source.body_b,
             ColorChange::none,
             is_pushed(source.body_a, bodies, solver_index),
-            is_pushed(source.body_b, bodies, solver_index),
-            source.restitution > 0.0f};
+            is_pushed(source.body_b, bodies, solver_index)};
 }
 
 bool ContactSet::start_solving(const ColorRequest& request) {
@@ -432,7 +430,6 @@ bool ContactSet::start_solving(const ColorRequest& request) {
         body_colors_[request.body_a] |= request.a_is_dynamic ? bit : 0u;
         body_colors_[request.body_b] |= request.b_is_dynamic ? bit : 0u;
     }
-    bouncy_count_ += request.bounces ? 1u : 0u;
     return true;
 }
 
@@ -466,14 +463,12 @@ void ContactSet::stop_solving(u32 manifold) {
         body_colors_[target.body_a] &= ~bit;
         body_colors_[target.body_b] &= ~bit;
     }
-    bouncy_count_ -= target.restitution > 0.0f ? 1u : 0u;
 }
 
 void ContactSet::drop_sleeping(u32 color, const Body* bodies, const u32* solver_index) {
     u32* const list = color_lists_[color];
     const u32 count = color_sizes_[color];
     u32 kept = 0;
-    u32 bouncy = 0;
     for (u32 place = 0; place < count; ++place) {
         Manifold& manifold = manifolds_[list[place]];
         if (!is_pushed(manifold.body_a, bodies, solver_index) && !is_pushed(manifold.body_b, bodies, solver_index)) {
@@ -485,18 +480,14 @@ void ContactSet::drop_sleeping(u32 color, const Body* bodies, const u32* solver_
             manifold.slot = (color << slot_shift) | kept;
         }
         ++kept;
-        bouncy += manifold.restitution > 0.0f ? 1u : 0u;
     }
     color_sizes_[color] = kept;
-    kept_bouncy_[color] = bouncy;
 }
 
 void ContactSet::finish_drop() {
     batch_count_ = 0;
-    bouncy_count_ = 0;
     for (u32 index = 0; index < color_count; ++index) {
         batch_count_ += color(index).batch_count();
-        bouncy_count_ += kept_bouncy_[index];
     }
 }
 
@@ -585,7 +576,7 @@ bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a,
     pair.point_count = static_cast<u8>(contact.point_count);
     const OldSurface old = is_new ? OldSurface{} : remember(manifold);
     if (is_new && contact.point_count != 0) {
-        start_surface(manifold, pair, shapes);
+        start_surface(manifold, pair);
     }
     write_surface(manifold, old, shape_a, shape_b, contact);
     return false;

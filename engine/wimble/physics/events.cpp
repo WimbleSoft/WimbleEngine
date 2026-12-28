@@ -85,22 +85,6 @@ void keep_strongest(u64* keys, u64* scratch, u32 count, u32 limit) {
     std::memcpy(keys + kept, scratch + (tied - missing), missing * sizeof(u64));
 }
 
-u8 material_at(const Shape& shape, const Vec3& point) {
-    if (shape.type != ShapeType::terrain) {
-        return shape.material.id;
-    }
-    const u8* const materials = shape.terrain->materials;
-    if (materials == nullptr) {
-        return 0;
-    }
-    const auto cell = [](f32 value) {
-        constexpr i32 last = static_cast<i32>(tile_size) - 1;
-        const i32 found = static_cast<i32>(value);
-        return static_cast<u32>(found < 0 ? 0 : (found > last ? last : found));
-    };
-    return materials[(cell(point.z) + 1) * static_cast<u32>(tile_cells) + cell(point.x) + 1];
-}
-
 } // namespace
 
 // Sekizyüzlünün açılımı.
@@ -199,8 +183,10 @@ bool World::measure_contact(const ContactPair& pair, ContactMeasure& result) con
 
     const Manifold& surface = contacts_.manifold(strongest);
     f32 weight = 0.0f;
+    u32 loaded = 0; // en çok yük taşıyan nokta
     for (u32 i = 0; i < surface.point_count; ++i) {
         weight += surface.points[i].normal_impulse;
+        loaded = surface.points[i].normal_impulse > surface.points[loaded].normal_impulse ? i : loaded;
     }
     // Seken cisim son alt adımda artık itilmiyordur, o zaman noktalar eşit sayılır.
     const bool pressed = weight > 0.0f;
@@ -236,7 +222,8 @@ bool World::measure_contact(const ContactPair& pair, ContactMeasure& result) con
     const bool b_rolls = !b_stays && is_dynamic(pair.body_b);
     const bool takes_a = a_rolls && (!b_rolls || dot(a_advance, a_advance) < dot(b_advance, b_advance));
 
-    result.local = local;
+    result.material_a = surface.materials_a[loaded];
+    result.material_b = surface.material_b;
     result.position = position;
     result.normal = normal;
     result.impulse = impulse;
@@ -361,8 +348,8 @@ void World::fill_impacts(u32 begin, u32 end, u32) {
         event.slide_direction = pack_direction(measure.impact_slide);
         event.part_a = pair.shape_a;
         event.part_b = pair.shape_b;
-        event.material_a = material_at(all_shapes_[pair.shape_a], measure.local);
-        event.material_b = all_shapes_[pair.shape_b].material.id; // arazi hep A'dır
+        event.material_a = measure.material_a;
+        event.material_b = measure.material_b;
         event.flags = is_tile_shape(pair.shape_a) || is_tile_shape(pair.shape_b) ? event_on_tile : u16{0};
     }
 }
@@ -409,8 +396,8 @@ void World::fill_frictions(u32 begin, u32 end, u32) {
         event.slide_speed = measure.slide_speed;
         event.rolling_speed = measure.rolling_speed;
         event.direction = pack_direction(measure.slide_speed >= min_slide_speed ? measure.slide : measure.advance);
-        event.material_a = material_at(all_shapes_[pair.shape_a], measure.local);
-        event.material_b = all_shapes_[pair.shape_b].material.id;
+        event.material_a = measure.material_a;
+        event.material_b = measure.material_b;
         event.flags = is_tile_shape(pair.shape_a) || is_tile_shape(pair.shape_b) ? event_on_tile : u16{0};
         event.duration = (lasts ? old_events[lower].duration : 0.0f) + step_dt;
     }

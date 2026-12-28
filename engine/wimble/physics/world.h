@@ -48,6 +48,14 @@ public:
     // Sabit gövdeye verilemez. Uyuyanı uyandırır.
     void set_velocity(BodyId id, Vec3 linear, Vec3 angular);
 
+    // Malzeme tablosu, 0'dan max_materials - 1'e. init hepsini varsayılana çevirir: 0,6 sürtünme, 0 sekme. Değişiklik
+    // sonraki adımda var olan temaslara da uygulanır. Uyuyanı uyandırmaz: tablodaki bir sayı bütün haritayı uyandırırdı,
+    // uyuyan yenisini uyanınca görür.
+    void set_material(u8 number, const Material& value);
+    // Gövdenin bütün şekillerinin numarasını değiştirir. Onu ve ona değenleri uyandırır. Kendi üçgenleri malzeme taşıyan
+    // modelde etkisi yoktur.
+    void set_body_material(BodyId id, u8 number);
+
     // Yarım saniye duran, birbirine değen ya da ekli cisimler birlikte uyur. Uyanma da birliktedir ve sonraki step'in
     // içinde olur; max_awake doluysa yer açılınca.
     void wake(BodyId id);
@@ -167,7 +175,6 @@ private:
     };
     // Değen çiftin bu adımı, dünya eksenlerinde.
     struct ContactMeasure {
-        Vec3 local; // temas yeri, A'nın ekseninde
         DVec3 position;
         Vec3 normal;
         f32 impulse;
@@ -180,6 +187,8 @@ private:
         f32 slide_speed;
         Vec3 advance;
         f32 rolling_speed;
+        u8 material_a;
+        u8 material_b;
 
         [[nodiscard]] bool is_impact() const;
         [[nodiscard]] bool is_friction() const;
@@ -321,6 +330,7 @@ private:
     Aabb* fat_boxes_ = nullptr; // şekil başına, ağaçtaki kutu
     IndexPool shape_pool_;
     u32 mesh_shape_count_ = 0;
+    Material materials_[max_materials];
 
     // Dünyanın çevresinde dönen 16 x 16 tablo. Yuvanın gövde kaydı max_bodies'ten sonradır, konumu karonun köşesi.
     struct TilePlace {

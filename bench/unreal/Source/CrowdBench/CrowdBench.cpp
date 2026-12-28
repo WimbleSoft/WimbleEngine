@@ -1,4 +1,5 @@
 #include "BenchTypes.h"
+#include "PhysicsBench.h"
 
 #include "Async/Fundamental/Scheduler.h"
 #include "Async/ParallelFor.h"
@@ -26,6 +27,7 @@
 //   -agents=N -threads=T -out=<json> -state=<bin>
 //   -chunk=<KB, 0 ise motorun varsayılanı> -balance: dengeli ParallelFor
 //   -batchticks: tick.AllowBatchedTicks -pace=60: adımlar 1/60 saniye arayla
+// -bench=physics: PhysicsBench.h
 
 namespace
 {
@@ -615,17 +617,12 @@ void RunLightActors(const FOptions& Options, UWorld& World, FResult& Result)
 
 // wimble gibi fiziksel çekirdek başına bir thread: 1 ve 8 thread birinci L3 grubunda, 16 thread ikisinde. 32'de motorun
 // kendi seçimi kalır, 30 worker ve oyun thread'i. Süreç maskesi yetmez, Unreal worker'larına kendi maskesini verir.
-void PlaceThreads(const FOptions& Options)
+void PlaceThreads(int32 Threads, uint64 Mask)
 {
-	if (Options.Threads > 16)
-	{
-		return;
-	}
-	const uint64 Mask = Options.Threads <= 8 ? 0x5555 : 0x55555555;
 	FPlatformProcess::SetThreadAffinityMask(Mask);
-	if (Options.IsParallel())
+	if (Threads > 1)
 	{
-		LowLevelTasks::FScheduler::Get().RestartWorkers(2, Options.Threads - 3, FThread::NonForkable,
+		LowLevelTasks::FScheduler::Get().RestartWorkers(2, Threads - 3, FThread::NonForkable,
 			FPlatformAffinity::GetTaskThreadPriority(), FPlatformAffinity::GetTaskBPThreadPriority(), Mask, Mask);
 	}
 }
@@ -654,7 +651,10 @@ int32 RunBench()
 		return 2;
 	}
 
-	PlaceThreads(Options);
+	if (Options.Threads <= 16)
+	{
+		PlaceThreads(Options.Threads, Options.Threads <= 8 ? 0x5555 : 0x55555555);
+	}
 	if (FParse::Param(Line, TEXT("batchticks")))
 	{
 		IConsoleManager::Get().FindConsoleVariable(TEXT("tick.AllowBatchedTicks"))->Set(1);
@@ -686,6 +686,20 @@ int32 RunBench()
 	return FFileHelper::SaveStringToFile(Json, *Options.Out, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM) ? 0 : 4;
 }
 
+int32 RunPhysics()
+{
+	int32 Threads = 0;
+	FParse::Value(FCommandLine::Get(), TEXT("-threads="), Threads);
+	// Oyun thread'i, iki ön plan worker'ı ve en az bir arka plan worker'ı.
+	if (Threads < 4 || Threads > 8)
+	{
+		return 2;
+	}
+	// Birinci L3 grubunun ilk çekirdekleri: çekirdek sayısı thread sayısını geçmez, wimble da öyle çalıştırılır.
+	PlaceThreads(Threads, 0x5555ull & ((1ull << (2 * Threads)) - 1));
+	return RunPhysicsBench(Threads);
+}
+
 class FCrowdBenchModule : public FDefaultGameModuleImpl
 {
 public:
@@ -695,9 +709,9 @@ public:
 		FString Bench;
 		if (!GIsEditor && !IsRunningCommandlet() && FParse::Value(FCommandLine::Get(), TEXT("-bench="), Bench))
 		{
-			FCoreDelegates::OnFEngineLoopInitComplete.AddLambda([] {
+			FCoreDelegates::OnFEngineLoopInitComplete.AddLambda([bPhysics = Bench == TEXT("physics")] {
 				// Kapanış actor'ları tek tek siler, 100.000'inde uzun sürer: çıktı yazıldı, süreç doğrudan biter.
-				FPlatformMisc::RequestExitWithStatus(true, static_cast<uint8>(RunBench()));
+				FPlatformMisc::RequestExitWithStatus(true, static_cast<uint8>(bPhysics ? RunPhysics() : RunBench()));
 			});
 		}
 	}

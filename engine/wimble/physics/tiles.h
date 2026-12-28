@@ -33,7 +33,7 @@ struct CellRange {
 // tarafındaki. Üçgenler saklanmaz; numaraları hücre * 2 + üçgendir.
 struct Terrain {
     const u16* heights; // [z][x], ilk örnek (-1, -1)
-    const u8* materials; // hücre başına, ilki (-1, -1); null ise hepsi 0
+    const u8* materials; // hücre başına, ilki (-1, -1); null ise şeklin malzemesi geçerlidir
     i32 base; // en alçak yer, basamak olarak: tabanı farklı komşular kenarda yine aynı sayıyı verir
     f32 lowest;
     f32 highest;
@@ -80,6 +80,17 @@ private:
     [[nodiscard]] bool cell_touches(i32 x, i32 z, const Aabb& box) const;
     [[nodiscard]] Vec3 normal(i32 x, i32 z, bool second) const;
 };
+
+// Şeklin o üçgenindeki malzeme numarası. Üçgeni olmayan şekilde triangle okunmaz.
+[[nodiscard]] inline u8 material_of(const Shape& shape, u32 triangle) {
+    if (shape.type == ShapeType::terrain && shape.terrain->materials != nullptr) {
+        return shape.terrain->materials[triangle / 2];
+    }
+    if (shape.type == ShapeType::mesh && shape.mesh->has_materials) {
+        return shape.mesh->triangles[triangle].material;
+    }
+    return shape.material;
+}
 
 // 256 m'lik kare. cook_tile yazar, bütün belleği çağıranındır. Aynı karo birden çok yere konabilir.
 struct Tile {

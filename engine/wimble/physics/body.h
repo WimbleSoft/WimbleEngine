@@ -73,7 +73,7 @@ struct alignas(64) Shape {
     u32 body;
     u32 next; // gövdenin sonraki şekli ya da no_index
     f32 radius; // kayıttaki konumdan en uzak noktaya
-    Material material;
+    u8 material = 0; // tablodaki numara
     ShapeType type = ShapeType::hull;
 };
 static_assert(sizeof(Shape) == 64);

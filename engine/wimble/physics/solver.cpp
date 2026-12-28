@@ -372,7 +372,11 @@ void World::add_solver_stages() {
     add_joints(stages.prepare_joints, phase_prepare);
     add_runs(stages.prepare);
     runner_.set_phase(phase_solve);
-    const bool bounces = contacts_.bouncy_count() != 0;
+    // Malzemesi çözülürken değişebildiği için sekenler sayılmaz. Seken temas yoksa fazladan aşama sonucu değiştirmez.
+    bool bounces = false;
+    for (const Material& entry : materials_) {
+        bounces = bounces || entry.restitution > 0.0f;
+    }
     for (u32 substep = 0; substep < desc_.substeps; ++substep) {
         if (substep != 0) {
             add_bodies(stages.integrate_velocities);

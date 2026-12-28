@@ -12,7 +12,10 @@ namespace wimble::physics {
 //
 // Sonlu olmayan köşe, aralık dışı numara, 2^24'ten çok üçgen, geriye üçgen kalmaması ve dolu arena null döner, arena
 // eski yerine sarılır. Aynı girdi hep bit bit aynı modeli verir.
+//
+// materials, indices'in sırasıyla üçgen başına malzeme numarası; null ise şeklin malzemesi geçerlidir. Tablo dışı numara
+// WIMBLE_CHECK'e takılır.
 [[nodiscard]] const TriangleMesh* cook_mesh(Arena& arena, const Vec3* vertices, u32 vertex_count, const u32* indices,
-                                            u32 triangle_count);
+                                            u32 triangle_count, const u8* materials = nullptr);
 
 } // namespace wimble::physics

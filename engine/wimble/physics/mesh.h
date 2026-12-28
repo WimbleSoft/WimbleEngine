@@ -3,6 +3,7 @@
 #include "wimble/core/types.h"
 #include "wimble/math/vec.h"
 #include "wimble/physics/tree.h"
+#include "wimble/physics/types.h"
 
 namespace wimble::physics {
 
@@ -14,6 +15,7 @@ struct MeshTriangle {
     u32 neighbors[3]; // k. köşeden sonrakine giden kenarın öbür yanındaki üçgen, açıksa no_index
     Vec3 normal;
     MeshEdge edges[3];
+    u8 material; // modelin has_materials'ı yoksa okunmaz
 };
 
 // Temas hesabının okuduğu biçim.
@@ -37,6 +39,7 @@ struct TriangleMesh {
     const Vec3* vertices;
     const MeshTriangle* triangles; // ağacın yaprak sırasında
     const TreeNode* nodes;
+    bool has_materials; // değilse şeklin malzemesi geçerlidir
 
     [[nodiscard]] static bool is_owned(u32) { return true; }
     [[nodiscard]] TriangleView view(u32 index) const;

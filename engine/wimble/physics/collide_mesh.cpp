@@ -17,7 +17,7 @@ constexpr f32 edge_slop = 0.0005f; // iki üçgenin ortak kenarındaki nokta iki
 
 class SurfaceCollector {
 public:
-    void add(const HullContact& contact) {
+    void add(const HullContact& contact, u32 triangle) {
         Surface* surface = nullptr;
         for (u32 i = 0; i < count_ && surface == nullptr; ++i) {
             if (dot(surfaces_[i].normal, contact.normal) > same_surface_cosine) {
@@ -48,7 +48,7 @@ public:
             surface->separation = deepest;
         }
         for (u32 i = 0; i < contact.point_count; ++i) {
-            add_point(*surface, contact.points[i]);
+            add_point(*surface, contact.points[i], triangle);
         }
     }
 
@@ -61,6 +61,7 @@ public:
             contact.point_count = surfaces_[i].count;
             for (u32 k = 0; k < contact.point_count; ++k) {
                 contact.points[k] = surfaces_[i].points[k];
+                contact.triangles[k] = surfaces_[i].triangles[k];
             }
             u32 place = i;
             for (; place > 0 && out[place - 1].separation > contact.separation; --place) {
@@ -78,6 +79,7 @@ private:
         f32 separation;
         u32 count;
         HullContactPoint points[point_capacity];
+        u32 triangles[point_capacity];
     };
 
     static void reduce(Surface& surface) {
@@ -103,22 +105,26 @@ private:
             }
         }
         HullContactPoint kept[4];
+        u32 kept_triangles[4];
         for (u32 i = 0; i < count; ++i) {
             kept[i] = surface.points[chosen[i]];
+            kept_triangles[i] = surface.triangles[chosen[i]];
         }
         for (u32 i = 0; i < count; ++i) {
             surface.points[i] = kept[i];
+            surface.triangles[i] = kept_triangles[i];
         }
         surface.count = count;
     }
 
-    static void add_point(Surface& surface, const HullContactPoint& point) {
+    static void add_point(Surface& surface, const HullContactPoint& point, u32 triangle) {
         for (u32 i = 0; i < surface.count; ++i) {
             HullContactPoint& other = surface.points[i];
             const Vec3 difference = other.on_b - point.on_b;
             if (dot(difference, difference) < same_point_distance * same_point_distance) {
                 if (point.separation < other.separation - depth_tolerance) {
                     other = point;
+                    surface.triangles[i] = triangle;
                 }
                 return;
             }
@@ -126,6 +132,7 @@ private:
         if (surface.count == point_capacity) {
             reduce(surface);
         }
+        surface.triangles[surface.count] = triangle;
         surface.points[surface.count++] = point;
     }
 
@@ -306,12 +313,15 @@ u32 collide_triangles(const Mesh& mesh, const Aabb& box, const Vec3& center, Col
         }
         if (use != NormalUse::beyond) {
             if (owned) {
-                collector.add(contact);
+                collector.add(contact, number);
             } else {
                 claimed_outside = true;
             }
         } else if (owned && (skipped.point_count == 0 || contact.separation < skipped.separation)) {
             skipped = contact;
+            for (u32& from : skipped.triangles) {
+                from = number;
+            }
         }
     });
     u32 count = collector.finish(surfaces);

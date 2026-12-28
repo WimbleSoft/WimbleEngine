@@ -27,8 +27,9 @@ struct alignas(64) Manifold {
     Vec3 normal; // A'dan B'ye, A'nın ekseninde
     f32 friction_impulse[2];
     f32 twist_impulse;
-    f32 friction; // iki malzemenin karışımı
-    f32 restitution;
+    // Numaralar, katsayılar değil: tablo değişince yüzeye dokunmak gerekmez. Üçgenlerden oluşan şekil hep A'dır.
+    u8 materials_a[4]; // nokta başına, boş noktada ilkininki
+    u8 material_b;
     u32 body_a; // no_index ise boş yuva
     u32 body_b;
     u8 point_count;
@@ -69,7 +70,6 @@ struct ColorRequest {
     ColorChange change; // çağıranın
     bool a_is_dynamic;
     bool b_is_dynamic;
-    bool bounces;
 
     [[nodiscard]] bool both_dynamic() const { return a_is_dynamic && b_is_dynamic; }
 };
@@ -141,7 +141,7 @@ public:
     // Çözülüyorsa önce çözücüden çıkarır. Çiftteki numarayı silmek çağıranın işidir.
     void release_manifold(u32 manifold);
     // Üçgen model çiftinin zincirini, yer yettiğince cache.b yüzeye uzatır.
-    void grow(u32 index, const ShapeTable& shapes);
+    void grow(u32 index);
     // Zinciri cache.b yüzeye kısaltır. Kesilenleri bırakmak çağıranın işidir.
     void cut_chain(ContactPair& pair);
     // visit(yüzey numarası), çiftin her yüzeyi için.
@@ -172,8 +172,6 @@ public:
     void finish_drop();
     // Bütün renklerin gruplarının toplamı bunu aşmaz.
     [[nodiscard]] u32 batch_capacity() const { return batch_capacity_; }
-    // Çözülen yüzeylerden sekmesi olanlar.
-    [[nodiscard]] u32 bouncy_count() const { return bouncy_count_; }
 
     // Bütün çift numaraları bundan küçüktür, aradaki yuvaların bazıları boş olabilir.
     [[nodiscard]] u32 end() const { return pair_pool_.end(); }
@@ -241,10 +239,8 @@ private:
     u32* body_colors_ = nullptr; // hareketli gövdenin kullandığı renkler: bit k, k + 1. renk
     u32* color_lists_[color_count] = {};
     u32 color_sizes_[color_count] = {};
-    u32 kept_bouncy_[color_count] = {}; // yalnızca drop_sleeping ile finish_drop arasında
     u32 batch_count_ = 0;
     u32 batch_capacity_ = 0;
-    u32 bouncy_count_ = 0;
 };
 
 // Son tam hesaptan beri yeniden hesap gerektirecek kadar oynamamış olanlar. Yalnızca lanes'teki çiftlere bakar,

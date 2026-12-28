@@ -254,7 +254,6 @@ FrictionPatch prepare_friction(f32 tilt, f32 gap) {
         at({0.0, static_cast<f64>(height), 0.0}, test::rotation_about({0.0f, 0.0f, 1.0f}, -tilt))};
     REQUIRE(!test_pair.refresh(records[0], records[1]));
     REQUIRE_EQ(test_pair.pair().point_count, 4u);
-    test_pair.manifold().friction = 0.5f;
     for (ManifoldPoint& point : test_pair.manifold().points) {
         point.normal_impulse = point.anchor_a.x < 0.0f ? 2.0f : 0.0f;
     }
@@ -265,12 +264,14 @@ FrictionPatch prepare_friction(f32 tilt, f32 gap) {
     inertias[1] = {1.0f, {6.0f, 6.0f, 6.0f, 0.0f, 0.0f, 0.0f}, 0.0f};
     const u32 solver_index[2] = {0, 1};
     constexpr f32 substep = 1.0f / 240.0f;
+    const Material materials[1] = {{.friction = 0.5f}};
     const ContactSources sources{records,
                                  inertias,
                                  solver_index,
                                  make_softness(30.0f, 10.0f, substep),
                                  make_softness(60.0f, 5.0f, substep),
-                                 1.0f / substep};
+                                 1.0f / substep,
+                                 materials};
     REQUIRE(test_pair.contacts.start_solving(
         test_pair.contacts.color_request(test_pair.pair().manifold, bodies, solver_index)));
     const ContactColor color = test_pair.contacts.color(32); // sabit cisimle olan üstten başlar

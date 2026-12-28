@@ -84,6 +84,7 @@ struct ContactSources {
     Softness between_dynamic;
     Softness with_fixed;
     f32 inverse_dt;
+    const Material* materials; // dünyanın tablosu
 };
 
 // batches, rengin ilk grubu; begin ve end o renkteki gruplardır.

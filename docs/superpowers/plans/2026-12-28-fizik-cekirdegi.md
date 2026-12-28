@@ -64,6 +64,18 @@ Tasarımın ima ettiği ama kolayca atlanan durumlar. Her birinin testi sahibi o
 
 ---
 
+## Durum (28 Aralık 2026, Fatih "safe bir noktada dur" dedi)
+
+Görev 1-9 bitti. `8e25037` bütün testlerden geçen son sürüm. Kuyruk boş, tahminen 168 dolar harcandı, 180 sınırına 12 dolar kaldı.
+
+Yarım kalanlar:
+
+1. **Malzeme tablosu** (`f1-11-malzeme`, Fatih istedi): beş preset derleniyor. `material_change_applies_next_step` kalıyor (`tests/physics/material_tests.cpp:220`, cisim uyumuyor). S1-S4 hash'i ve süreler karşılaştırılmadı. `docs/fizik-ayrinti.md` güncellenecek.
+2. **Chaos karşılaştırması** (`f1-10b-chaos`): `bench/unreal/run_physics.ps1` yazıldı, hiç derlenmedi. Başlıklardan görülen bir eksik: Chaos, bir ekseni kilitli eklemde SLerp sürücüsünü yok sayıyor, menteşe sürtünmesi için `SetAngularTwistVelocityDriveEnabled(true)` gerek.
+3. **Hakemin bizde bulduğu zayıflıklar** (4 alt adım, sınır %99'da 10 mm, en çok 30 mm): S2 tamburda %99'da 16,6 mm ve en çok 76 mm, taştan taşa ve çoğunlukla kısa süreli; alt adımı artırmak düzeltmiyor (8'de en çok 179 mm). S3'te %99'da 13,6 mm ve en çok 43 mm, farklı ragdoll'ların uzuvları arasında ve kalıcı. S3 2 alt adımda dağılıyor. S1 ve S4 4 alt adımda geçiyor.
+
+2. bölüm Fatih'in ayrı onayını bekler.
+
 ### Görev 1: SIMD ve matematik (tasarım adımı 1)
 
 **Dosyalar:** `CMakeLists.txt` (`/arch:AVX2` bütün x64 preset'lerine), `memory/budget.h/.cpp` (`MemoryTag::physics` 64 MiB, `physics_geometry` 128 MiB), `core/simd.h`, `math/*`, `tests/core/simd_tests.cpp`, `tests/math/math_tests.cpp`.

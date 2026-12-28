@@ -147,7 +147,8 @@ TEST_CASE(flat_mesh_slide) {
         shape.radius = 0.4f;
         shape.half_height = 0.5f;
         shape.hull = kind == 2 ? &box : prism;
-        shape.material.friction = 0.0f;
+        shape.material = 1;
+        world.set_material(1, {.friction = 0.0f});
         if (kind == 1) {
             shape.rotation = test::rotation_about({1.0f, 0.0f, 0.0f}, 1.57079633f); // yatık
         }

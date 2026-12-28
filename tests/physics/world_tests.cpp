@@ -203,19 +203,15 @@ CHILD_CASE(child_physics_zero_density) {
 }
 
 CHILD_CASE(child_physics_infinite_friction) {
-    const Hull box = make_box({1.0f, 1.0f, 1.0f});
-    ShapeDesc shape;
-    shape.hull = &box;
-    shape.material.friction = test::opaque(std::numeric_limits<f32>::infinity());
-    create_shape(shape);
+    World world;
+    world.init(test::small_world());
+    world.set_material(1, {.friction = test::opaque(std::numeric_limits<f32>::infinity())});
 }
 
 CHILD_CASE(child_physics_infinite_restitution) {
-    const Hull box = make_box({1.0f, 1.0f, 1.0f});
-    ShapeDesc shape;
-    shape.hull = &box;
-    shape.material.restitution = test::opaque(std::numeric_limits<f32>::infinity());
-    create_shape(shape);
+    World world;
+    world.init(test::small_world());
+    world.set_material(1, {.restitution = test::opaque(std::numeric_limits<f32>::infinity())});
 }
 
 CHILD_CASE(child_physics_no_shapes) {

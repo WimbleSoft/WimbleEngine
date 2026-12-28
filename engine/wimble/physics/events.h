@@ -29,7 +29,7 @@ struct ImpactEvent {
     u32 slide_direction; // B'nin A'ya göre
     u32 part_a; // şekil numarası
     u32 part_b;
-    u8 material_a; // Material::id ya da arazi hücresininki
+    u8 material_a; // en çok yük taşıyan noktanın üçgeninin, hücresinin ya da şeklinin malzemesi
     u8 material_b;
     u16 flags;
 };

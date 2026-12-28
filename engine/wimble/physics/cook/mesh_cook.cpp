@@ -1,5 +1,6 @@
 #include "wimble/physics/cook/mesh_cook.h"
 
+#include "wimble/core/assert.h"
 #include "wimble/physics/cook/tree_cook.h"
 #include "wimble/physics/sort.h"
 #include "wimble/physics/types.h"
@@ -123,7 +124,7 @@ Bounds triangle_bounds(const Vec3* vertices, const MeshTriangle& triangle) {
 }
 
 const TriangleMesh* cook(Arena& arena, const Vec3* vertices, u32 vertex_count, const u32* indices,
-                         u32 triangle_count) {
+                         u32 triangle_count, const u8* materials) {
     const u32 node_capacity = tree_node_count(triangle_count);
     TriangleMesh* mesh = arena.alloc_array<TriangleMesh>(1);
     Vec3* own_vertices = arena.alloc_array<Vec3>(vertex_count);
@@ -155,7 +156,8 @@ const TriangleMesh* cook(Arena& arena, const Vec3* vertices, u32 vertex_count, c
         unsorted[count++] = {{a, b, c},
                              {no_index, no_index, no_index},
                              normal,
-                             {MeshEdge::open, MeshEdge::open, MeshEdge::open}};
+                             {MeshEdge::open, MeshEdge::open, MeshEdge::open},
+                             materials != nullptr ? materials[i] : u8{0}};
         include(bounds, vertices[a]);
         include(bounds, vertices[b]);
         include(bounds, vertices[c]);
@@ -197,6 +199,7 @@ const TriangleMesh* cook(Arena& arena, const Vec3* vertices, u32 vertex_count, c
     mesh->vertices = own_vertices;
     mesh->triangles = triangles;
     mesh->nodes = nodes;
+    mesh->has_materials = materials != nullptr;
     const Vec3 above = bounds.upper - mesh->bounds_center;
     const Vec3 under = mesh->bounds_center - bounds.lower;
     mesh->bounds_extent = {above.x > under.x ? above.x : under.x, above.y > under.y ? above.y : under.y,
@@ -219,7 +222,7 @@ const TriangleMesh* cook(Arena& arena, const Vec3* vertices, u32 vertex_count, c
 } // namespace
 
 const TriangleMesh* cook_mesh(Arena& arena, const Vec3* vertices, u32 vertex_count, const u32* indices,
-                              u32 triangle_count) {
+                              u32 triangle_count, const u8* materials) {
     if (vertices == nullptr || indices == nullptr || vertex_count == 0 || vertex_count > (1u << 30) ||
         triangle_count == 0 || triangle_count > max_triangles) {
         return nullptr;
@@ -234,8 +237,12 @@ const TriangleMesh* cook_mesh(Arena& arena, const Vec3* vertices, u32 vertex_cou
             return nullptr;
         }
     }
+    for (u32 i = 0; materials != nullptr && i < triangle_count; ++i) {
+        WIMBLE_CHECK(materials[i] < max_materials, "material %u of triangle %u is outside the table",
+                     static_cast<u32>(materials[i]), i);
+    }
     const ArenaMark start = arena.mark();
-    const TriangleMesh* mesh = cook(arena, vertices, vertex_count, indices, triangle_count);
+    const TriangleMesh* mesh = cook(arena, vertices, vertex_count, indices, triangle_count, materials);
     if (mesh == nullptr) {
         arena.rewind(start);
     }

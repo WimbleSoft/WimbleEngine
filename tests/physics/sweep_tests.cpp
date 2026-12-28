@@ -235,7 +235,8 @@ TEST_CASE(only_fast_bodies_are_swept) {
     World world;
     world.init(test::small_world());
     ShapeDesc shape;
-    shape.material.friction = 0.0f;
+    shape.material = 1;
+    world.set_material(1, {.friction = 0.0f});
     shape.hull = &ground;
     BodyDesc desc;
     desc.shapes = &shape;

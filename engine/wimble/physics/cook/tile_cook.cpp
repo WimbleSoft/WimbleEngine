@@ -1,5 +1,6 @@
 #include "wimble/physics/cook/tile_cook.h"
 
+#include "wimble/core/assert.h"
 #include "wimble/math/quat.h"
 #include "wimble/physics/collide_round.h"
 #include "wimble/physics/cook/tree_cook.h"
@@ -59,9 +60,8 @@ bool cook_part(const ShapeDesc& desc, Shape& shape) {
     } else {
         return false;
     }
-    const Material& material = desc.material;
-    if (!(std::abs(length(desc.rotation) - 1.0f) <= 0.01f) || !std::isfinite(material.friction) ||
-        !std::isfinite(material.restitution) || material.friction < 0.0f || material.restitution < 0.0f) {
+    WIMBLE_CHECK(desc.material < max_materials, "material %u is outside the table", static_cast<u32>(desc.material));
+    if (!(std::abs(length(desc.rotation) - 1.0f) <= 0.01f)) {
         return false;
     }
     shape.type = desc.type;
@@ -70,7 +70,7 @@ bool cook_part(const ShapeDesc& desc, Shape& shape) {
     shape.body = no_index;
     shape.next = no_index;
     shape.radius = length(desc.offset) + outer_radius(shape);
-    shape.material = material;
+    shape.material = desc.material;
     return std::isfinite(shape.radius);
 }
 
@@ -159,11 +159,7 @@ const Tile* cook_tile(Arena& arena, const TileDesc& desc) {
     if (desc.part_count > max_tile_parts || (desc.part_count != 0 && desc.parts == nullptr)) {
         return nullptr;
     }
-    const Material& material = desc.terrain;
-    if (!std::isfinite(material.friction) || !std::isfinite(material.restitution) || material.friction < 0.0f ||
-        material.restitution < 0.0f) {
-        return nullptr;
-    }
+    WIMBLE_CHECK(desc.terrain < max_materials, "material %u is outside the table", static_cast<u32>(desc.terrain));
     const ArenaMark start = arena.mark();
     const Tile* tile = cook(arena, desc);
     if (tile == nullptr) {

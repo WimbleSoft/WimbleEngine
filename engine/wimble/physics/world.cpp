@@ -83,11 +83,7 @@ void check_shape(const ShapeDesc& shape) {
     WIMBLE_CHECK(is_unit(shape.rotation), "shape rotation is not a unit quaternion");
     WIMBLE_CHECK(shape.density > 0.0f && std::isfinite(shape.density), "shape density must be positive: %g",
                  static_cast<f64>(shape.density));
-    // Sonsuz sürtünme, yükü sıfır olan temasta NaN üretirdi.
-    WIMBLE_CHECK(shape.material.friction >= 0.0f && std::isfinite(shape.material.friction) &&
-                     shape.material.restitution >= 0.0f && std::isfinite(shape.material.restitution),
-                 "friction and restitution must be finite and not negative: %g, %g",
-                 static_cast<f64>(shape.material.friction), static_cast<f64>(shape.material.restitution));
+    WIMBLE_CHECK(shape.material < max_materials, "material %u is outside the table", static_cast<u32>(shape.material));
 }
 
 void check_body(const BodyDesc& desc) {
@@ -242,6 +238,9 @@ void World::init(const WorldDesc& desc) {
     WIMBLE_CHECK(std::isfinite(desc.gravity), "gravity is not finite");
 
     desc_ = desc;
+    for (Material& entry : materials_) {
+        entry = Material{};
+    }
     substep_dt_ = step_dt / static_cast<f32>(desc.substeps);
     check_memory(memory_.init({.tag = MemoryTag::physics, .reserve_bytes = reserve_bytes}), MemoryTag::physics,
                  reserve_bytes);
@@ -624,6 +623,36 @@ void World::set_velocity(BodyId id, Vec3 linear, Vec3 angular) {
     }
 }
 
+void World::set_material(u8 number, const Material& value) {
+    WIMBLE_CHECK(bodies_ != nullptr, "physics world is not initialized");
+    WIMBLE_CHECK(number < max_materials, "material %u is outside the table", static_cast<u32>(number));
+    // Sonsuz sürtünme, yükü sıfır olan temasta NaN üretirdi.
+    WIMBLE_CHECK(value.friction >= 0.0f && std::isfinite(value.friction) && value.restitution >= 0.0f &&
+                     std::isfinite(value.restitution),
+                 "friction and restitution must be finite and not negative: %g, %g",
+                 static_cast<f64>(value.friction), static_cast<f64>(value.restitution));
+    WIMBLE_CHECK(value.friction_combine <= MaterialCombine::maximum &&
+                     value.restitution_combine <= MaterialCombine::maximum,
+                 "material %u has an unknown combine rule", static_cast<u32>(number));
+    materials_[number] = value;
+}
+
+void World::set_body_material(BodyId id, u8 number) {
+    WIMBLE_CHECK(is_valid(id), "body %u (generation %u) does not exist", id.index, id.generation);
+    WIMBLE_CHECK(number < max_materials, "material %u is outside the table", static_cast<u32>(number));
+    for (u32 shape = bodies_[id.index].first_shape; shape != no_index; shape = shapes_[shape].next) {
+        shapes_[shape].material = number;
+    }
+    contacts_.for_each_of(id.index, [this, id](u32 index) {
+        ContactPair& pair = contacts_.pair(index);
+        pair.allowed_motion = -1.0f; // yüzey numarayı ancak yeniden hesaplanınca alır
+        if (pair.point_count != 0) {
+            request_wake(pair.body_a == id.index ? pair.body_b : pair.body_a);
+        }
+    });
+    request_wake(id.index);
+}
+
 void World::move_body(u32 index, const DVec3& position, const Quat& rotation) {
     check_position(position);
     WIMBLE_CHECK(is_unit(rotation), "body rotation is not a unit quaternion");
@@ -729,7 +758,8 @@ void World::step(JobSystem& jobs) {
                         solver_index_,
                         make_softness(30.0f, 10.0f, substep_dt_),
                         make_softness(60.0f, 5.0f, substep_dt_),
-                        1.0f / substep_dt_};
+                        1.0f / substep_dt_,
+                        materials_};
 
     joint_sources_ = {records(), inertias_, solver_index_, make_softness(60.0f, 2.0f, substep_dt_), substep_dt_};
     joints_.update_groups();
@@ -1352,7 +1382,7 @@ void World::place_new_surfaces(u32, u32, u32) {
     }
     new_surfaces_ = contacts_.take_manifolds(count);
     if (mesh_surfaces != 0) {
-        grown_.for_each(end, [this](u32 index) { contacts_.grow(index, all_shapes_); });
+        grown_.for_each(end, [this](u32 index) { contacts_.grow(index); });
     }
     runner_.set_phase(phase_contacts);
     runner_.add(&World::stage<&World::finish_new_surfaces>, this, AtomicBits::words_for(end), surface_words_per_part);

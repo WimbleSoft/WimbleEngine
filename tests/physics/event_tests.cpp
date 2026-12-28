@@ -21,7 +21,7 @@ BodyId add_ball(World& world, f32 radius, f32 density, const DVec3& position, co
     shape.type = ShapeType::sphere;
     shape.radius = radius;
     shape.density = density;
-    shape.material.id = 3;
+    shape.material = 3;
     BodyDesc body;
     body.position = position;
     body.velocity = velocity;

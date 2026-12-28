@@ -82,7 +82,7 @@ public:
         }
         format::Shape shape{};
         shape.geometry = add_geometry(geometry);
-        shape.material = add_material(Material{});
+        shape.material = add_material(0);
         store(shape.rotation, Quat{0.0f, 0.0f, 0.0f, 1.0f});
         format::Body body{};
         body.type = format::body_fixed;
@@ -171,15 +171,13 @@ private:
         return static_cast<u32>(scene_.geometries.size()) - 1;
     }
 
-    u32 add_material(const Material& material) {
-        for (usize i = 0; i < scene_.materials.size(); ++i) {
-            if (scene_.materials[i].friction == material.friction &&
-                scene_.materials[i].restitution == material.restitution) {
-                return static_cast<u32>(i);
-            }
+    // Burada dünya, yani tablo yok: sahnelerin hepsi varsayılan malzemeyi kullanır.
+    u32 add_material(u8 material) {
+        WIMBLE_CHECK(material == 0, "scene writer only knows the default material, not %u", static_cast<u32>(material));
+        if (scene_.materials.empty()) {
+            scene_.materials.push_back({Material{}.friction, Material{}.restitution});
         }
-        scene_.materials.push_back({material.friction, material.restitution});
-        return static_cast<u32>(scene_.materials.size()) - 1;
+        return 0;
     }
 
     u32 geometry_of(const ShapeDesc& shape) {
@@ -306,6 +304,10 @@ bool SceneWorld::init(const SceneData& scene, JobSystem& jobs, u32 substeps) {
         log_error("scene steps by %g s, the engine only by 1/60 s", scene.header.step_seconds);
         return false;
     }
+    if (scene.materials.size() > max_materials) {
+        log_error("scene has %zu materials, the engine takes at most %u", scene.materials.size(), max_materials);
+        return false;
+    }
     constexpr usize arena_bytes = 128 * mib;
     check_memory(geometry_.init({.tag = MemoryTag::physics_geometry, .reserve_bytes = arena_bytes}),
                  MemoryTag::physics_geometry, arena_bytes);
@@ -315,6 +317,10 @@ bool SceneWorld::init(const SceneData& scene, JobSystem& jobs, u32 substeps) {
     WorldDesc desc = world_for(scene);
     desc.substeps = substeps;
     world_.init(desc);
+    for (usize i = 0; i < scene.materials.size(); ++i) {
+        const format::Material& material = scene.materials[i];
+        world_.set_material(static_cast<u8>(i), {.friction = material.friction, .restitution = material.restitution});
+    }
 
     u32 tiles = 0;
     for (const format::Body& body : scene.bodies) {
@@ -395,7 +401,6 @@ bool SceneWorld::cook_geometries(const SceneData& scene) {
 bool SceneWorld::place_height_field(const SceneData& scene, const format::Body& body) {
     const format::Shape& shape = scene.shapes[body.first_shape];
     const format::Geometry& geometry = scene.geometries[shape.geometry];
-    const format::Material& material = scene.materials[shape.material];
     const f64 corner_x = body.position[0] / tile_size;
     const f64 corner_z = body.position[2] / tile_size;
     const auto is_identity = [](const f32 (&q)[4]) {
@@ -427,8 +432,7 @@ bool SceneWorld::place_height_field(const SceneData& scene, const format::Body& 
             }
             TileDesc desc;
             desc.heights = samples.data();
-            desc.terrain.friction = material.friction;
-            desc.terrain.restitution = material.restitution;
+            desc.terrain = static_cast<u8>(shape.material);
             const Tile* const tile = cook_tile(geometry_, desc);
             if (tile == nullptr || !world_.set_tile(static_cast<i32>(corner_x) + tile_x,
                                                     static_cast<i32>(corner_z) + tile_z, tile)) {
@@ -467,8 +471,7 @@ void SceneWorld::add_body(const SceneData& scene, const format::Body& source) {
         shape.offset = load(from.offset);
         shape.rotation = load(from.rotation);
         shape.density = from.density;
-        shape.material.friction = scene.materials[from.material].friction;
-        shape.material.restitution = scene.materials[from.material].restitution;
+        shape.material = static_cast<u8>(from.material);
         shapes.push_back(shape);
     }
     BodyDesc body;
