@@ -25,17 +25,6 @@ constexpr usize upload_alignment = 64;
 constexpr usize upload_count = 4; // ilk karedeki ayırmalar: dönüşümler, numaralar, köşeler, indeksler
 constexpr usize upload_grain = 8; // chunk, yaklaşık 70 KB dönüşüm
 
-// scene.hlsli ile birebir.
-struct Push {
-    f32 clip_rows[4][4];
-    f32 camera_position[3];
-    u32 vertex_buffer;
-    f32 sky_color[3];
-    u32 transform_buffer;
-    u32 agent_buffer;
-};
-static_assert(sizeof(Push) == 100 && sizeof(Push) <= gpu::max_push_bytes);
-
 } // namespace
 
 usize CrowdScene::upload_bytes(u32 agent_count) {
@@ -101,7 +90,7 @@ bool CrowdScene::resize(u32 width, u32 height) {
     return depth_.valid();
 }
 
-u64 CrowdScene::advance(u32 steps) {
+u64 CrowdScene::advance(u32 steps, f32) {
     const u64 start = platform::now_ns();
     for (u32 i = 0; i < steps; ++i) {
         simulation_.step();
@@ -151,7 +140,7 @@ u64 CrowdScene::record(gpu::CommandList& list, gpu::TextureHandle target) {
     list.end_zone(upload_zone);
 
     const Camera camera = crowd_camera(simulation_.side(), step_, aspect_);
-    Push push{
+    ScenePush push{
         .clip_rows = {},
         .camera_position = {camera.position.x, camera.position.y, camera.position.z},
         .vertex_buffer = device_->shader_index(vertices_),

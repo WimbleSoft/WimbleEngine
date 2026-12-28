@@ -76,24 +76,26 @@ struct BodyState {
 // Son adımın ölçümü.
 struct StepStats {
     u64 total_ns;
-    u64 tree_ns;
+    u64 tree_ns; // ağaçlar ve aşamaların dışında kalan her şey
     u64 pairs_ns; // çift arama ve yeni çiftlerin kaydı
     u64 contacts_ns;
     u64 colors_ns; // biten çiftler, renkler ve çözücünün aşama listesi
     u64 prepare_ns; // ilk alt adımın hız ilerletmesi ve warm start'ı dahil
     u64 solve_ns;
     u64 finish_ns;
-    u64 serial_ns; // toplamın tek çekirdekte geçen kısmı, tek parçalık küçük renkler hariç
+    u64 serial_ns; // toplamın hep tek çekirdekte geçen kısmı; taşma kümesi ve küçük renkler gibi, boyu yüzünden tek
+                   // parça kalan aşamalar hariç
     u64 yields; // uzun bekleyen worker'ların işletim sistemine yol vermesi
     u32 colors; // boş olmayan, taşma kümesi hariç
     u32 overflow_manifolds; // renk bulamayan, tek çekirdekte çözülenler
-    u32 dropped_manifolds; // çözücüde yer olmadığı için, sonraki adımda yeniden denenir
+    // Çözücüde yer olmadığı için, sonraki adımda yeniden denenir. Hareketsiz cisimle olanlar en son düşer.
+    u32 dropped_manifolds;
     u32 awake_bodies;
     u32 moved_shapes; // büyütülmüş kutusundan çıkanlar
     u32 pairs;
     u32 new_pairs;
     u32 ended_pairs;
-    u32 dropped_pairs; // yer olmadığı için, sonraki adımda yeniden aranır
+    u32 dropped_pairs; // yer olmadığı için kurulmayan ya da çıkarılan, sonraki adımda yeniden aranır
     u32 manifolds; // temas noktası olan yüzeyler
     u32 reused_manifolds;
     u32 points;

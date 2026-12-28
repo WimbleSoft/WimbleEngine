@@ -87,7 +87,7 @@ void require_same_on_any_worker_count(gpu::Api api) {
         REQUIRE(scene.init(*device));
         REQUIRE(scene.resize(width, height));
         for (usize frame = 0; frame < frames; ++frame) {
-            (void)scene.advance(2);
+            (void)scene.advance(2, 1.0f);
             const Image image = capture_scene(*device, scene, target, width, height);
             const usize bytes = image.pixels.size() * sizeof(Pixel);
             if (workers == 1) {
@@ -109,7 +109,7 @@ Image draw_crowd(gpu::Api api, u32 adapter, u32 width, u32 height) {
     CrowdScene scene(*jobs, agent_count);
     REQUIRE(scene.init(*device));
     REQUIRE(scene.resize(width, height));
-    (void)scene.advance(1);
+    (void)scene.advance(1, 1.0f);
     return capture_scene(*device, scene, target, width, height);
 }
 
@@ -163,7 +163,7 @@ TEST_CASE(crowd_scene_draws_the_agent_where_it_stands) {
         CrowdScene scene(*jobs, 1);
         REQUIRE(scene.init(*device));
         REQUIRE(scene.resize(width, height));
-        (void)scene.advance(1);
+        (void)scene.advance(1, 1.0f);
         const Image image = capture_scene(*device, scene, target, width, height);
 
         crowd::Transform transform{};
@@ -222,7 +222,7 @@ TEST_CASE(crowd_scene_sends_every_transform_to_the_gpu) {
         // Numaralar yalnızca ilk karede gider, dönüşümler her karede: son kare okunur.
         constexpr int frames = 3;
         for (int frame = 1; frame <= frames; ++frame) {
-            (void)scene.advance(1);
+            (void)scene.advance(1, 1.0f);
             device->begin_frame();
             CountingList list(device->begin_commands());
             list.transition(target, gpu::TextureUse::undefined, gpu::TextureUse::color_target);
@@ -269,7 +269,7 @@ TEST_CASE(crowd_scene_frames_do_not_touch_the_heap) {
         REQUIRE(scene.resize(size, size));
         const auto run_frames = [&](int count) {
             for (int i = 0; i < count; ++i) {
-                (void)scene.advance(1);
+                (void)scene.advance(1, 1.0f);
                 device->begin_frame();
                 gpu::CommandList& list = device->begin_commands();
                 list.transition(target, gpu::TextureUse::undefined, gpu::TextureUse::color_target);

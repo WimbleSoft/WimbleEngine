@@ -33,25 +33,34 @@ void limit_length(Vec3W<W>& v, f32 limit) {
 }
 
 // w x Iw torku açık adımla enerji üretirdi. Denklem alt adımın sonundaki hızla yazılır, tek Newton turu çözülür.
-// Hesap, adımın başındaki eksenlerde: eylemsizlik orada sabittir.
-void apply_gyroscopic_torque(SolverBody& body, const WorldInertia& inertia, f32 dt) {
-    const f32(&i)[6] = inertia.value;
-    const Mat3 tensor{{i[0], i[3], i[4]}, {i[3], i[1], i[5]}, {i[4], i[5], i[2]}};
-    const Vec3 spin = rotate(conjugate(body.delta_rotation), body.angular_velocity);
-    const Vec3 momentum = tensor * spin;
-    const Vec3 error = cross(spin, momentum) * dt;
-    const Vec3 cx = tensor.cx + (cross(spin, tensor.cx) - cross(momentum, {1.0f, 0.0f, 0.0f})) * dt;
-    const Vec3 cy = tensor.cy + (cross(spin, tensor.cy) - cross(momentum, {0.0f, 1.0f, 0.0f})) * dt;
-    const Vec3 cz = tensor.cz + (cross(spin, tensor.cz) - cross(momentum, {0.0f, 0.0f, 1.0f})) * dt;
+// Hesap, adımın başındaki eksenlerde: eylemsizlik orada sabittir. Eylemsizliği sıfır olan şerit değişmez.
+template <class W>
+void apply_gyroscopic_torque(Vec3W<W>& angular_velocity, const QuatW<W>& delta_rotation, const WorldInertia& inertia,
+                             const W& dt) {
+    const f32(&i)[6][8] = inertia.value;
+    const SymmetricW<W> tensor{load_aligned<W>(i[0]), load_aligned<W>(i[1]), load_aligned<W>(i[2]),
+                               load_aligned<W>(i[3]), load_aligned<W>(i[4]), load_aligned<W>(i[5])};
+    const W zero = splat<W>(0.0f);
+    const Mat3W<W> turn = matrix_from(delta_rotation);
+    const Vec3W<W> spin{dot(turn.cx, angular_velocity), dot(turn.cy, angular_velocity), dot(turn.cz, angular_velocity)};
+    const Vec3W<W> momentum = tensor * spin;
+    const Vec3W<W> error = cross(spin, momentum) * dt;
+    // Sütun c için c + (spin x c - momentum x eksen) dt.
+    const auto column = [&](const Vec3W<W>& c, const Vec3W<W>& momentum_x_axis) -> Vec3W<W> {
+        return add_scaled(c, cross(spin, c) - momentum_x_axis, dt);
+    };
+    const Vec3W<W> cx = column({tensor.xx, tensor.xy, tensor.xz}, {zero, momentum.z, neg(momentum.y)});
+    const Vec3W<W> cy = column({tensor.xy, tensor.yy, tensor.yz}, {neg(momentum.z), zero, momentum.x});
+    const Vec3W<W> cz = column({tensor.xz, tensor.yz, tensor.zz}, {momentum.y, neg(momentum.x), zero});
 
-    const Vec3 yz = cross(cy, cz);
-    const f32 determinant = dot(cx, yz);
-    if (!(determinant > 0.0f)) {
-        return;
-    }
-    const Vec3 change =
-        Vec3{dot(error, yz), dot(cx, cross(error, cz)), dot(cx, cross(cy, error))} * (1.0f / determinant);
-    body.angular_velocity = rotate(body.delta_rotation, spin - change);
+    const Vec3W<W> yz = cross(cy, cz);
+    const W determinant = dot(cx, yz);
+    const auto solvable = less(zero, determinant);
+    const W scale = splat<W>(1.0f) / select(solvable, determinant, splat<W>(1.0f));
+    const Vec3W<W> change = Vec3W<W>{dot(error, yz), dot(cx, cross(error, cz)), dot(cx, cross(cy, error))} * scale;
+    const Vec3W<W> result = turn * (spin - change);
+    angular_velocity = {select(solvable, result.x, angular_velocity.x), select(solvable, result.y, angular_velocity.y),
+                        select(solvable, result.z, angular_velocity.z)};
 }
 
 } // namespace
@@ -117,12 +126,17 @@ void begin_bodies(const SolverBodies& bodies, u32 begin, u32 end) {
         }
 
         bodies.gyroscopic_lanes[group] = static_cast<u8>(gyroscopic);
+        if (gyroscopic != 0) {
+            bodies.gyroscopic_inertias[group] = {};
+        }
         for (; gyroscopic != 0; gyroscopic &= gyroscopic - 1) {
             const u32 lane = static_cast<u32>(std::countr_zero(gyroscopic));
             const f32(&v)[6] = inertias[lane].inverse_inertia;
             const Mat3 tensor = inverse_symmetric({{v[0], v[3], v[4]}, {v[3], v[1], v[5]}, {v[4], v[5], v[2]}});
-            bodies.gyroscopic_inertias[first + lane] = {
-                {tensor.cx.x, tensor.cy.y, tensor.cz.z, tensor.cy.x, tensor.cz.x, tensor.cz.y}};
+            const f32 values[6] = {tensor.cx.x, tensor.cy.y, tensor.cz.z, tensor.cy.x, tensor.cz.x, tensor.cz.y};
+            for (u32 k = 0; k < 6; ++k) {
+                bodies.gyroscopic_inertias[group].value[k][lane] = values[k];
+            }
         }
     }
 }
@@ -132,16 +146,17 @@ void integrate_velocities(const SolverBodies& bodies, u32 begin, u32 end) {
     const W dt = splat<W>(bodies.dt);
     for (u32 group = begin; group < end; ++group) {
         SolverBody* const targets = bodies.solver_bodies + 1 + group * 8;
-        for (u32 lanes = bodies.gyroscopic_lanes[group]; lanes != 0; lanes &= lanes - 1) {
-            const u32 lane = static_cast<u32>(std::countr_zero(lanes));
-            apply_gyroscopic_torque(targets[lane], bodies.gyroscopic_inertias[group * 8 + lane], bodies.dt);
-        }
-
         const auto address = [&](u32 lane) { return as_floats(targets[lane]); };
         W rows[8];
         load_rows(rows, address);
         Vec3W<W> velocity{rows[0], fnma(rows[6], dt, rows[1]), rows[2]};
         Vec3W<W> angular_velocity{rows[3], rows[4], rows[5]};
+        if (bodies.gyroscopic_lanes[group] != 0) {
+            W delta[8];
+            load_rows(delta, [&](u32 lane) { return as_floats(targets[lane]) + 8; });
+            apply_gyroscopic_torque(angular_velocity, {delta[4], delta[5], delta[6], delta[7]},
+                                    bodies.gyroscopic_inertias[group], dt);
+        }
         limit_length(velocity, max_speed);
         limit_length(angular_velocity, max_substep_angle / bodies.dt);
         W result[8] = {velocity.x,         velocity.y,         velocity.z, angular_velocity.x,

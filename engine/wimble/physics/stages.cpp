@@ -59,6 +59,13 @@ void StageRunner::run(JobSystem& jobs) {
     phase_ = no_phase;
     phase_start_ = platform::now_ns();
     yields_.store(0, std::memory_order_relaxed);
+    // Sınırı aşan biletin üst biti imlece sığmaz, parçalar hiç ilerlemezdi. Burada içeride kimse yok, baştan başlanır.
+    if (first_ticket_ + capacity_ >= ticket_limit) {
+        first_ticket_ = 1;
+        for (Cursor& cursor : cursors_) {
+            cursor.next.store(0, std::memory_order_relaxed);
+        }
+    }
     // Önceki run'ın bütün worker'ları çıktı. Yeni işler bunları kuyruğun release'i üzerinden görür.
     open_.store(not_open, std::memory_order_relaxed);
     started_.store(0, std::memory_order_relaxed);

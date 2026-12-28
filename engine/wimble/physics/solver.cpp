@@ -1,12 +1,22 @@
 #include "wimble/physics/world.h"
 
+#include <bit>
+
 namespace wimble::physics {
 
 namespace {
 
-// Bu kadar gruplu renk tek çekirdekte, bütün worker'ları eşitlemekten daha çabuk biter.
-constexpr u32 single_part_batches = 12;
+// Bir grup geçişi yaklaşık 0,085 us, bir eşitleme 0,3 us sürer (hesap, S1'den). Bu kadar gruplu renk tek çekirdekte,
+// bütün worker'ları eşitlemekten daha çabuk biter.
+constexpr u32 single_part_batches = 8;
 constexpr u32 batches_per_part = 4;
+// Küçük renkler arka arkaya hep aynı çekirdekte çözülür. Zincir bu boya varınca sıradaki renk herkese açılır, yoksa
+// küçük renklerden oluşan bir sahnenin tamamı tek çekirdekte kalırdı.
+constexpr u32 max_chained_batches = 16;
+constexpr u32 batches_per_small_part = 2;
+// Adım başına, boş renk aranan taşmış yüzey.
+constexpr u32 overflow_retries = 64;
+constexpr u32 change_words_per_part = 4;
 constexpr u32 body_groups_per_part = 4;
 constexpr u32 finish_grain = 32;
 
@@ -104,7 +114,7 @@ struct World::SolverStages {
 };
 
 // Biten çiftler ve yüzeyi değişenler numara sırasıyla işlenir: renkler zamanlamadan bağımsız kalır.
-void World::update_colors(u32, u32, u32) {
+void World::remove_ended_pairs(u32, u32, u32) {
     const u32 end = contacts_.end();
     ended_.for_each(end, [this](u32 index) {
         contacts_.remove(index);
@@ -113,25 +123,110 @@ void World::update_colors(u32, u32, u32) {
     if (stats_.ended_pairs != 0) {
         ended_.clear(end);
     }
-    changed_.for_each(end, [this](u32 index) {
-        const ContactPair& pair = contacts_.pair(index);
-        // Bit önceki adımdan kalmış, çift o arada silinmiş ya da yuvası yeni bir çifte verilmiş olabilir.
-        if (pair.shape_a != no_index) {
+
+    // Her kelimenin yeri önceden belli olunca liste paralel doldurulur ve yine numara sırasında kalır.
+    const u32 words = AtomicBits::words_for(end);
+    color_change_count_ = 0;
+    for (u32 i = 0; i < words; ++i) {
+        color_change_first_[i] = color_change_count_;
+        color_change_count_ += static_cast<u32>(std::popcount(changed_.word(i)));
+    }
+    if (color_change_count_ != 0) {
+        runner_.set_phase(phase_color_changes);
+        runner_.add(&World::stage<&World::gather_color_changes>, this, words, change_words_per_part);
+    }
+    runner_.set_phase(phase_colors);
+    runner_.add(&World::stage<&World::update_colors>, this, 1, 1);
+}
+
+void World::gather_color_changes(u32 begin, u32 end, u32) {
+    for (u32 word = begin; word < end; ++word) {
+        ColorRequest* next = color_changes_ + color_change_first_[word];
+        for (u64 left = changed_.take_word(word); left != 0; left &= left - 1) {
+            const u32 index = word * 64 + static_cast<u32>(std::countr_zero(left));
+            const ContactPair& pair = contacts_.pair(index);
+            ColorRequest& request = *next++;
+            // Bit önceki adımdan kalmış, çift o arada silinmiş ya da yuvası yeni bir çifte verilmiş olabilir.
+            if (pair.shape_a == no_index) {
+                request.change = ColorChange::none;
+                continue;
+            }
+            request = contacts_.color_request(pair.manifold, bodies_);
+            request.pair = index;
             const Manifold& manifold = contacts_.manifold(pair.manifold);
             const bool solved = manifold.slot != no_index;
-            if (manifold.point_count == 0) {
-                if (solved) {
-                    contacts_.stop_solving(pair.manifold);
-                }
-            } else if (!solved &&
-                       !contacts_.start_solving(pair.manifold, is_dynamic(pair.body_a), is_dynamic(pair.body_b))) {
-                ++stats_.dropped_manifolds;
-                return; // bit kalır
+            if (solved != (manifold.point_count != 0)) {
+                request.change = solved ? ColorChange::stop : ColorChange::start;
             }
         }
-        changed_.reset(index);
-    });
+    }
+}
+
+void World::update_colors(u32, u32, u32) {
+    const ColorRequest* const end = color_changes_ + color_change_count_;
+    for (const ColorRequest* it = color_changes_; it != end; ++it) {
+        if (it->change == ColorChange::stop) {
+            contacts_.stop_solving(it->manifold);
+        }
+    }
+    retry_overflow();
+
+    // Zeminden düşmek iç içe geçmekten kötüdür: önce hareketsiz cisimle olanlar yer alır, yetmezse öbürlerinden alır.
+    const auto drop = [this](const ColorRequest& request) {
+        changed_.set(request.pair); // sonraki adımda yeniden denenir
+        ++stats_.dropped_manifolds;
+    };
+    u32 evict_end = contacts_.end();
+    for (const ColorRequest* it = color_changes_; it != end; ++it) {
+        if (it->change != ColorChange::start || it->both_dynamic()) {
+            continue;
+        }
+        bool started = contacts_.start_solving(*it);
+        while (!started && evict_dynamic_manifold(evict_end)) {
+            started = contacts_.start_solving(*it);
+        }
+        if (!started) {
+            drop(*it);
+        }
+    }
+    for (const ColorRequest* it = color_changes_; it != end; ++it) {
+        if (it->change == ColorChange::start && it->both_dynamic() && !contacts_.start_solving(*it)) {
+            drop(*it);
+        }
+    }
     add_solver_stages();
+}
+
+// Taşma kümesi tek çekirdekte çözülür, renk boşaldıkça küçülmeli. İmleç adımlar arasında kalır: boş rengi
+// bulunmayanlar arkadakilerin denenmesini engellemez.
+void World::retry_overflow() {
+    const u32 count = contacts_.color(ContactSet::overflow_color).count;
+    for (u32 tried = 0; tried < count && tried < overflow_retries; ++tried) {
+        const ContactColor overflow = contacts_.color(ContactSet::overflow_color);
+        overflow_cursor_ = overflow_cursor_ < overflow.count ? overflow_cursor_ : 0;
+        // Çıkanın yerine listenin sonuncusu gelir, imleç o zaman ilerlemez.
+        if (!contacts_.leave_overflow(
+                contacts_.color_request(overflow.manifolds[overflow_cursor_], bodies_))) {
+            ++overflow_cursor_;
+        }
+    }
+}
+
+// end'in altındaki en büyük numaralı hareketli çiftin yüzeyini çözücüden çıkarır. Kalmadıysa false.
+bool World::evict_dynamic_manifold(u32& end) {
+    while (end != 0) {
+        const u32 index = --end;
+        const ContactPair& pair = contacts_.pair(index);
+        if (pair.shape_a == no_index || !is_dynamic(pair.body_a) || !is_dynamic(pair.body_b) ||
+            contacts_.manifold(pair.manifold).slot == no_index) {
+            continue;
+        }
+        contacts_.stop_solving(pair.manifold);
+        changed_.set(index);
+        ++stats_.dropped_manifolds;
+        return true;
+    }
+    return false;
 }
 
 void World::add_solver_stages() {
@@ -150,12 +245,20 @@ void World::add_solver_stages() {
         } else {
             ++stats_.colors;
         }
-        const bool single_part = overflow || count <= single_part_batches;
-        if (single_part && run_count_ != 0 && runs_[run_count_ - 1].single_part) {
-            runs_[run_count_ - 1].batch_count += count;
-            runs_[run_count_ - 1].end_color = index + 1;
+        const bool small = count <= single_part_batches;
+        SolverRun* const chain = run_count_ != 0 && runs_[run_count_ - 1].single_part ? &runs_[run_count_ - 1] : nullptr;
+        const bool chain_is_full =
+            chain != nullptr && count > batches_per_part && chain->batch_count + count > max_chained_batches;
+        if (small && chain != nullptr && !chain_is_full) {
+            chain->batch_count += count;
+            chain->end_color = index + 1;
         } else {
-            runs_[run_count_++] = {this, batch_count, count, index, index + 1, single_part};
+            // Taşma kümesi parçalanamaz: grupları aynı gövdeye dokunur.
+            const bool single_part = overflow || (small && !chain_is_full);
+            runs_[run_count_++] = {this,      batch_count,
+                                   count,     index,
+                                   index + 1, small ? batches_per_small_part : batches_per_part,
+                                   single_part};
         }
         batch_count += count;
     }
@@ -171,7 +274,7 @@ void World::add_solver_stages() {
     const auto add_runs = [&](StageFunction function) {
         for (u32 i = 0; i < run_count_; ++i) {
             SolverRun& run = runs_[i];
-            runner_.add(function, &run, run.batch_count, run.single_part ? run.batch_count : batches_per_part);
+            runner_.add(function, &run, run.batch_count, run.single_part ? run.batch_count : run.part_batches);
         }
     };
 
@@ -195,6 +298,7 @@ void World::add_solver_stages() {
     }
     runner_.set_phase(phase_finish);
     runner_.add(&World::stage<&World::finish_bodies>, this, awake_count_, finish_grain);
+    runner_.add(&World::stage<&World::update_moving_tree>, this, 1, 1);
 }
 
 } // namespace wimble::physics

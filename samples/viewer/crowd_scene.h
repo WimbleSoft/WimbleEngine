@@ -3,6 +3,7 @@
 #include "crowd/components.h"
 #include "crowd/simulation.h"
 #include "viewer/scene.h"
+#include "viewer/scene_push.h"
 #include "wimble/ecs/schedule.h"
 #include "wimble/jobs/job_system.h"
 
@@ -12,8 +13,8 @@ namespace wimble::viewer {
 // ve tek bir örnekli çizimle çizilir. Örnek sırası ajanların dünyadaki sırasıdır, worker sayısına bağlı değildir.
 class CrowdScene final : public Scene {
 public:
-    // Hedef bu renge temizlenmeli, sis de ona karışır.
-    static constexpr gpu::Color sky_color{0.36f, 0.50f, 0.68f, 1.0f};
+    // Hedef bu renge temizlenmeli.
+    static constexpr gpu::Color sky_color = outdoor_sky_color;
 
     // Aygıtın kare başına yükleme bölgesi en az bu kadar olmalı.
     [[nodiscard]] static usize upload_bytes(u32 agent_count);
@@ -23,7 +24,8 @@ public:
 
     [[nodiscard]] bool init(gpu::Device& device) override;
     [[nodiscard]] bool resize(u32 width, u32 height) override;
-    [[nodiscard]] u64 advance(u32 steps) override;
+    [[nodiscard]] u32 max_steps() const override { return 4; }
+    [[nodiscard]] u64 advance(u32 steps, f32 alpha) override;
     [[nodiscard]] u64 record(gpu::CommandList& list, gpu::TextureHandle target) override;
 
     [[nodiscard]] crowd::Simulation& simulation() { return simulation_; }

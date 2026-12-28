@@ -20,6 +20,7 @@ constexpr u32 new_pair_block = 64;
 constexpr u64 no_key = ~u64{0};
 
 constexpr u32 find_grain = 16;
+constexpr u32 fill_grain = 64;
 constexpr u32 pair_blocks_per_part = 8;
 
 constexpr f32 min_box_margin = 0.02f;
@@ -45,8 +46,11 @@ void check_shape(const ShapeDesc& shape) {
     WIMBLE_CHECK(is_unit(shape.rotation), "shape rotation is not a unit quaternion");
     WIMBLE_CHECK(shape.density > 0.0f && std::isfinite(shape.density), "shape density must be positive: %g",
                  static_cast<f64>(shape.density));
-    WIMBLE_CHECK(shape.material.friction >= 0.0f && shape.material.restitution >= 0.0f,
-                 "friction and restitution cannot be negative");
+    // Sonsuz sürtünme, yükü sıfır olan temasta NaN üretirdi.
+    WIMBLE_CHECK(shape.material.friction >= 0.0f && std::isfinite(shape.material.friction) &&
+                     shape.material.restitution >= 0.0f && std::isfinite(shape.material.restitution),
+                 "friction and restitution must be finite and not negative: %g, %g",
+                 static_cast<f64>(shape.material.friction), static_cast<f64>(shape.material.restitution));
 }
 
 void check_body(const BodyDesc& desc) {
@@ -139,26 +143,29 @@ void World::init(const WorldDesc& desc) {
     solver_bodies_[0].delta_rotation.w = 1.0f;
     inertias_ = require_array<BodyInertia>(memory_, solver_bodies);
     inertias_[0] = {};
-    gyroscopic_inertias_ = require_array<WorldInertia>(memory_, desc.max_awake);
+    gyroscopic_inertias_ = require_array<WorldInertia>(memory_, solver_bodies / 8);
     gyroscopic_lanes_ = require_array<u8>(memory_, solver_bodies / 8);
 
     static_tree_.init(memory_, desc.max_shapes);
     moving_tree_.init(memory_, desc.max_shapes);
-    static_tree_dirty_ = false;
-    moving_tree_dirty_ = false;
     moved_since_build_ = 0;
 
     contacts_.init(memory_, desc.max_pairs, desc.max_manifolds, desc.max_bodies, desc.max_awake);
     const usize batch_bytes = contacts_.batch_capacity() * sizeof(ContactBatch<f32x8>);
     batches_ = memory_.alloc(batch_bytes, alignof(ContactBatch<f32x8>));
     check_memory(batches_ != nullptr, MemoryTag::physics, batch_bytes);
-    // Alt adımda iki gövde aşaması ve en çok üç tur renk, dışında çift, temas, hazırlama, sekme ve bitirme.
-    runner_.init(memory_, 16 + 2 * ContactSet::color_count + desc.substeps * (2 + 3 * ContactSet::color_count));
+    overflow_cursor_ = 0;
+    // Alt adımda iki gövde aşaması ve en çok üç tur renk. Dışında üç ağaç kurulumu, çift, temas, hazırlama, sekme ve
+    // bitirme.
+    runner_.init(memory_, 16 + 3 * BoxTree::max_build_stages + KeySort::max_stages + 2 * ContactSet::color_count +
+                              desc.substeps * (2 + 3 * ContactSet::color_count));
 
     moved_.init(memory_, desc.max_shapes);
     searched_.init(memory_, desc.max_shapes);
     ended_.init(memory_, desc.max_pairs);
     changed_.init(memory_, desc.max_pairs);
+    color_changes_ = require_array<ColorRequest>(memory_, desc.max_pairs);
+    color_change_first_ = require_array<u32>(memory_, AtomicBits::words_for(desc.max_pairs));
     shape_list_ = require_array<u32>(memory_, desc.max_shapes);
     // Her worker'ın son parçası yarım kalabilir, max_pairs yine de sığsın.
     new_pair_capacity_ =
@@ -219,10 +226,8 @@ BodyId World::create_body(const BodyDesc& desc) {
         record.angular_velocity = desc.angular_velocity;
         awake_bodies_[awake_count_++] = index;
         solver_index_[index] = awake_count_;
-        moving_tree_dirty_ = true;
     } else {
         solver_index_[index] = 0;
-        static_tree_dirty_ = true;
     }
     for (BodyRecord* const copy : records_) {
         copy[index] = record;
@@ -244,6 +249,7 @@ BodyId World::create_body(const BodyDesc& desc) {
 
         const Aabb box = shape_box(shape, record);
         fat_boxes_[number] = moves ? grow_box(box, source.hull->radius, record.velocity) : box;
+        (moves ? moving_tree_ : static_tree_).insert(number);
         moved_.set(number);
     }
     return {index, body.generation};
@@ -253,20 +259,19 @@ void World::destroy_body(BodyId id) {
     WIMBLE_CHECK(is_valid(id), "body %u (generation %u) does not exist", id.index, id.generation);
     Body& body = bodies_[id.index];
     contacts_.remove_all_of(id.index);
+    BoxTree& tree = body.type == BodyType::fixed ? static_tree_ : moving_tree_;
     for (u32 number = body.first_shape; number != no_index;) {
         const u32 next = shapes_[number].next;
+        tree.remove(number);
         moved_.reset(number);
         shape_pool_.give_back(number);
         number = next;
     }
-    if (body.type == BodyType::fixed) {
-        static_tree_dirty_ = true;
-    } else {
+    if (body.type != BodyType::fixed) {
         const u32 place = solver_index_[id.index];
         const u32 last = awake_bodies_[--awake_count_];
         awake_bodies_[place - 1] = last;
         solver_index_[last] = place;
-        moving_tree_dirty_ = true;
     }
     ++body.generation;
     // Nesli başa dönen yuva yeniden kullanılmaz.
@@ -281,8 +286,16 @@ bool World::is_valid(BodyId id) const {
 }
 
 BodyState World::state(BodyId id) const {
+    return state_in(records(), id);
+}
+
+BodyState World::previous_state(BodyId id) const {
+    return state_in(records_[(current_ + 2) % 3], id);
+}
+
+BodyState World::state_in(const BodyRecord* copy, BodyId id) const {
     WIMBLE_CHECK(is_valid(id), "body %u (generation %u) does not exist", id.index, id.generation);
-    const BodyRecord& record = records()[id.index];
+    const BodyRecord& record = copy[id.index];
     return {record.position + -rotate(record.rotation, bodies_[id.index].center), record.rotation, record.velocity,
             record.angular_velocity};
 }
@@ -327,12 +340,6 @@ void World::step(JobSystem& jobs) {
         workers_[i] = {};
     }
 
-    if (static_tree_dirty_) {
-        build_static_tree();
-    }
-    if (moving_tree_dirty_) {
-        build_moving_tree();
-    }
     collect_moved_shapes();
 
     solver_ = {records(),
@@ -353,8 +360,15 @@ void World::step(JobSystem& jobs) {
                         make_softness(60.0f, 5.0f, substep_dt_),
                         1.0f / substep_dt_};
 
-    // Buradan sonraki aşamaları update_pairs ve update_colors ekler.
+    // Buradan sonraki aşamaları update_pairs ve ondan sonra gelen tek parçalılar ekler.
     runner_.begin(worker_count_);
+    runner_.set_phase(phase_tree);
+    if (static_tree_.needs_build()) {
+        static_tree_.add_build_stages(runner_, fat_boxes_, new_pairs_, sort_scratch_);
+    }
+    if (moving_tree_.needs_build()) {
+        add_moving_tree_build();
+    }
     runner_.set_phase(phase_pairs);
     runner_.add(&World::stage<&World::find_pairs>, this, searched_count_, find_grain);
     runner_.set_phase(phase_new_pairs);
@@ -365,62 +379,51 @@ void World::step(JobSystem& jobs) {
     current_ = (current_ + 1) % 3;
 
     for (u32 i = 0; i < worker_count_; ++i) {
-        stats_.moved_shapes += workers_[i].moved_shapes;
         stats_.manifolds += workers_[i].manifolds;
         stats_.reused_manifolds += workers_[i].reused_manifolds;
         stats_.points += workers_[i].points;
     }
-    if (stats_.moved_shapes != 0) {
-        // Sayıya bakar, süreye değil: ağacın sırası her çalıştırmada aynı kalır.
-        moved_since_build_ += stats_.moved_shapes;
-        if (moved_since_build_ > moving_tree_.size()) {
-            build_moving_tree();
-        } else {
-            moving_tree_.refit(fat_boxes_);
-        }
-    }
     const u64 end = platform::now_ns();
 
+    const u64 outside_stages = (stages_start - start) + (end - stages_done);
     stats_.awake_bodies = awake_count_;
     stats_.pairs = contacts_.count();
-    stats_.tree_ns = (stages_start - start) + (end - stages_done);
-    stats_.pairs_ns = runner_.phase_ns(phase_pairs) + runner_.phase_ns(phase_new_pairs);
+    stats_.tree_ns = outside_stages + runner_.phase_ns(phase_tree);
+    stats_.pairs_ns =
+        runner_.phase_ns(phase_pairs) + runner_.phase_ns(phase_new_pairs) + runner_.phase_ns(phase_fill_pairs);
     stats_.contacts_ns = runner_.phase_ns(phase_contacts);
-    stats_.colors_ns = runner_.phase_ns(phase_colors);
+    stats_.colors_ns = runner_.phase_ns(phase_colors) + runner_.phase_ns(phase_color_changes);
     stats_.prepare_ns = runner_.phase_ns(phase_prepare);
     stats_.solve_ns = runner_.phase_ns(phase_solve);
     stats_.finish_ns = runner_.phase_ns(phase_finish);
     stats_.total_ns = end - start;
-    stats_.serial_ns = stats_.tree_ns + runner_.phase_ns(phase_new_pairs) + stats_.colors_ns;
+    stats_.serial_ns = outside_stages + runner_.phase_ns(phase_new_pairs) + runner_.phase_ns(phase_colors);
     stats_.yields = runner_.yields();
 }
 
 // --- Ağaçlar ---
 
-void World::build_static_tree() {
-    u32 count = 0;
-    for (u32 i = 0; i < body_pool_.end(); ++i) {
-        if ((bodies_[i].generation & 1) == 0 || bodies_[i].type != BodyType::fixed) {
-            continue;
-        }
-        for (u32 number = bodies_[i].first_shape; number != no_index; number = shapes_[number].next) {
-            shape_list_[count++] = number;
-        }
-    }
-    static_tree_.build(fat_boxes_, shape_list_, count, new_pairs_, sort_scratch_);
-    static_tree_dirty_ = false;
+void World::add_moving_tree_build() {
+    moving_tree_.add_build_stages(runner_, fat_boxes_, new_pairs_, sort_scratch_);
+    moved_since_build_ = 0;
 }
 
-void World::build_moving_tree() {
-    u32 count = 0;
-    for (u32 i = 0; i < awake_count_; ++i) {
-        for (u32 number = bodies_[awake_bodies_[i]].first_shape; number != no_index; number = shapes_[number].next) {
-            shape_list_[count++] = number;
-        }
+// Kutular yazıldıktan sonra.
+void World::update_moving_tree(u32, u32, u32) {
+    for (u32 i = 0; i < worker_count_; ++i) {
+        stats_.moved_shapes += workers_[i].moved_shapes;
     }
-    moving_tree_.build(fat_boxes_, shape_list_, count, new_pairs_, sort_scratch_);
-    moving_tree_dirty_ = false;
-    moved_since_build_ = 0;
+    if (stats_.moved_shapes == 0) {
+        return;
+    }
+    runner_.set_phase(phase_tree);
+    // Sayıya bakar, süreye değil: ağacın sırası her çalıştırmada aynı kalır.
+    moved_since_build_ += stats_.moved_shapes;
+    if (moved_since_build_ > moving_tree_.size()) {
+        add_moving_tree_build();
+    } else {
+        moving_tree_.add_refit_stages(runner_, fat_boxes_);
+    }
 }
 
 Aabb World::shape_box(const Shape& shape, const BodyRecord& record) const {
@@ -517,46 +520,80 @@ void World::update_pairs(u32, u32, u32) {
     }
     const u32 cursor = new_pair_cursor_.load(std::memory_order_relaxed);
     const u32 written = cursor < new_pair_capacity_ ? cursor : new_pair_capacity_;
-    u32 count = 0;
+    new_pair_count_ = 0;
     for (u32 i = 0; i < written; ++i) {
         if (new_pairs_[i] != no_key) {
-            new_pairs_[count++] = new_pairs_[i];
+            new_pairs_[new_pair_count_++] = new_pairs_[i];
         }
     }
-    if (count != 0) {
-        sort_keys(new_pairs_, sort_scratch_, count, 0);
-        add_new_pairs(count);
+    if (new_pair_count_ == 0) {
+        add_contact_stages();
+        return;
     }
-
-    runner_.set_phase(phase_contacts);
-    runner_.add(&World::stage<&World::collide_pairs>, this, (contacts_.end() + 7) / 8, pair_blocks_per_part);
-    runner_.set_phase(phase_colors);
-    runner_.add(&World::stage<&World::update_colors>, this, 1, 1);
+    runner_.set_phase(phase_fill_pairs);
+    new_pair_sort_.add_stages(runner_, new_pairs_, sort_scratch_, new_pair_count_);
+    runner_.set_phase(phase_new_pairs);
+    runner_.add(&World::stage<&World::number_new_pairs>, this, 1, 1);
 }
 
-void World::add_new_pairs(u32 count) {
-    // Yer yetmeyecekse önce hareketsiz cisimle olanlar alınır: zeminden düşmek, iç içe geçmekten kötüdür.
-    const bool scarce = contacts_.available() < count;
-    const u32 passes = scarce ? 2 : 1;
-    for (u32 pass = 0; pass < passes; ++pass) {
-        for (u32 i = 0; i < count; ++i) {
-            const u64 key = new_pairs_[i];
-            const u32 first = static_cast<u32>(key >> 32);
-            const u32 second = static_cast<u32>(key);
-            if (scarce) {
-                const bool both_dynamic = is_dynamic(shapes_[first].body) && is_dynamic(shapes_[second].body);
-                if (both_dynamic != (pass == 1)) {
-                    continue;
-                }
-            }
-            if (contacts_.add(key, shapes_) != no_index) {
-                ++stats_.new_pairs;
-            } else {
-                ++stats_.dropped_pairs;
-                moved_.set(first);
-            }
+// Numaralar tek çekirdekte, topluca ayrılır; çiftlerin kendisini bütün worker'lar doldurur.
+void World::number_new_pairs(u32, u32, u32) {
+    if (contacts_.available() < new_pair_count_) {
+        new_pair_count_ = choose_new_pairs(new_pair_count_);
+    }
+    stats_.new_pairs = new_pair_count_;
+    reserved_pairs_ = contacts_.reserve(new_pair_count_);
+    runner_.set_phase(phase_fill_pairs);
+    runner_.add(&World::stage<&World::fill_new_pairs>, this, new_pair_count_, fill_grain);
+    add_contact_stages();
+}
+
+void World::fill_new_pairs(u32 begin, u32 end, u32) {
+    for (u32 i = begin; i < end; ++i) {
+        contacts_.fill(reserved_pairs_, i, new_pairs_[i], shapes_);
+    }
+}
+
+// Yer yetmiyor. Zeminden düşmek iç içe geçmekten kötüdür: önce hareketsiz cisimle olanlar alınır, onlar da sığmazsa en
+// büyük numaralı hareketli çiftler çıkarılır. Alınanlar new_pairs_'in başına gelir, dönen onların sayısıdır.
+u32 World::choose_new_pairs(u32 count) {
+    u32 kept = 0;
+    u32 rest = 0;
+    for (u32 i = 0; i < count; ++i) {
+        const u64 key = new_pairs_[i];
+        const bool both_dynamic =
+            is_dynamic(shapes_[key >> 32].body) && is_dynamic(shapes_[static_cast<u32>(key)].body);
+        if (both_dynamic) {
+            sort_scratch_[rest++] = key;
+        } else {
+            new_pairs_[kept++] = key;
         }
     }
+    std::memcpy(new_pairs_ + kept, sort_scratch_, rest * sizeof(u64));
+
+    for (u32 index = contacts_.end(); index-- > 0 && contacts_.available() < kept;) {
+        const ContactPair& pair = contacts_.pair(index);
+        if (pair.shape_a == no_index || !is_dynamic(pair.body_a) || !is_dynamic(pair.body_b)) {
+            continue;
+        }
+        moved_.set(pair.shape_a);
+        contacts_.remove(index);
+        ++stats_.dropped_pairs;
+    }
+
+    const u32 accepted = contacts_.available() < count ? contacts_.available() : count;
+    for (u32 i = accepted; i < count; ++i) {
+        moved_.set(static_cast<u32>(new_pairs_[i] >> 32));
+        ++stats_.dropped_pairs;
+    }
+    return accepted;
+}
+
+void World::add_contact_stages() {
+    runner_.set_phase(phase_contacts);
+    runner_.add(&World::stage<&World::collide_pairs>, this, (contacts_.count() + 7) / 8, pair_blocks_per_part);
+    runner_.set_phase(phase_colors);
+    runner_.add(&World::stage<&World::remove_ended_pairs>, this, 1, 1);
 }
 
 // --- Temas ---
@@ -564,19 +601,18 @@ void World::add_new_pairs(u32 count) {
 void World::collide_pairs(u32 begin, u32 end, u32 worker) {
     WorkerData& data = workers_[worker];
     const BodyRecord* const from = records();
-    const u32 pair_end = contacts_.end();
+    const u32 pair_count = contacts_.count();
     for (u32 block = begin; block < end; ++block) {
-        const u32 first = block * 8;
+        const u32* const numbers = contacts_.live_pairs() + static_cast<usize>(block) * 8;
+        const ContactPair* pairs[8] = {};
         u32 alive = 0;
-        for (u32 lane = 0; lane < 8 && first + lane < pair_end; ++lane) {
-            const ContactPair& pair = contacts_.pair(first + lane);
-            if (pair.shape_a == no_index) {
-                continue;
-            }
+        for (u32 lane = 0; lane < 8 && block * 8 + lane < pair_count; ++lane) {
+            const ContactPair& pair = contacts_.pair(numbers[lane]);
+            pairs[lane] = &pair;
             // Kutusu değişmemiş iki şekil hâlâ değiyordur. Durulmuş sahnede kutulara hiç bakılmaz.
             if (searched_count_ != 0 && (searched_.test(pair.shape_a) || searched_.test(pair.shape_b)) &&
                 !overlaps(fat_boxes_[pair.shape_a], fat_boxes_[pair.shape_b])) {
-                ended_.set(first + lane);
+                ended_.set(numbers[lane]);
                 continue;
             }
             alive |= 1u << lane;
@@ -585,18 +621,18 @@ void World::collide_pairs(u32 begin, u32 end, u32 worker) {
             continue;
         }
 
-        const u32 still = find_still_pairs(contacts_.pairs() + first, alive, from);
+        const u32 still = find_still_pairs(pairs, alive, from);
         for (u32 lane = 0; lane < 8; ++lane) {
             if (((alive >> lane) & 1) == 0) {
                 continue;
             }
-            ContactPair& pair = contacts_.pair(first + lane);
+            ContactPair& pair = contacts_.pair(numbers[lane]);
             bool reused = ((still >> lane) & 1) != 0;
             if (!reused) {
                 Manifold& manifold = contacts_.manifold(pair.manifold);
                 reused = refresh_contact(pair, manifold, from[pair.body_a], from[pair.body_b], shapes_);
                 if ((pair.point_count != 0) != (manifold.slot != no_index)) {
-                    changed_.set(first + lane);
+                    changed_.set(numbers[lane]);
                 }
             }
             if (pair.point_count != 0) {
@@ -617,6 +653,9 @@ void World::finish_bodies(u32 begin, u32 end, u32 worker) {
     for (u32 i = begin; i < end; ++i) {
         const u32 index = awake_bodies_[i];
         const SolverBody& body = solver_bodies_[i + 1];
+        // NaN'lı kutu ağaçta kardeşlerini de görünmez yapar, burada durmazsa hata başka cisimlerde ortaya çıkar.
+        WIMBLE_ASSERT(is_finite(body.velocity) && is_finite(body.angular_velocity) && is_finite(body.delta_position),
+                      "body %u is not finite after the step", index);
         BodyRecord& record = to[index];
         record.position = from[index].position + body.delta_position;
         record.rotation = normalize(body.delta_rotation * from[index].rotation);
@@ -628,6 +667,7 @@ void World::finish_bodies(u32 begin, u32 end, u32 worker) {
             if (!contains(fat_boxes_[number], box)) {
                 fat_boxes_[number] = grow_box(box, shapes_[number].hull->radius, record.velocity);
                 moved_.set(number);
+                moving_tree_.mark_changed(number);
                 ++moved;
             }
         }

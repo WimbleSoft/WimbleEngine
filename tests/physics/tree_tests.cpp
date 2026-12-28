@@ -36,6 +36,48 @@ TEST_CASE(sort_keys_matches_std_sort) {
     }
 }
 
+namespace {
+
+// Aşamaları eklenir eklenmez çalıştırır.
+struct Stages {
+    explicit Stages(u32 worker_count) : jobs(JobSystemDesc{.worker_count = worker_count}) {
+        REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 1 * mib}));
+        runner.init(arena, BoxTree::max_build_stages);
+    }
+    template <class F>
+    void run(const F& add) {
+        runner.begin((*jobs).worker_count());
+        add(runner);
+        runner.run(*jobs);
+    }
+
+    test::JobScope jobs;
+    Arena arena;
+    StageRunner runner;
+};
+
+} // namespace
+
+TEST_CASE(key_sort_matches_std_sort) {
+    std::mt19937_64 random(24);
+    for (const u32 worker_count : {1u, 7u}) {
+        Stages stages(worker_count);
+        // Birleştirme turu çift ve tek, son parçası yarım ve eşsiz kalan boylar.
+        for (const u32 count : {0u, 1u, 1000u, 1024u, 1025u, 2048u, 3000u, 5000u, 9217u}) {
+            std::vector<u64> keys(count);
+            std::vector<u64> scratch(count);
+            for (u64& key : keys) {
+                key = random() & 0x00000FFF00000FFF;
+            }
+            std::vector<u64> expected = keys;
+            std::sort(expected.begin(), expected.end());
+            KeySort sort;
+            stages.run([&](StageRunner& runner) { sort.add_stages(runner, keys.data(), scratch.data(), count); });
+            REQUIRE(keys == expected);
+        }
+    }
+}
+
 TEST_CASE(tree_matches_brute_force) {
     constexpr u32 count = 2000;
     constexpr f32 world_size = 15.0f;
@@ -43,13 +85,13 @@ TEST_CASE(tree_matches_brute_force) {
     std::vector<Vec3> centers(count);
     std::vector<Vec3> extents(count);
     std::vector<Aabb> boxes(count);
-    std::vector<u32> ids(count);
     for (u32 i = 0; i < count; ++i) {
         centers[i] = test::random_vec3(random) * world_size;
         extents[i] = {test::random_between(random, 0.1f, 0.8f), test::random_between(random, 0.1f, 0.8f),
                       test::random_between(random, 0.1f, 0.8f)};
-        ids[i] = i;
+        boxes[i] = {centers[i] - extents[i], 0.0f, centers[i] + extents[i], 0.0f};
     }
+    Stages stages(4);
 
     Arena arena;
     REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 16 * mib}));
@@ -60,18 +102,36 @@ TEST_CASE(tree_matches_brute_force) {
     std::vector<u32> found;
     std::vector<u32> expected;
     u64 pairs = 0;
+    for (u32 i = 0; i < count; ++i) {
+        tree.insert(i);
+    }
+    u32 used = count;
     for (u32 step = 0; step < 100 / test::slow_divisor; ++step) {
-        for (u32 i = 0; i < count; ++i) {
+        // Dizi boyu sekizin katı olan ve olmayan ağaçlar, yeniden kurulan ve yalnızca değişen dalları yenilenenler.
+        const bool build = step % 4 == 0;
+        for (u32 wanted = count - step / 4 % 9; build && used != wanted;) {
+            if (used > wanted) {
+                tree.remove(--used);
+            } else {
+                tree.insert(used++);
+            }
+        }
+        // Kimi adımda hepsi, kimi adımda birkaçı oynar.
+        const u32 stride = step % 4 == 2 ? 97 : 1;
+        for (u32 i = step % stride; i < count; i += stride) {
             centers[i] = centers[i] + test::random_vec3(random) * 0.5f;
             boxes[i] = {centers[i] - extents[i], 0.0f, centers[i] + extents[i], 0.0f};
+            if (!build && i < used) {
+                tree.mark_changed(i);
+            }
         }
-        // Dizi boyu sekizin katı olan ve olmayan ağaçlar, yeniden kurulan ve yalnızca yenilenenler.
-        const u32 used = count - step / 4 % 9;
-        if (step % 4 == 0) {
-            tree.build(boxes.data(), ids.data(), used, keys.data(), scratch.data());
-        } else {
-            tree.refit(boxes.data());
-        }
+        stages.run([&](StageRunner& runner) {
+            if (build) {
+                tree.add_build_stages(runner, boxes.data(), keys.data(), scratch.data());
+            } else {
+                tree.add_refit_stages(runner, boxes.data());
+            }
+        });
         const Aabb* const all = boxes.data(); // debug'da vector'ün sınır denetimi döngüyü yavaşlatır
         for (u32 i = 0; i < used; ++i) {
             found.clear();
@@ -100,19 +160,27 @@ TEST_CASE(tree_refit_keeps_every_box) {
     BoxTree tree;
     tree.init(arena, count);
     std::vector<Aabb> boxes(count);
-    std::vector<u32> ids(count);
     std::vector<u64> keys(count);
     std::vector<u64> scratch(count);
+    Stages stages(1);
+    const auto build = [&](StageRunner& runner) {
+        tree.add_build_stages(runner, boxes.data(), keys.data(), scratch.data());
+    };
+    for (u32 i = 0; i < count; ++i) {
+        tree.insert(i);
+    }
     for (u32 step = 0; step < 20; ++step) {
         for (u32 i = 0; i < count; ++i) {
             const Vec3 center = test::random_vec3(random) * 20.0f;
             boxes[i] = {center - Vec3{0.5f, 0.5f, 0.5f}, 0.0f, center + Vec3{0.5f, 0.5f, 0.5f}, 0.0f};
-            ids[i] = i;
+            if (step != 0) {
+                tree.mark_changed(i);
+            }
         }
         if (step == 0) {
-            tree.build(boxes.data(), ids.data(), count, keys.data(), scratch.data());
+            stages.run(build);
         } else {
-            tree.refit(boxes.data());
+            stages.run([&](StageRunner& runner) { tree.add_refit_stages(runner, boxes.data()); });
         }
         for (u32 i = 0; i < count; ++i) {
             u32 hits = 0;
@@ -120,7 +188,11 @@ TEST_CASE(tree_refit_keeps_every_box) {
             REQUIRE_EQ(hits, 1u);
         }
     }
-    tree.build(boxes.data(), ids.data(), 0, keys.data(), scratch.data());
+    for (u32 i = 0; i < count; ++i) {
+        tree.remove(i);
+    }
+    REQUIRE(tree.needs_build());
+    stages.run(build);
     u32 hits = 0;
     tree.query(boxes[0], [&](u32) { ++hits; });
     REQUIRE_EQ(hits, 0u);

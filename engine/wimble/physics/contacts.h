@@ -7,6 +7,8 @@
 #include "wimble/physics/collide_hull.h"
 #include "wimble/physics/storage.h"
 
+#include <atomic>
+
 namespace wimble::physics {
 
 struct ManifoldPoint {
@@ -33,13 +35,30 @@ struct alignas(64) Manifold {
 };
 static_assert(sizeof(Manifold) == 192);
 
-// Aynı renkteki yüzeylerin hiçbir ikisi aynı hareketli gövdeye dokunmaz. Liste, lanes'lik gruplar halinde çözülür.
+// Liste, sekizlik gruplar halinde çözülür. Taşma kümesi dışında, aynı renkteki yüzeylerin hiçbir ikisi aynı
+// hareketli gövdeye dokunmaz.
 struct ContactColor {
     const u32* manifolds;
     u32 count;
-    u32 lanes;
+    bool repeats_bodies; // taşma kümesi
 
-    [[nodiscard]] u32 batch_count() const { return (count + lanes - 1) / lanes; }
+    [[nodiscard]] u32 batch_count() const { return (count + 7) / 8; }
+};
+
+// Renk verirken gerekenler, yan yana: renkler tek çekirdekte dağıtılır, yüzeylerin kendisi okunsa her biri ayrı bir
+// önbellek kaçırması olurdu.
+enum class ColorChange : u8 { none, start, stop };
+struct ColorRequest {
+    u32 pair; // çağıranın, ContactSet kullanmaz
+    u32 manifold;
+    u32 body_a;
+    u32 body_b;
+    ColorChange change; // çağıranın
+    bool a_is_dynamic;
+    bool b_is_dynamic;
+    bool bounces;
+
+    [[nodiscard]] bool both_dynamic() const { return a_is_dynamic && b_is_dynamic; }
 };
 
 // Büyütülmüş kutuları değen iki şekil. B, yarıçapı küçük olandır: göreli hareket B'nin en uzak noktasıyla ölçülür
@@ -65,11 +84,11 @@ static_assert(sizeof(ContactPair) == 64);
     return shape < other ? (static_cast<u64>(shape) << 32) | other : (static_cast<u64>(other) << 32) | shape;
 }
 
-// Çiftlerin ve yüzeylerin havuzu, şekil çiftinden numaraya tablo, gövde başına çift listesi ve renkler.
-// Değiştiren çağrılar tek thread'den; o sırada has da çağrılmaz.
+// Çiftlerin ve yüzeylerin havuzu, var olan şekil çiftlerinin tablosu, gövde başına çift listesi ve renkler.
+// fill dışında değiştiren çağrılar tek thread'den; o sırada has da çağrılmaz.
 class ContactSet {
 public:
-    // 0. renk taşma kümesidir: yüzeyleri aynı gövdeye dokunabilir, bu yüzden tek tek ve sırayla çözülür.
+    // 0. renk taşma kümesidir: yüzeyleri aynı gövdeye dokunabilir, bu yüzden grupları tek çekirdekte, sırayla çözülür.
     static constexpr u32 color_count = 33;
     static constexpr u32 overflow_color = 0;
 
@@ -82,11 +101,26 @@ public:
     void remove(u32 index);
     void remove_all_of(u32 body);
 
+    // Toplu ekleme: reserve numaraları verir, i. çifti fill doldurur. Dolduranlar aynı anda çalışabilir; hepsi bitene
+    // kadar bu nesneden başka bir şey okunmaz. Sonuç, sırayla add çağırmakla aynıdır.
+    struct NewPairs {
+        IndexPool::Batch pairs;
+        IndexPool::Batch manifolds;
+        u32 first_live;
+    };
+    // count, available()'ı aşamaz.
+    [[nodiscard]] NewPairs reserve(u32 count);
+    u32 fill(const NewPairs& reserved, u32 i, u64 key, const Shape* shapes);
+
+    // pair ve change boş kalır.
+    [[nodiscard]] ColorRequest color_request(u32 manifold, const Body* bodies) const;
     // Yüzeye renk verir. Renk, stop_solving'e kadar değişmez. Çözücüde yer yoksa false.
-    [[nodiscard]] bool start_solving(u32 manifold, bool a_is_dynamic, bool b_is_dynamic);
+    [[nodiscard]] bool start_solving(const ColorRequest& request);
     void stop_solving(u32 manifold);
+    // Taşma kümesindeki yüzeye boşalan bir rengi verir. Boş renk yoksa false.
+    bool leave_overflow(const ColorRequest& request);
     [[nodiscard]] ContactColor color(u32 index) const {
-        return {color_lists_[index], color_sizes_[index], index == overflow_color ? 1u : 8u};
+        return {color_lists_[index], color_sizes_[index], index == overflow_color};
     }
     // Bütün renklerin gruplarının toplamı bunu aşmaz.
     [[nodiscard]] u32 batch_capacity() const { return batch_capacity_; }
@@ -103,11 +137,14 @@ public:
     }
     [[nodiscard]] ContactPair& pair(u32 index) { return pairs_[index]; }
     [[nodiscard]] const ContactPair& pair(u32 index) const { return pairs_[index]; }
-    [[nodiscard]] const ContactPair* pairs() const { return pairs_; }
+    // Var olan çiftlerin numaraları, count() tane, sırasız ama her çalıştırmada aynı.
+    [[nodiscard]] const u32* live_pairs() const { return live_; }
     [[nodiscard]] Manifold& manifold(u32 index) { return manifolds_[index]; }
     [[nodiscard]] const Manifold& manifold(u32 index) const { return manifolds_[index]; }
 
 private:
+    friend struct WorldTesting;
+
     static constexpr u64 empty_key = ~u64{0};
 
     // Bağ = çift numarası * 2 + taraf (0: A, 1: B).
@@ -118,15 +155,19 @@ private:
 
     [[nodiscard]] u32 home_slot(u64 key) const { return static_cast<u32>((key * 0x9E3779B97F4A7C15) >> key_shift_); }
     [[nodiscard]] u32 find_slot(u64 key) const;
+    void insert_key(u64 key);
     void link(u32 index, u32 side, u32 body);
     void unlink(u32 index, u32 side, u32 body);
 
     ContactPair* pairs_ = nullptr;
     Links* links_ = nullptr;
     Manifold* manifolds_ = nullptr;
-    u32* body_links_ = nullptr; // gövdenin ilk bağı ya da no_index
-    u64* keys_ = nullptr; // açık adresli tablo, en çok yarısı dolu
-    u32* values_ = nullptr;
+    u32* live_ = nullptr;
+    u32* live_places_ = nullptr; // çift numarasından live_ içindeki yerine
+    // İkisinin düzeni fill'lerin zamanlamasına bağlıdır, sonuca yansıtılmaz.
+    std::atomic<u32>* body_links_ = nullptr; // gövdenin ilk bağı ya da no_index
+    std::atomic<u64>* keys_ = nullptr; // açık adresli tablo, en çok yarısı dolu
+    AtomicBits doomed_; // remove_all_of'un sıralaması
     u32 key_mask_ = 0;
     u32 key_shift_ = 0;
     IndexPool pair_pool_;
@@ -142,9 +183,13 @@ private:
     u32 bouncy_count_ = 0;
 };
 
-// pairs[0..8) içinden, son tam hesaptan beri yeniden hesap gerektirecek kadar oynamamış olanlar. Yalnızca lanes'teki
-// çiftlere bakar. Durulmuş sahnede bütün çiftler buradan geçer, refresh_contact'e hiç gidilmez.
-[[nodiscard]] u32 find_still_pairs(const ContactPair* pairs, u32 lanes, const BodyRecord* records);
+// Son tam hesaptan beri yeniden hesap gerektirecek kadar oynamamış olanlar. Yalnızca lanes'teki çiftlere bakar,
+// öbürlerinin adresi okunmaz. Durulmuş sahnede bütün çiftler buradan geçer, refresh_contact'e hiç gidilmez.
+[[nodiscard]] u32 find_still_pairs(const ContactPair* const (&pairs)[8], u32 lanes, const BodyRecord* records);
+
+// Normale dik bir birim vektör, ikisi de A'nın ekseninde. Yüzeyin birinci sürtünme yönüdür, ikincisi
+// cross(normal, bu). solver_prepare.cpp'deki sekizlisiyle aynı kural.
+[[nodiscard]] Vec3 contact_tangent(const Vec3& normal);
 
 // Çiftin temasını iki gövdenin bu duruşuna getirir. Az oynadıysa yalnızca uzaklıkları günceller ve true döner.
 bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a, const BodyRecord& b,

@@ -54,6 +54,38 @@ TEST_CASE(same_hash_any_workers) {
     }
 }
 
+TEST_CASE(toppled_pyramids_same_hash_any_workers) {
+    // Yavaş derlemede de alt sıralar öbür piramidin altına girecek kadar yol alır.
+    constexpr u32 steps = test::slow_divisor == 1 ? 120 : 24;
+    constexpr u32 base = test::slow_divisor == 1 ? 10 : 5;
+    u64 expected = 0;
+    for (const u32 worker_count : {1u, 2u, 7u, 32u}) {
+        test::JobScope jobs(JobSystemDesc{.worker_count = worker_count});
+        World world;
+        world.init(samples::physics::pyramid_world());
+        samples::physics::build_pyramids(world, pyramid_count, base);
+        u32 ended = 0;
+        for (u32 i = 0; i < steps; ++i) {
+            if (i == steps / 4) {
+                samples::physics::topple_pyramids(world, pyramid_count, base);
+            }
+            world.step(*jobs);
+            ended += world.stats().ended_pairs;
+            REQUIRE_EQ(world.stats().dropped_pairs, 0u);
+            REQUIRE_EQ(world.stats().dropped_manifolds, 0u);
+            if (i % 10 == 0) {
+                test::progress();
+            }
+        }
+        REQUIRE_GT(ended, pyramid_count * base);
+        const u64 hash = world.state_hash();
+        if (worker_count == 1) {
+            expected = hash;
+        }
+        REQUIRE_EQ(hash, expected);
+    }
+}
+
 TEST_CASE(pyramid_step_allocates_nothing) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 4});
     World world;

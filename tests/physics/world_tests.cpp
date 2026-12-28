@@ -39,6 +39,49 @@ TEST_CASE(physics_body_keeps_its_state) {
     REQUIRE_EQ(state.angular_velocity.z, 2.0f);
 }
 
+TEST_CASE(previous_state_is_one_step_behind) {
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 2});
+    World world;
+    world.init(test::small_world());
+    // Kökü ağırlık merkezinde olmayan gövde: iki durum da kökü vermeli.
+    ShapeDesc shape;
+    shape.hull = &box;
+    shape.offset = {1.0f, 0.0f, 0.0f};
+    BodyDesc desc;
+    desc.shapes = &shape;
+    desc.shape_count = 1;
+    desc.position = {5.0, 50.0, 0.0};
+    desc.velocity = {6.0f, 0.0f, 0.0f};
+    desc.angular_velocity = {0.0f, 0.0f, 2.0f};
+    const auto require_same = [](const BodyState& a, const BodyState& b) {
+        REQUIRE_EQ(a.position.x, b.position.x);
+        REQUIRE_EQ(a.position.y, b.position.y);
+        REQUIRE_EQ(a.position.z, b.position.z);
+        REQUIRE_EQ(a.rotation.z, b.rotation.z);
+        REQUIRE_EQ(a.rotation.w, b.rotation.w);
+        REQUIRE_EQ(a.velocity.x, b.velocity.x);
+        REQUIRE_EQ(a.velocity.y, b.velocity.y);
+        REQUIRE_EQ(a.angular_velocity.z, b.angular_velocity.z);
+    };
+    const BodyId first = world.create_body(desc);
+    require_same(world.previous_state(first), world.state(first));
+    // Üç kopyanın her biri en az bir kez öncekidir.
+    for (u32 i = 0; i < 4; ++i) {
+        const BodyState before = world.state(first);
+        world.step(*jobs);
+        require_same(world.previous_state(first), before);
+        REQUIRE_LT(world.state(first).position.y, before.position.y);
+    }
+
+    // Silinen gövdenin yerine doğan, onun geçmişini görmez.
+    world.destroy_body(first);
+    desc.position = {-5.0, 20.0, 0.0};
+    const BodyId second = world.create_body(desc);
+    REQUIRE_EQ(second.index, first.index);
+    require_same(world.previous_state(second), world.state(second));
+}
+
 TEST_CASE(stale_id_is_invalid) {
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
     World world;
@@ -154,6 +197,22 @@ CHILD_CASE(child_physics_zero_density) {
     create_shape(shape);
 }
 
+CHILD_CASE(child_physics_infinite_friction) {
+    const Hull box = make_box({1.0f, 1.0f, 1.0f});
+    ShapeDesc shape;
+    shape.hull = &box;
+    shape.material.friction = test::opaque(std::numeric_limits<f32>::infinity());
+    create_shape(shape);
+}
+
+CHILD_CASE(child_physics_infinite_restitution) {
+    const Hull box = make_box({1.0f, 1.0f, 1.0f});
+    ShapeDesc shape;
+    shape.hull = &box;
+    shape.material.restitution = test::opaque(std::numeric_limits<f32>::infinity());
+    create_shape(shape);
+}
+
 CHILD_CASE(child_physics_no_shapes) {
     create_shape({}, test::opaque(0u));
 }
@@ -186,6 +245,8 @@ TEST_CASE(bad_shape_checks) {
     test::require_child_stops("child_physics_nan_position", "body position is not finite");
     test::require_child_stops("child_physics_zero_rotation", "body rotation is not a unit quaternion");
     test::require_child_stops("child_physics_zero_density", "shape density must be positive");
+    test::require_child_stops("child_physics_infinite_friction", "friction and restitution must be finite");
+    test::require_child_stops("child_physics_infinite_restitution", "friction and restitution must be finite");
     test::require_child_stops("child_physics_no_shapes", "body needs 1 to 32 shapes, got 0");
     test::require_child_stops("child_physics_sphere", "sphere and capsule bodies are not supported yet");
     test::require_child_stops("child_physics_destroys_twice", "does not exist");
@@ -465,6 +526,63 @@ TEST_CASE(fixed_pairs_come_first_when_full) {
         const ContactPair& pair = world.contacts().pair(i);
         REQUIRE(pair.body_a == floor.index || pair.body_b == floor.index);
     }
+}
+
+namespace {
+
+// Gövdenin zeminle, çözücüde yeri olan bir teması var mı.
+bool is_solved_with(const World& world, BodyId body, BodyId floor) {
+    const ContactSet& contacts = world.contacts();
+    for (u32 i = 0; i < contacts.count(); ++i) {
+        const ContactPair& pair = contacts.pair(contacts.live_pairs()[i]);
+        const bool matches = (pair.body_a == body.index && pair.body_b == floor.index) ||
+                             (pair.body_a == floor.index && pair.body_b == body.index);
+        if (matches && contacts.manifold(pair.manifold).slot != no_index) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Yüksekte iç içe geçmiş kutular desc'in sınırını doldurduktan sonra zemine bir kutu konur.
+void require_floor_holds(const WorldDesc& desc, u32 crowd) {
+    const Hull ground = make_box({10.0f, 0.5f, 10.0f});
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 2});
+    World world;
+    world.init(desc);
+    const BodyId floor = test::add_body(world, ground, BodyType::fixed, {0.0, -0.5, 0.0});
+    for (u32 i = 0; i < crowd; ++i) {
+        test::add_body(world, box, BodyType::dynamic, {i * 0.005, 500.0, 0.0});
+    }
+    // Tek adım: iç içe kutular birkaç adımda birbirinden uzaklaşır ve yer açılır.
+    world.step(*jobs);
+    REQUIRE_GT(world.stats().dropped_pairs + world.stats().dropped_manifolds, 0u);
+    const BodyId late = test::add_body(world, box, BodyType::dynamic, {0.0, 0.5, 0.0});
+    REQUIRE(world.is_valid(late));
+    // Tutulmayan kutu 0,49'un altına üç adımda düşer, yavaş derlemede yarısı yeter.
+    constexpr u32 steps = test::slow_divisor == 1 ? 60 : 30;
+    for (u32 i = 0; i < steps; ++i) {
+        world.step(*jobs);
+        REQUIRE(is_solved_with(world, late, floor));
+        REQUIRE_GT(world.state(late).position.y, 0.49);
+    }
+}
+
+} // namespace
+
+TEST_CASE(full_pair_pool_keeps_the_floor) {
+    // 15 cismin 105 çifti var.
+    WorldDesc desc = test::small_world();
+    desc.max_pairs = 100;
+    require_floor_holds(desc, 15);
+}
+
+TEST_CASE(full_solver_keeps_the_floor) {
+    // 40 cismin 780 yüzeyi var, 41 cisimlik çözücü en çok 592'sini alır.
+    WorldDesc desc = test::small_world();
+    desc.max_awake = 41;
+    require_floor_holds(desc, 40);
 }
 
 // --- Aynılık ve bellek ---

@@ -23,14 +23,23 @@ struct ContactBatchPoint {
 //
 // Noktaların normali ortaktır, bu yüzden aralarındaki etki altı sayıdır (coupling): çözerken gövde hızları nokta
 // başına değil, yüzey başına bir kez değişir.
+//
+// Taşma kümesinin grubunda bir gövde n şeritte birden geçebilir. O zaman gövde n eşit parçaya bölünmüş sayılır: her
+// şerit kütlesi n'de bir olan bir parçayı çözer, sonunda parçaların hızı ortalanır. Toplam impuls aynen gövdeye geçer
+// ve şeritler, birbirini görmeden aynı yükü n kez taşımaz.
 template <class W>
 struct alignas(64) ContactBatch {
+    // Yuva: 0-7 A tarafının şeritleri, 8-15 B tarafının.
+    [[nodiscard]] u32 body_at(u32 place) const { return place < 8 ? body_a[place] : body_b[place - 8]; }
+
     u32 body_a[8];
     u32 body_b[8];
-    u32 writes_a; // gövdesi hareketli olan şeritler, öbür gövdeler yazılmaz
-    u32 writes_b;
-    u32 bouncy_lanes;
+    u8 writes_a; // gövdesi hareketli olan şeritler, öbür gövdeler yazılmaz
+    u8 writes_b;
+    u8 bouncy_lanes;
+    bool repeats_bodies;
     f32 inverse_dt; // 1 / alt adım
+    u8 sharers[16]; // repeats_bodies ise: gövdenin geçtiği yuva sayısı, ilk yuvasında; öbürlerinde 0
 
     Vec3W<W> normal; // A'dan B'ye
     W inverse_mass_a;

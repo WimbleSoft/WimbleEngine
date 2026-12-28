@@ -37,6 +37,47 @@ void store_motion(SolverBody* bodies, const u32 (&index)[8], u32 lanes, const Mo
     }
 }
 
+// Birkaç yuvada geçen gövdenin hızı, parçalarının ortalamasıdır. Farklar toplanır ki SolverBody'nin öbür alanları
+// yuvarlanmasın.
+template <class W>
+void store_split_motions(const ContactBatch<W>& batch, SolverBody* bodies, const Motion<W>& a, const Motion<W>& b) {
+    W rows[2][8] = {{a.linear.x, a.linear.y, a.linear.z, a.angular.x, a.angular.y, a.angular.z, a.kept[0], a.kept[1]},
+                    {b.linear.x, b.linear.y, b.linear.z, b.angular.x, b.angular.y, b.angular.z, b.kept[0], b.kept[1]}};
+    transpose8x8(rows[0]);
+    transpose8x8(rows[1]);
+    const u32 writes = batch.writes_a | (static_cast<u32>(batch.writes_b) << 8);
+    for (u32 place = 0; place < 16; ++place) {
+        const u32 sharers = batch.sharers[place];
+        if (sharers == 0 || ((writes >> place) & 1) == 0) {
+            continue;
+        }
+        const u32 body = batch.body_at(place);
+        f32* const target = as_floats(bodies[body]);
+        if (sharers == 1) {
+            store(target, rows[place / 8][place % 8]);
+            continue;
+        }
+        const W old = load<W>(target);
+        W change = splat<W>(0.0f);
+        for (u32 other = place; other < 16; ++other) {
+            if (batch.body_at(other) == body) {
+                change = change + (rows[other / 8][other % 8] - old);
+            }
+        }
+        store(target, fma(change, splat<W>(1.0f / static_cast<f32>(sharers)), old));
+    }
+}
+
+template <class W>
+void store_motions(const ContactBatch<W>& batch, SolverBody* bodies, const Motion<W>& a, const Motion<W>& b) {
+    if (batch.repeats_bodies) {
+        store_split_motions(batch, bodies, a, b);
+        return;
+    }
+    store_motion(bodies, batch.body_a, batch.writes_a, a);
+    store_motion(bodies, batch.body_b, batch.writes_b, b);
+}
+
 template <class W>
 void push(const ContactBatch<W>& batch, Motion<W>& a, Motion<W>& b, const Vec3W<W>& impulse, const Vec3W<W>& torque_a,
           const Vec3W<W>& torque_b) {
@@ -188,8 +229,7 @@ void solve_batches(ContactBatch<W>* batches, SolverBody* bodies, u32 begin, u32 
             solve_twist(batch, normal_impulse, a, b);
             solve_friction(batch, normal_impulse, a, b);
         }
-        store_motion(bodies, batch.body_a, batch.writes_a, a);
-        store_motion(bodies, batch.body_b, batch.writes_b, b);
+        store_motions(batch, bodies, a, b);
     }
 }
 
@@ -216,8 +256,7 @@ void warm_start_contacts(const ContactBatch<W>* batches, SolverBody* bodies, u32
                                              cross(batch.normal, batch.tangent), batch.friction_impulse[1]);
         const Vec3W<W> twist = batch.normal * batch.twist_impulse;
         push(batch, a, b, friction, cross(batch.center_a, friction) + twist, cross(batch.center_b, friction) + twist);
-        store_motion(bodies, batch.body_a, batch.writes_a, a);
-        store_motion(bodies, batch.body_b, batch.writes_b, b);
+        store_motions(batch, bodies, a, b);
     }
 }
 
@@ -256,8 +295,7 @@ void apply_restitution(ContactBatch<W>* batches, SolverBody* bodies, u32 begin, 
             return point.impulse - old;
         });
         push_along_normal(batch, a, b, changes);
-        store_motion(bodies, batch.body_a, batch.writes_a, a);
-        store_motion(bodies, batch.body_b, batch.writes_b, b);
+        store_motions(batch, bodies, a, b);
     }
 }
 

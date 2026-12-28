@@ -2,6 +2,7 @@
 #include "support/job_scope.h"
 #include "support/test.h"
 #include "wimble/physics/mass.h"
+#include "wimble/physics/testing.h"
 #include "wimble/physics/world.h"
 
 #include <cmath>
@@ -43,33 +44,55 @@ bool is_finite(const BodyState& state) {
            std::isfinite(length(state.angular_velocity));
 }
 
-// Eğimdeki kutunun yokuş aşağı aldığı yol.
-f64 slide_distance(f32 degrees, u32 steps) {
-    const Hull ground = make_box({20.0f, 0.5f, 5.0f});
+// Aynı kütledeki gövdelerin dünya eksenlerinde, başlangıç noktasına göre toplam açısal momentumu.
+Vec3 angular_momentum(const World& world, const std::vector<BodyId>& bodies, const MassProperties& mass) {
+    Vec3 total{};
+    for (const BodyId id : bodies) {
+        const BodyState state = world.state(id);
+        const Vec3 spin = rotate(conjugate(state.rotation), state.angular_velocity);
+        total = total + cross(to_vec3(state.position - DVec3{}), state.velocity * mass.mass) +
+                rotate(state.rotation, mass.inertia * spin);
+    }
+    return total;
+}
+
+MassProperties box_mass(const Hull& hull) {
+    ShapeDesc shape;
+    shape.hull = &hull;
+    return body_mass(&shape, 1);
+}
+
+// Eğimdeki kutunun yokuş aşağı, x ya da z yönünde aldığı yol. İki yön iki ayrı sürtünme teğetini dener.
+f64 slide_distance(f32 degrees, u32 steps, bool along_z) {
+    const Hull ground = make_box({20.0f, 0.5f, 20.0f});
     const Hull box = make_box({0.5f, 0.25f, 0.5f});
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
     World world;
     world.init(test::small_world());
-    const Quat slope = test::rotation_about(z_axis, -degrees * 0.0174532925f);
+    const f32 angle = degrees * 0.0174532925f;
+    const Quat slope = along_z ? test::rotation_about({1.0f, 0.0f, 0.0f}, angle) : test::rotation_about(z_axis, -angle);
+    const Vec3 downhill = along_z ? z_axis : Vec3{1.0f, 0.0f, 0.0f};
     const Material material{.friction = 0.5f};
     add_with_material(world, ground, BodyType::fixed, {}, slope, material);
-    const DVec3 start = DVec3{} + rotate(slope, {-10.0f, 0.75f, 0.0f});
+    const DVec3 start = DVec3{} + rotate(slope, downhill * -10.0f + Vec3{0.0f, 0.75f, 0.0f});
     const BodyId id = add_with_material(world, box, BodyType::dynamic, start, slope, material);
     for (u32 i = 0; i < steps; ++i) {
         world.step(*jobs);
     }
     const Vec3 moved = to_vec3(world.state(id).position - start);
-    return dot(moved, rotate(slope, {1.0f, 0.0f, 0.0f}));
+    return dot(moved, rotate(slope, downhill));
 }
 
 } // namespace
 
 TEST_CASE(friction_slope) {
     // tan(26,57) = 0,5: bunun altında durur, üstünde g (sin a - 0,5 cos a) ile hızlanır.
-    REQUIRE_LT(std::abs(slide_distance(25.5f, 600)), 0.01);
-    const f64 slid = slide_distance(35.0f, 120);
-    REQUIRE_GE(slid, 3.22 * 0.98);
-    REQUIRE_LE(slid, 3.22 * 1.02);
+    for (const bool along_z : {false, true}) {
+        REQUIRE_LT(std::abs(slide_distance(25.5f, 600, along_z)), 0.01);
+        const f64 slid = slide_distance(35.0f, 120, along_z);
+        REQUIRE_GE(slid, 3.22 * 0.98);
+        REQUIRE_LE(slid, 3.22 * 1.02);
+    }
 }
 
 TEST_CASE(twist_friction_stops_a_spinning_box) {
@@ -84,9 +107,57 @@ TEST_CASE(twist_friction_stops_a_spinning_box) {
         test::add_body(world, box, BodyType::dynamic, {0.0, 1.0, 0.0}, test::no_rotation, {}, {0.0f, 5.0f, 0.0f});
     for (u32 i = 0; i < 120; ++i) {
         world.step(*jobs);
+        if (i < 10) {
+            // Sürtünme merkezi köşelerin ortasından kaysa kutu eğilip titrerdi.
+            REQUIRE_LT(std::abs(world.state(id).velocity.y), 0.001f);
+        }
     }
     REQUIRE_LT(length(world.state(id).angular_velocity), 0.01f);
-    REQUIRE_GT(std::abs(world.state(id).rotation.y), 0.05f);
+    // Dört köşe merkezden r = 0,707 m uzakta: yavaşlama mu g r m / I = 25 rad/s^2, durana kadar 5^2 / (2 * 25) radyan.
+    const f32 turned = 2.0f * std::asin(std::abs(world.state(id).rotation.y));
+    REQUIRE_GE(turned, 0.45f);
+    REQUIRE_LE(turned, 0.55f);
+}
+
+TEST_CASE(free_rod_keeps_its_angular_momentum) {
+    // Enerji ve takla, jiroskop teriminin işareti ters olsa da aynı kalır. Dünya eksenlerindeki açısal momentum
+    // kalmaz: ters işarette ilk saniyede birkaç kez yön değiştirirdi. Örtük adım onu saniyede yaklaşık %2 azaltır.
+    const Hull rod = make_box({1.0f, 0.05f, 0.1f});
+    const MassProperties mass = box_mass(rod);
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    World world;
+    world.init(weightless());
+    const std::vector<BodyId> bodies{
+        test::add_body(world, rod, BodyType::dynamic, {}, test::no_rotation, {}, {3.0f, 0.0f, 3.0f})};
+    const Vec3 before = angular_momentum(world, bodies, mass);
+    for (u32 i = 0; i < 60; ++i) {
+        world.step(*jobs);
+        REQUIRE_LT(length(angular_momentum(world, bodies, mass) - before), 0.05f * length(before));
+    }
+}
+
+TEST_CASE(slipped_contact_keeps_angular_momentum) {
+    // İkinci adım, 15 mm kaymış eski yüzeyi yeniden kullanır. Normal kuvvet iki gövdeye kendi eski noktasından
+    // uygulansaydı impuls * 15 mm kadar açısal momentum doğardı.
+    const Hull box = make_box({0.08f, 0.08f, 0.08f});
+    const MassProperties mass = box_mass(box);
+    const Material smooth{.friction = 0.0f};
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    World world;
+    world.init(weightless());
+    const std::vector<BodyId> bodies{
+        add_with_material(world, box, BodyType::dynamic, {}, test::no_rotation, smooth),
+        add_with_material(world, box, BodyType::dynamic, {0.0, 0.16, 0.0}, test::no_rotation, smooth, 1000.0f,
+                          {0.9f, 0.0f, 0.0f})};
+    world.step(*jobs);
+    REQUIRE_EQ(world.stats().manifolds, 1u);
+    world.set_velocity(bodies[1], {0.0f, -2.0f, 0.0f}, {});
+    const Vec3 before = angular_momentum(world, bodies, mass);
+    world.step(*jobs);
+    REQUIRE_EQ(world.stats().reused_manifolds, 1u);
+    const f32 impulse = -world.state(bodies[0]).velocity.y * mass.mass;
+    REQUIRE_GT(impulse, 0.5f * mass.mass);
+    REQUIRE_LT(length(angular_momentum(world, bodies, mass) - before), 0.002f * impulse);
 }
 
 TEST_CASE(rest_gap) {
@@ -385,6 +456,84 @@ TEST_CASE(colors_are_disjoint) {
     REQUIRE_GT(started, 0u);
     REQUIRE_GT(ended, 0u);
     REQUIRE_EQ(world.stats().dropped_manifolds, 0u);
+}
+
+TEST_CASE(colors_are_released_with_their_contacts) {
+    // Geri verilmeyen renk yalnızca yavaşlatır: gövde bir süre sonra bütün temaslarını taşma kümesine koyardı.
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 2});
+    World world;
+    world.init(weightless());
+    std::vector<BodyId> bodies;
+    for (u32 i = 0; i < 8; ++i) {
+        bodies.push_back(
+            test::add_body(world, box, BodyType::dynamic, {(i & 1) * 1.0, ((i >> 1) & 1) * 1.0, (i >> 2) * 1.0}));
+    }
+    world.step(*jobs);
+    REQUIRE_GE(world.stats().manifolds, 12u);
+    for (u32 i = 0; i < 8; ++i) {
+        REQUIRE_NE(WorldTesting::body_colors(world, bodies[i].index), 0u);
+        const Vec3 away{(i & 1) != 0 ? 5.0f : -5.0f, (i & 2) != 0 ? 5.0f : -5.0f, (i & 4) != 0 ? 5.0f : -5.0f};
+        world.set_velocity(bodies[i], away, {});
+    }
+    for (u32 i = 0; i < 30; ++i) {
+        world.step(*jobs);
+    }
+    REQUIRE_EQ(world.stats().manifolds, 0u);
+    for (const BodyId id : bodies) {
+        REQUIRE_EQ(WorldTesting::body_colors(world, id.index), 0u);
+    }
+}
+
+TEST_CASE(overflow_returns_when_colors_free_up) {
+    const Hull plate = make_box({4.0f, 0.25f, 4.0f});
+    const Hull box = make_box({0.25f, 0.25f, 0.25f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 2});
+    World world;
+    world.init(weightless());
+    test::add_body(world, plate, BodyType::dynamic, {});
+    std::vector<BodyId> boxes;
+    for (u32 i = 0; i < 40; ++i) {
+        boxes.push_back(
+            test::add_body(world, box, BodyType::dynamic, {(i % 7) * 1.1 - 3.3, 0.5, (i / 7) * 1.1 - 3.3}));
+    }
+    world.step(*jobs);
+    REQUIRE_EQ(world.stats().manifolds, 40u);
+    REQUIRE_EQ(world.stats().overflow_manifolds, 8u);
+    // Küçük numaralı çiftler renkleri ilk alanlardır.
+    for (u32 i = 0; i < 12; ++i) {
+        world.destroy_body(boxes[i]);
+    }
+    world.step(*jobs);
+    REQUIRE_EQ(world.stats().manifolds, 28u);
+    REQUIRE_EQ(world.stats().overflow_manifolds, 0u);
+}
+
+TEST_CASE(crowded_plate_solves_every_contact) {
+    // Tek hareketli levhada yan yana değen 1.000 kasa: levhanın temaslarının çoğu renk bulamaz. Her biri ayrı grup
+    // tutsaydı çözücünün yeri kasaların arasındaki temaslara yetmezdi.
+    const Hull ground = make_box({30.0f, 0.5f, 30.0f});
+    const Hull plate = make_box({20.5f, 0.25f, 13.0f});
+    const Hull crate = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 7});
+    World world;
+    world.init(test::small_world());
+    test::add_body(world, ground, BodyType::fixed, {0.0, -0.5, 0.0});
+    const BodyId moving = test::add_body(world, plate, BodyType::dynamic, {0.0, 0.25, 0.0});
+    std::vector<BodyId> crates;
+    for (u32 i = 0; i < 1000; ++i) {
+        crates.push_back(test::add_body(world, crate, BodyType::dynamic, {(i % 40) - 19.5, 1.0, (i / 40) - 12.0}));
+    }
+    for (u32 i = 0; i < 60 / test::slow_divisor; ++i) {
+        world.step(*jobs);
+        REQUIRE_GT(world.stats().overflow_manifolds, 900u);
+        REQUIRE_EQ(world.stats().dropped_manifolds, 0u);
+        test::progress();
+    }
+    REQUIRE_GT(world.state(moving).position.y, 0.25 - 0.02);
+    for (const BodyId id : crates) {
+        REQUIRE_LE(std::abs(world.state(id).position.y - 1.0), 0.03);
+    }
 }
 
 TEST_CASE(overflow_solves_the_same_with_any_workers) {

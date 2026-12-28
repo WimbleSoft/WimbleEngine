@@ -17,27 +17,45 @@ endfunction()
 file(MAKE_DIRECTORY "${OUTPUT}")
 
 if(CASE STREQUAL "draw")
-    set(scene --api ${API} --scene crowd --agents 2000 --width 640 --height 360 --headless)
-    # Onceki calistirmanin dosyalari bu calistirmanin sonucu sanilmasin.
-    file(REMOVE "${OUTPUT}/first.png" "${OUTPUT}/first.json" "${OUTPUT}/second.png" "${OUTPUT}/second.json"
-        "${OUTPUT}/kept.json")
-    foreach(turn IN ITEMS first second)
-        run_viewer(0 ${scene} --frames 70 --capture "${OUTPUT}/${turn}.png" --stats "${OUTPUT}/${turn}.json")
-        file(READ "${OUTPUT}/${turn}.json" stats)
-        # Ilk 60 kare yazilmaz.
-        foreach(series IN ITEMS frame_ns gpu_ns)
-            string(JSON count LENGTH "${stats}" ${series})
-            if(NOT count EQUAL 10)
-                message(FATAL_ERROR "${turn}.json has ${count} values in ${series}, expected 10")
-            endif()
+    set(common --api ${API} --width 640 --height 360 --headless)
+    set(crowd ${common} --scene crowd --agents 2000)
+    set(physics ${common} --scene physics)
+    foreach(name IN ITEMS crowd physics)
+        set(first "${OUTPUT}/${name}_first")
+        set(second "${OUTPUT}/${name}_second")
+        # Onceki calistirmanin dosyalari bu calistirmanin sonucu sanilmasin.
+        file(REMOVE "${first}.png" "${first}.json" "${second}.png" "${second}.json")
+        foreach(turn IN ITEMS "${first}" "${second}")
+            run_viewer(0 ${${name}} --frames 70 --capture "${turn}.png" --stats "${turn}.json")
+            file(READ "${turn}.json" stats)
+            # Ilk 60 kare yazilmaz.
+            foreach(series IN ITEMS frame_ns gpu_ns)
+                string(JSON count LENGTH "${stats}" ${series})
+                if(NOT count EQUAL 10)
+                    message(FATAL_ERROR "${turn}.json has ${count} values in ${series}, expected 10")
+                endif()
+            endforeach()
         endforeach()
+        execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${first}.png" "${second}.png"
+            RESULT_VARIABLE result)
+        require_exit(0 "${result}" "the same ${name} command drew two different images")
     endforeach()
-    execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${OUTPUT}/first.png" "${OUTPUT}/second.png"
-        RESULT_VARIABLE result)
-    require_exit(0 "${result}" "the same command drew two different images")
+
+    # stats son fizik calistirmasinin. 1980 kutu ve 60. adimda gelen dort kutu.
+    string(JSON moving GET "${stats}" physics moving_bodies)
+    if(NOT moving EQUAL 1984)
+        message(FATAL_ERROR "the physics scene has ${moving} moving bodies, expected 1984")
+    endif()
+    foreach(value IN ITEMS step_average_ns step_worst_ns manifolds)
+        string(JSON number GET "${stats}" physics ${value})
+        if(NOT number GREATER 0)
+            message(FATAL_ERROR "the physics scene reports ${value} = ${number}")
+        endif()
+    endforeach()
 
     # Goruntu yazilamasa da olcum kalir.
-    run_viewer(1 ${scene} --frames 1 --capture "${OUTPUT}/missing/image.png" --stats "${OUTPUT}/kept.json")
+    file(REMOVE "${OUTPUT}/kept.json")
+    run_viewer(1 ${crowd} --frames 1 --capture "${OUTPUT}/missing/image.png" --stats "${OUTPUT}/kept.json")
     if(NOT EXISTS "${OUTPUT}/kept.json")
         message(FATAL_ERROR "the statistics were lost with the image")
     endif()

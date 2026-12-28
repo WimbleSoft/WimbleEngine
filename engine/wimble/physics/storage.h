@@ -41,6 +41,25 @@ public:
         free_[free_count_++] = index;
     }
 
+    // Arka arkaya alınan numaralar: i. öğe, i. take'in vereceğidir. Sonraki give_back'e kadar her thread okuyabilir.
+    struct Batch {
+        const u32* free;
+        u32 free_count;
+        u32 first_new;
+
+        [[nodiscard]] u32 operator[](u32 i) const {
+            return i < free_count ? free[free_count - 1 - i] : first_new + (i - free_count);
+        }
+    };
+    [[nodiscard]] Batch take_batch(u32 count) {
+        WIMBLE_ASSERT(count <= available());
+        const Batch batch{free_, free_count_, end_};
+        const u32 reused = count < free_count_ ? count : free_count_;
+        free_count_ -= reused;
+        end_ += count - reused;
+        return batch;
+    }
+
 private:
     u32* free_ = nullptr;
     u32 free_count_ = 0;
@@ -52,10 +71,12 @@ private:
 // Worker başına ayrı küme yok: işaret seyrek, birleştirme ise worker sayısıyla uzardı.
 class AtomicBits {
 public:
+    [[nodiscard]] static u32 words_for(u32 count) { return count / 64 + (count % 64 != 0 ? 1u : 0u); }
+
     void init(Arena& arena, u32 capacity) {
-        const usize words = words_for(capacity);
+        const u32 words = words_for(capacity);
         words_ = require_array<std::atomic<u64>>(arena, words);
-        for (usize i = 0; i < words; ++i) {
+        for (u32 i = 0; i < words; ++i) {
             new (&words_[i]) std::atomic<u64>(0);
         }
     }
@@ -64,34 +85,37 @@ public:
     [[nodiscard]] bool test(u32 index) const {
         return ((words_[index / 64].load(std::memory_order_relaxed) >> (index % 64)) & 1) != 0;
     }
+    // i. kelime 64 i ile 64 i + 63 arasıdır.
+    [[nodiscard]] u64 word(u32 i) const { return words_[i].load(std::memory_order_relaxed); }
+    // Kelimeyi okuyup boşaltır. O sırada aynı kelimeye başkası yazmamalı.
+    [[nodiscard]] u64 take_word(u32 i) {
+        const u64 taken = word(i);
+        words_[i].store(0, std::memory_order_relaxed);
+        return taken;
+    }
     // [0, end) içindekileri siler.
     void clear(u32 end) {
-        for (usize i = 0; i < words_for(end); ++i) {
+        for (u32 i = 0; i < words_for(end); ++i) {
             words_[i].store(0, std::memory_order_relaxed);
         }
     }
     // [0, end) içindekileri target'a taşır, target'ın eskileri silinir. Yalnızca tek thread'den.
     void move_to(AtomicBits& target, u32 end) {
-        for (usize i = 0; i < words_for(end); ++i) {
-            target.words_[i].store(words_[i].load(std::memory_order_relaxed), std::memory_order_relaxed);
-            words_[i].store(0, std::memory_order_relaxed);
+        for (u32 i = 0; i < words_for(end); ++i) {
+            target.words_[i].store(take_word(i), std::memory_order_relaxed);
         }
     }
     // visit içinde yalnızca gezilen bit değiştirilebilir.
     template <class F>
     void for_each(u32 end, const F& visit) const {
-        for (usize i = 0; i < words_for(end); ++i) {
-            u64 word = words_[i].load(std::memory_order_relaxed);
-            while (word != 0) {
-                visit(static_cast<u32>(i * 64) + static_cast<u32>(std::countr_zero(word)));
-                word &= word - 1;
+        for (u32 i = 0; i < words_for(end); ++i) {
+            for (u64 left = word(i); left != 0; left &= left - 1) {
+                visit(i * 64 + static_cast<u32>(std::countr_zero(left)));
             }
         }
     }
 
 private:
-    [[nodiscard]] static usize words_for(u32 count) { return (static_cast<usize>(count) + 63) / 64; }
-
     static_assert(std::atomic<u64>::is_always_lock_free);
 
     std::atomic<u64>* words_ = nullptr;

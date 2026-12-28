@@ -40,12 +40,12 @@ constexpr TimeField time_fields[] = {
 };
 constexpr usize time_field_count = std::size(time_fields);
 
-} // namespace
+constexpr u32 no_step = ~0u;
 
-// S1: 36 piramit, 1.980 kutu, uyku kapalı. Bütün turlar bit bit aynı işi yapar, bu yüzden her adımın turlardaki
-// ortancası alınır: bilgisayardaki başka işlerin böldüğü adımlar elenir, sahnenin kendi yavaş adımları kalır.
-WIMBLE_BENCHMARK(physics_step, {.count = 1980}, {.count = 1980, .workers = 4}, {.count = 1980, .workers = 7},
-                 {.count = 1980, .workers = 8}, {.count = 1980, .workers = 16}) {
+// 36 piramit, 1.980 kutu, uyku kapalı; topple_step'ten önce yıkılır. Bütün turlar bit bit aynı işi yapar, bu yüzden
+// her adımın turlardaki ortancası alınır: bilgisayardaki başka işlerin böldüğü adımlar elenir, sahnenin kendi yavaş
+// adımları kalır.
+void measure_pyramids(bench::State& state, u32 topple_step) {
     constexpr u32 rounds = 5;
     constexpr u32 steps = 300;
 
@@ -58,6 +58,9 @@ WIMBLE_BENCHMARK(physics_step, {.count = 1980}, {.count = 1980, .workers = 4}, {
         world.init(samples::physics::pyramid_world());
         samples::physics::build_pyramids(world, 36, 10);
         for (u32 step = 0; step < steps; ++step) {
+            if (step == topple_step) {
+                samples::physics::topple_pyramids(world, 36, 10);
+            }
             world.step(jobs);
             measured[round * steps + step] = world.stats();
         }
@@ -85,13 +88,20 @@ WIMBLE_BENCHMARK(physics_step, {.count = 1980}, {.count = 1980, .workers = 4}, {
     state.set_field("worst_ms", slowest[0] * 1e-6);
     for (usize field = 1; field < time_field_count; ++field) {
         state.set_field(std::string(time_fields[field].name) + "_mean_ms", mean_of(medians[field]) * 1e-6);
+        // Tek çekirdekli işin sınırı ortalamaya değil, patlama adımına konmuştur.
+        if (time_fields[field].value == &StepStats::serial_ns) {
+            state.set_field("serial_worst_ms", *std::max_element(medians[field].begin(), medians[field].end()) * 1e-6);
+        }
     }
 
     const StepStats& last = measured.back();
     double yields = 0.0;
+    double dropped = 0.0;
     for (const StepStats& stats : measured) {
         yields += static_cast<double>(stats.yields);
+        dropped += static_cast<double>(stats.dropped_pairs) + static_cast<double>(stats.dropped_manifolds);
     }
+    state.set_field("dropped_contacts", dropped);
     state.set_field("pairs", last.pairs);
     state.set_field("manifolds", last.manifolds);
     state.set_field("reused_manifolds", last.reused_manifolds);
@@ -101,6 +111,20 @@ WIMBLE_BENCHMARK(physics_step, {.count = 1980}, {.count = 1980, .workers = 4}, {
     state.set_field("yields_per_step", yields / static_cast<double>(measured.size()));
     state.set_samples(std::move(medians[0]), 1);
     state.set_worker_masks(worker_masks(jobs));
+}
+
+} // namespace
+
+// S1.
+WIMBLE_BENCHMARK(physics_step, {.count = 1980}, {.count = 1980, .workers = 4}, {.count = 1980, .workers = 7},
+                 {.count = 1980, .workers = 8}, {.count = 1980, .workers = 16}) {
+    measure_pyramids(state, no_step);
+}
+
+// S1'in göstermediği adımlar: temaslar hem doğar hem biter, yüzeyler yeniden hesaplanır, ağaç bozulur.
+WIMBLE_BENCHMARK(physics_step_toppled, {.count = 1980}, {.count = 1980, .workers = 4},
+                 {.count = 1980, .workers = 7}) {
+    measure_pyramids(state, 30);
 }
 
 // Bir adımdaki eşitlemenin bedeli: 170 boş aşama. Aşamalar çok parçalıdır, tek parçalılar hiç eşitlenmez.

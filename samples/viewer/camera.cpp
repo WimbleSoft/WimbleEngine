@@ -17,6 +17,14 @@ constexpr f32 camera_near = 0.1f;
 constexpr f32 min_orbit_radius = 30.0f;
 constexpr u64 steps_per_turn = 240 * 60;
 
+constexpr f32 physics_pitch = 20.0f * degree; // ufkun altına
+constexpr f32 physics_target_height = 3.0f;
+constexpr f32 physics_distance = 70.0f;
+// Görüntü bundan darsa yanlar sığsın diye kamera uzaklaşır.
+constexpr f32 physics_min_aspect = 1.3f;
+// Atılan kutuların geldiği +Z tarafından başlar.
+constexpr f32 physics_start_angle = 60.0f * degree;
+
 f32 dot(const Vec3& a, const Vec3& b) {
     return a.x * b.x + a.y * b.y + a.z * b.z;
 }
@@ -58,6 +66,23 @@ Camera crowd_camera(f32 side, u64 step, f32 aspect) {
     return make_camera({
         .position = {center + x * radius, camera_height, center + z * radius},
         .forward = {-x * level, -std::sin(camera_pitch), -z * level},
+        .vertical_fov = camera_fov,
+        .aspect = aspect,
+        .near_distance = camera_near,
+    });
+}
+
+Camera physics_camera(f64 time, f32 aspect) {
+    const f64 turn = static_cast<f64>(steps_per_turn);
+    const f32 angle = physics_start_angle + static_cast<f32>(std::fmod(time, turn) / turn) * (2.0f * pi);
+    const f32 level = std::cos(physics_pitch);
+    const f32 drop = std::sin(physics_pitch);
+    const Vec3 forward{-std::cos(angle) * level, -drop, -std::sin(angle) * level};
+    const f32 distance =
+        aspect < physics_min_aspect ? physics_distance * physics_min_aspect / aspect : physics_distance;
+    return make_camera({
+        .position = {-forward.x * distance, physics_target_height + drop * distance, -forward.z * distance},
+        .forward = forward,
         .vertical_fov = camera_fov,
         .aspect = aspect,
         .near_distance = camera_near,

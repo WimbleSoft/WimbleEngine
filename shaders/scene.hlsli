@@ -1,6 +1,6 @@
 #pragma once
 
-// crowd_scene.cpp'deki Push ile birebir. Kalabalık ve zemin aynı sabitleri kullanır.
+// scene_push.h'deki ScenePush ile birebir. Kalabalık, kutular ve zemin aynı sabitleri kullanır.
 struct Push {
     float4 clip_rows[4];
     float3 camera_position;

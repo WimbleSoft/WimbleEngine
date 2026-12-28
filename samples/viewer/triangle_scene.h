@@ -9,7 +9,8 @@ class TriangleScene final : public Scene {
 public:
     [[nodiscard]] bool init(gpu::Device& device) override;
     [[nodiscard]] bool resize(u32 width, u32 height) override;
-    [[nodiscard]] u64 advance(u32 steps) override;
+    [[nodiscard]] u32 max_steps() const override { return 4; }
+    [[nodiscard]] u64 advance(u32 steps, f32 alpha) override;
     [[nodiscard]] u64 record(gpu::CommandList& list, gpu::TextureHandle target) override;
 
 private:

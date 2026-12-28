@@ -41,7 +41,7 @@ bool TriangleScene::resize(u32, u32) {
     return true;
 }
 
-u64 TriangleScene::advance(u32) {
+u64 TriangleScene::advance(u32, f32) {
     return 0;
 }
 

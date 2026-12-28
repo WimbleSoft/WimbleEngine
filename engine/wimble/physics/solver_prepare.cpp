@@ -20,6 +20,8 @@ static_assert(offsetof(BodyRecord, rotation) == 6 * sizeof(f32));
 static_assert(offsetof(BodyRecord, velocity) == 10 * sizeof(f32));
 
 constexpr f32 tiny = 1e-30f;
+// Yüzeyden bu kadar uzaktaki noktanın sürtünmede payı yoktur, m.
+constexpr f32 friction_range = 0.005f;
 
 constexpr Manifold empty_manifold{};
 constexpr BodyRecord idle_record{{0.0, 0.0, 0.0}, {0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}};
@@ -38,7 +40,8 @@ W inverse_or_zero(const W& value) {
 }
 
 // Normale dik bir birim vektör. A'nın eksenlerinde hesaplanır: normal orada değişmedikçe yön de değişmez ve
-// saklanan sürtünme impulsu sonraki adımda aynı yöndedir.
+// saklanan sürtünme impulsu sonraki adımda aynı yöndedir. Kural contact_tangent'takiyle aynı kalmalı: normal
+// değişince impulsu yeni yönlere o çevirir.
 template <class W>
 Vec3W<W> find_tangent(const Vec3W<W>& n) {
     const W zero = splat<W>(0.0f);
@@ -79,6 +82,36 @@ void load_inertia(const BodyInertia* inertias, const u32 (&index)[8], W& inverse
     inverse_inertia = {rows[1], rows[2], rows[3], rows[4], rows[5], rows[6]};
 }
 
+// Birden çok yuvada geçen gövdeleri bulur ve parçalarının kütlesine göre ters kütleleri büyütür.
+template <class W>
+void split_repeated_bodies(ContactBatch<W>& batch) {
+    alignas(simd_alignment) f32 pieces[2][8];
+    batch.repeats_bodies = false;
+    for (u32 place = 0; place < 16; ++place) {
+        const u32 body = batch.body_at(place);
+        u32 count = 0;
+        u32 earlier = 0;
+        for (u32 other = 0; body != 0 && other < 16; ++other) {
+            if (batch.body_at(other) == body) {
+                ++count;
+                earlier += other < place ? 1u : 0u;
+            }
+        }
+        batch.sharers[place] = static_cast<u8>(earlier == 0 ? count : 0);
+        batch.repeats_bodies = batch.repeats_bodies || count > 1;
+        pieces[place / 8][place % 8] = count > 1 ? static_cast<f32>(count) : 1.0f;
+    }
+    if (!batch.repeats_bodies) {
+        return;
+    }
+    const auto scale = [](W& inverse_mass, SymmetricW<W>& i, const W& factor) {
+        inverse_mass = inverse_mass * factor;
+        i = {i.xx * factor, i.yy * factor, i.zz * factor, i.xy * factor, i.xz * factor, i.yz * factor};
+    };
+    scale(batch.inverse_mass_a, batch.inverse_inertia_a, load_aligned<W>(pieces[0]));
+    scale(batch.inverse_mass_b, batch.inverse_inertia_b, load_aligned<W>(pieces[1]));
+}
+
 } // namespace
 
 template <class W>
@@ -95,8 +128,8 @@ void prepare_contacts(const ContactSources& sources, const ContactSet& contacts,
         alignas(simd_alignment) f32 offsets[3][8];
         alignas(simd_alignment) f32 counts[8];
         for (u32 lane = 0; lane < 8; ++lane) {
-            const u32 entry = i * color.lanes + lane;
-            if (lane < color.lanes && entry < color.count) {
+            const u32 entry = i * 8 + lane;
+            if (entry < color.count) {
                 const Manifold& manifold = contacts.manifold(color.manifolds[entry]);
                 manifolds[lane] = &manifold;
                 records_a[lane] = &sources.records[manifold.body_a];
@@ -126,10 +159,14 @@ void prepare_contacts(const ContactSources& sources, const ContactSet& contacts,
 
         load_inertia(sources.inertias, batch.body_a, batch.inverse_mass_a, batch.inverse_inertia_a);
         load_inertia(sources.inertias, batch.body_b, batch.inverse_mass_b, batch.inverse_inertia_b);
+        batch.repeats_bodies = false;
+        if (color.repeats_bodies) {
+            split_repeated_bodies(batch);
+        }
         const auto a_moves = less(zero, batch.inverse_mass_a);
         const auto b_moves = less(zero, batch.inverse_mass_b);
-        batch.writes_a = bits(a_moves);
-        batch.writes_b = bits(b_moves);
+        batch.writes_a = static_cast<u8>(bits(a_moves));
+        batch.writes_b = static_cast<u8>(bits(b_moves));
         batch.inverse_dt = sources.inverse_dt;
         const auto both_move = mask_and(a_moves, b_moves);
         const Softness& soft = sources.between_dynamic;
@@ -162,11 +199,17 @@ void prepare_contacts(const ContactSources& sources, const ContactSet& contacts,
             const auto used = less(splat<W>(static_cast<f32>(k)), count);
             active[k] = select(used, one, zero);
             // Boş noktanın yuvasında önceki temastan kalan değerler durur.
-            r_a[k] = keep<W>(used, turn_a * vector_field(at + anchor_a_at));
-            r_b[k] = keep<W>(used, turn_b * vector_field(at + anchor_b_at));
+            const Vec3W<W> on_a = keep<W>(used, turn_a * vector_field(at + anchor_a_at));
+            const Vec3W<W> on_b = keep<W>(used, turn_b * vector_field(at + anchor_b_at));
+            const Vec3W<W> between = offset + (on_b - on_a);
+            point.separation = dot(normal, between);
+            // Yüzey yeniden kullanıldıkça iki nokta birbirinden kayar. Kuvvet iki gövdeye aynı dünya noktasından,
+            // ikisinin ortasından uygulanmazsa açısal momentum doğardı.
+            const Vec3W<W> half_way = keep<W>(used, between * half);
+            r_a[k] = on_a + half_way;
+            r_b[k] = on_b - half_way;
             point.arm_a = cross(r_a[k], normal);
             point.arm_b = cross(r_b[k], normal);
-            point.separation = dot(normal, offset + (r_b[k] - r_a[k]));
             point.impulse = select(used, field(at + impulse_at), zero);
             turned_a[k] = batch.inverse_inertia_a * point.arm_a;
             turned_b[k] = batch.inverse_inertia_b * point.arm_b;
@@ -184,23 +227,36 @@ void prepare_contacts(const ContactSources& sources, const ContactSet& contacts,
         batch.coupling[4] = coupling(1, 3);
         batch.coupling[5] = coupling(2, 3);
 
-        // --- Sürtünme ve burulma, noktaların ortasında ---
+        // --- Sürtünme ve burulma, değen noktaların ortasında ---
 
-        const W share = one / max(count, one);
-        const Vec3W<W> middle_a = ((r_a[0] + r_a[1]) + (r_a[2] + r_a[3])) * share;
-        const Vec3W<W> middle_b = ((r_b[0] + r_b[1]) + (r_b[2] + r_b[3])) * share;
-        // Kuvvet iki gövdeye aynı dünya noktasından uygulanmazsa açısal momentum doğardı.
-        const Vec3W<W> correction = (offset + (middle_b - middle_a)) * half;
-        batch.center_a = middle_a + correction;
-        batch.center_b = middle_b - correction;
+        // Listedeki bir nokta yüzeyden 20 mm uzakta olabilir. Ağırlık impulstan gelmez: kayan merkez gövdeyi eğer,
+        // eğilen gövdede yük daha çok kayar ve duran kutu titrerdi.
+        W nearness[4]; // değende 1, friction_range kadar uzakta ve boş noktada 0
+        for (u32 k = 0; k < 4; ++k) {
+            const W left = fnma(splat<W>(1.0f / friction_range), batch.points[k].separation, one);
+            nearness[k] = active[k] * max(min(left, one), zero);
+        }
+        const W total = (nearness[0] + nearness[1]) + (nearness[2] + nearness[3]);
+        const auto touching = less(zero, total);
+        const W share = inverse_or_zero(select(touching, total, count));
+        W weights[4]; // toplamı 1, boş şeritte 0
+        for (u32 k = 0; k < 4; ++k) {
+            weights[k] = select(touching, nearness[k], active[k]) * share;
+        }
+        const auto middle_of = [&weights](const Vec3W<W>(&points)[4]) -> Vec3W<W> {
+            return add_scaled(add_scaled(add_scaled(points[0] * weights[0], points[1], weights[1]), points[2], weights[2]),
+                              points[3], weights[3]);
+        };
+        batch.center_a = middle_of(r_a);
+        batch.center_b = middle_of(r_b);
 
         W spread = zero;
         for (u32 k = 0; k < 4; ++k) {
-            const Vec3W<W> away = r_a[k] - middle_a;
-            spread = fma(active[k], dot(away, away), spread);
+            const Vec3W<W> away = r_a[k] - batch.center_a;
+            spread = fma(weights[k], dot(away, away), spread);
         }
         batch.friction = field(friction_at);
-        batch.twist_limit = batch.friction * sqrt(spread * share);
+        batch.twist_limit = batch.friction * sqrt(spread);
         batch.twist_mass = inverse_or_zero(dot(normal, batch.inverse_inertia_a * normal) +
                                            dot(normal, batch.inverse_inertia_b * normal));
         batch.twist_impulse = field(twist_impulse_at);
@@ -226,7 +282,7 @@ void prepare_contacts(const ContactSources& sources, const ContactSet& contacts,
         // --- Sekme ---
 
         batch.restitution = field(restitution_at);
-        batch.bouncy_lanes = bits(less(zero, batch.restitution));
+        batch.bouncy_lanes = static_cast<u8>(bits(less(zero, batch.restitution)));
         if (batch.bouncy_lanes != 0) {
             const RecordMotion<W> a = load_velocity<W>(records_a);
             const RecordMotion<W> b = load_velocity<W>(records_b);
@@ -252,11 +308,8 @@ void store_impulses(ContactSet& contacts, const ContactColor& color, const Conta
         store(values[4], batch.friction_impulse[0]);
         store(values[5], batch.friction_impulse[1]);
         store(values[6], batch.twist_impulse);
-        for (u32 lane = 0; lane < color.lanes; ++lane) {
-            const u32 entry = i * color.lanes + lane;
-            if (entry >= color.count) {
-                break;
-            }
+        for (u32 lane = 0; lane < 8 && i * 8 + lane < color.count; ++lane) {
+            const u32 entry = i * 8 + lane;
             Manifold& manifold = contacts.manifold(color.manifolds[entry]);
             for (u32 k = 0; k < 4; ++k) {
                 manifold.points[k].normal_impulse = values[k][lane];

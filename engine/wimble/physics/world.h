@@ -7,6 +7,7 @@
 #include "wimble/physics/contacts.h"
 #include "wimble/physics/solver_body.h"
 #include "wimble/physics/solver_contact.h"
+#include "wimble/physics/sort.h"
 #include "wimble/physics/stages.h"
 #include "wimble/physics/storage.h"
 #include "wimble/physics/tree.h"
@@ -34,6 +35,8 @@ public:
     [[nodiscard]] bool is_valid(BodyId id) const;
     // Son biten adımın sonundaki durum.
     [[nodiscard]] BodyState state(BodyId id) const;
+    // Ondan bir önceki adımın sonundaki durum, çizim ikisinin arasını tamamlar. Gövdenin geçmişi yoksa state ile aynı.
+    [[nodiscard]] BodyState previous_state(BodyId id) const;
     // Sabit gövdeye verilemez.
     void set_velocity(BodyId id, Vec3 linear, Vec3 angular);
 
@@ -51,10 +54,13 @@ private:
 
     // Aşama sürelerinin toplandığı evreler. new_pairs ve colors yalnızca tek parçalı aşama içerir.
     enum Phase : u32 {
+        phase_tree,
         phase_pairs,
         phase_new_pairs,
+        phase_fill_pairs,
         phase_contacts,
         phase_colors,
+        phase_color_changes,
         phase_prepare,
         phase_solve,
         phase_finish,
@@ -79,6 +85,7 @@ private:
         u32 batch_count;
         u32 first_color;
         u32 end_color;
+        u32 part_batches; // single_part değilse bir parçanın boyu
         bool single_part;
     };
 
@@ -89,22 +96,30 @@ private:
 
     // Aralıkları worker'lara dağıtılan aşamalar.
     void find_pairs(u32 begin, u32 end, u32 worker);
+    void fill_new_pairs(u32 begin, u32 end, u32 worker);
     void collide_pairs(u32 begin, u32 end, u32 worker); // sekizer çiftlik öbekler
+    void gather_color_changes(u32 begin, u32 end, u32 worker); // changed_ kelimeleri
     void finish_bodies(u32 begin, u32 end, u32 worker);
     // Tek parçalı aşamalar. Sonrakilerin boyu bunların sonucuna bağlıdır, listeye onları kendileri ekler.
     void update_pairs(u32, u32, u32);
+    void number_new_pairs(u32, u32, u32);
+    void remove_ended_pairs(u32, u32, u32);
     void update_colors(u32, u32, u32);
+    void update_moving_tree(u32, u32, u32);
 
     void collect_moved_shapes();
     void push_new_pair(WorkerData& data, u64 key);
-    void add_new_pairs(u32 count);
+    [[nodiscard]] u32 choose_new_pairs(u32 count);
+    void add_contact_stages();
+    void retry_overflow();
+    [[nodiscard]] bool evict_dynamic_manifold(u32& end);
     void add_solver_stages();
-    void build_static_tree();
-    void build_moving_tree();
+    void add_moving_tree_build();
     [[nodiscard]] Aabb shape_box(const Shape& shape, const BodyRecord& record) const;
     [[nodiscard]] bool is_dynamic(u32 body) const { return bodies_[body].type == BodyType::dynamic; }
 
     [[nodiscard]] const BodyRecord* records() const { return records_[current_]; }
+    [[nodiscard]] BodyState state_in(const BodyRecord* copy, BodyId id) const;
 
     WorldDesc desc_;
     Arena memory_;
@@ -135,20 +150,26 @@ private:
 
     BoxTree static_tree_;
     BoxTree moving_tree_;
-    bool static_tree_dirty_ = false;
-    bool moving_tree_dirty_ = false;
     u32 moved_since_build_ = 0;
 
     ContactSet contacts_;
+    u32 overflow_cursor_ = 0; // taşma kümesinde rengi yeniden aranacak ilk yer
     AtomicBits moved_; // kutusu değişen, sonraki adımda çifti aranacak şekiller
     AtomicBits searched_; // bu adımda çifti aranan şekiller
     AtomicBits ended_; // kutuları ayrılan çiftler
     AtomicBits changed_; // yüzeyi doğan ya da kaybolan, çözücüde henüz yer bulamayan çiftler
-    u32* shape_list_ = nullptr;
+    ColorRequest* color_changes_ = nullptr; // changed_ içindekiler, numara sırasıyla
+    u32* color_change_first_ = nullptr; // changed_ kelimesinin color_changes_ içindeki ilk yeri
+    u32 color_change_count_ = 0;
+    u32* shape_list_ = nullptr; // searched_ içindekiler, numara sırasıyla
     u32 searched_count_ = 0;
+    // Çift arama sürerken yeni çiftler, öncesinde ve adımın sonunda ağaç kurulumunun çalışma alanı.
     u64* new_pairs_ = nullptr;
     u64* sort_scratch_ = nullptr;
     u32 new_pair_capacity_ = 0;
+    u32 new_pair_count_ = 0;
+    KeySort new_pair_sort_;
+    ContactSet::NewPairs reserved_pairs_{};
     WorkerData* workers_ = nullptr;
     alignas(64) std::atomic<u32> new_pair_cursor_{0};
     std::atomic<u32> new_pair_overflow_{0};

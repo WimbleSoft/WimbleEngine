@@ -3,6 +3,7 @@
 #include "support/test.h"
 #include "wimble/memory/arena.h"
 #include "wimble/physics/contacts.h"
+#include "wimble/physics/solver_contact.h"
 
 #include <cmath>
 #include <map>
@@ -184,6 +185,122 @@ TEST_CASE(contact_keeps_impulses_of_matching_points) {
     for (const ManifoldPoint& point : test_pair.manifold().points) {
         REQUIRE_EQ(point.normal_impulse, 0.0f);
     }
+}
+
+TEST_CASE(contact_keeps_the_friction_direction) {
+    // Büyük kasanın kenarına 45 derece civarında yaslanan küçük kutu. Normalin x'i 0,7'yi geçince teğet ters döner.
+    const Hull crate = make_box({1.0f, 1.0f, 1.0f});
+    const Hull box = make_box({0.2f, 0.2f, 0.2f});
+    OnePair test_pair(crate, box);
+    const auto refresh_leaning = [&](f32 normal_x) {
+        const f32 angle = std::acos(normal_x);
+        const Vec3 normal{std::cos(angle), std::sin(angle), 0.0f};
+        test_pair.pair().allowed_motion = -1.0f; // az oynasa da baştan hesaplansın
+        REQUIRE(!test_pair.refresh(at({}), at(DVec3{1.0, 1.0, 0.0} + normal * 0.2f,
+                                              test::rotation_about({0.0f, 0.0f, 1.0f}, angle))));
+        REQUIRE_GT(test_pair.pair().point_count, 0u);
+        REQUIRE_LE(length(test_pair.manifold().normal - normal), 1e-4f);
+    };
+    const auto friction = [&] {
+        const Manifold& manifold = test_pair.manifold();
+        const Vec3 tangent = contact_tangent(manifold.normal);
+        return tangent * manifold.friction_impulse[0] +
+               cross(manifold.normal, tangent) * manifold.friction_impulse[1];
+    };
+    refresh_leaning(0.699f);
+    const Vec3 old_tangent = contact_tangent(test_pair.manifold().normal);
+    test_pair.manifold().friction_impulse[0] = 3.0f;
+    test_pair.manifold().friction_impulse[1] = 1.0f;
+    const Vec3 before = friction();
+    refresh_leaning(0.701f);
+    REQUIRE_LT(dot(old_tangent, contact_tangent(test_pair.manifold().normal)), 0.5f);
+    REQUIRE_LT(length(friction() - before), 0.02f);
+}
+
+namespace {
+
+struct FrictionPatch {
+    Vec3 center_a;
+    Vec3 center_b;
+    Vec3 tangent;
+    f32 twist_limit;
+};
+
+// Yarım boyu 0,1 m olan kutu, üst yüzü y = 0,5'teki sabit kutunun üstünde. +x kenarı alçaktadır ve yüzeyden gap kadar
+// yukarıdadır. Önceki adımın yükü yalnızca -x kenarındadır.
+FrictionPatch prepare_friction(f32 tilt, f32 gap) {
+    const Hull lower_box = make_box({1.0f, 0.5f, 1.0f});
+    const Hull upper_box = make_box({0.1f, 0.1f, 0.1f});
+    OnePair test_pair(lower_box, upper_box);
+    const f32 height = 0.5f + gap + 0.1f * (std::cos(tilt) + std::sin(tilt));
+    const BodyRecord records[2] = {
+        at({0.0, 0.0, 0.0}),
+        at({0.0, static_cast<f64>(height), 0.0}, test::rotation_about({0.0f, 0.0f, 1.0f}, -tilt))};
+    REQUIRE(!test_pair.refresh(records[0], records[1]));
+    REQUIRE_EQ(test_pair.pair().point_count, 4u);
+    test_pair.manifold().friction = 0.5f;
+    for (ManifoldPoint& point : test_pair.manifold().points) {
+        point.normal_impulse = point.anchor_a.x < 0.0f ? 2.0f : 0.0f;
+    }
+
+    Body bodies[2] = {};
+    bodies[1].type = BodyType::dynamic;
+    BodyInertia inertias[2] = {};
+    inertias[1] = {1.0f, {6.0f, 6.0f, 6.0f, 0.0f, 0.0f, 0.0f}, 0.0f};
+    const u32 solver_index[2] = {0, 1};
+    constexpr f32 substep = 1.0f / 240.0f;
+    const ContactSources sources{records,
+                                 inertias,
+                                 solver_index,
+                                 make_softness(30.0f, 10.0f, substep),
+                                 make_softness(60.0f, 5.0f, substep),
+                                 1.0f / substep};
+    REQUIRE(test_pair.contacts.start_solving(
+        test_pair.contacts.color_request(test_pair.pair().manifold, bodies)));
+    const ContactColor color = test_pair.contacts.color(32); // sabit cisimle olan üstten başlar
+    REQUIRE_EQ(color.count, 1u);
+
+    ContactBatch<f32x8> batch{};
+    const auto first_lane = [](const f32x8& value) {
+        f32 lanes[8];
+        store(lanes, value);
+        return lanes[0];
+    };
+    prepare_contacts(sources, test_pair.contacts, color, &batch, 0, 1);
+    const auto first_vector = [&first_lane](const Vec3W<f32x8>& value) {
+        return Vec3{first_lane(value.x), first_lane(value.y), first_lane(value.z)};
+    };
+    const Vec3 tangent = first_vector(batch.tangent);
+    REQUIRE_LE(length(tangent - contact_tangent(test_pair.manifold().normal)), 1e-5f);
+    return {first_vector(batch.center_a), first_vector(batch.center_b), tangent, first_lane(batch.twist_limit)};
+}
+
+} // namespace
+
+TEST_CASE(friction_acts_between_the_touching_points) {
+    // Düz duran kutu: yük tek kenarda olsa da dört köşenin ortası, burulma kolu köşelerin uzaklığı. Bütün köşeler
+    // 5 mm'den uzaktayken de öyle.
+    for (const f32 gap : {0.0f, 0.01f}) {
+        const FrictionPatch flat = prepare_friction(0.0f, gap);
+        REQUIRE_LE(std::abs(flat.center_a.x), 1e-4f);
+        REQUIRE_LE(std::abs(flat.twist_limit - 0.5f * 0.1f * std::sqrt(2.0f)), 1e-4f);
+    }
+    // Uzak kenar 2,5 mm yukarıda, ağırlığı yarım.
+    const f32 tilt = 0.0125f;
+    const f32 near_x = 0.1f * (std::cos(tilt) - std::sin(tilt));
+    const f32 far_x = -0.1f * (std::cos(tilt) + std::sin(tilt));
+    REQUIRE_LE(std::abs(prepare_friction(tilt, 0.0f).center_a.x - (2.0f * near_x + far_x) / 3.0f), 1e-4f);
+}
+
+TEST_CASE(friction_acts_at_the_edge_of_a_tilted_box) {
+    // 5 derece eğik kutunun öbür kenarı 17 mm yukarıda, yine de yüzeyin noktası. Sürtünme değen kenarın ortasında,
+    // burulma kolu kenarın yarısı.
+    const f32 tilt = 5.0f * 0.0174532925f;
+    const FrictionPatch patch = prepare_friction(tilt, 0.0f);
+    const f32 edge_x = 0.1f * (std::cos(tilt) - std::sin(tilt));
+    REQUIRE_LE(length(patch.center_a - Vec3{edge_x, 0.5f, 0.0f}), 1e-3f);
+    REQUIRE_LE(length(patch.center_b - Vec3{edge_x, -0.1f * (std::cos(tilt) + std::sin(tilt)), 0.0f}), 1e-3f);
+    REQUIRE_LE(std::abs(patch.twist_limit - 0.5f * 0.1f), 1e-3f);
 }
 
 TEST_CASE(contact_without_points_waits_for_the_gap) {

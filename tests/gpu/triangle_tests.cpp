@@ -37,7 +37,7 @@ void require_expected_pixels(u32 adapter) {
 
         // İlk kare köşeleri de yükler, ikincisi yalnızca çizer.
         for (int turn = 0; turn < 2; ++turn) {
-            REQUIRE_EQ(scene.advance(1), 0);
+            REQUIRE_EQ(scene.advance(1, 1.0f), 0);
             const Image image = test::capture(*device, target, size, size, [&](gpu::CommandList& list) {
                 list.transition(target, gpu::TextureUse::undefined, gpu::TextureUse::color_target);
                 REQUIRE_EQ(scene.record(list, target), 0);

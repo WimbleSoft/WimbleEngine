@@ -5,6 +5,7 @@
 #include "wimble/core/platform.h"
 #include "wimble/memory/arena.h"
 #include "wimble/physics/stages.h"
+#include "wimble/physics/testing.h"
 
 #include <atomic>
 #include <memory>
@@ -215,6 +216,32 @@ TEST_CASE(stages_finish_with_a_full_queue) {
     release.store(1, std::memory_order_release);
     jobs->wait(counter);
     REQUIRE_EQ(ran.load(), 2u);
+}
+
+TEST_CASE(stages_survive_the_ticket_limit) {
+    // Bilet imlece sığmayacak kadar büyüseydi parça hiç ilerlemez, liste bitmezdi.
+    for (const u32 worker_count : {1u, 7u}) {
+        test::JobScope jobs(JobSystemDesc{.worker_count = worker_count});
+        Runner runner(8);
+        StageTesting::set_next_ticket(runner.stages, StageTesting::ticket_limit - 22);
+        u32 runs[100] = {};
+        for (u32 round = 0; round < 10; ++round) {
+            runner.stages.begin(worker_count);
+            for (u32 i = 0; i < 5; ++i) {
+                runner.stages.add(
+                    [](void* context, u32 begin, u32 end, u32) {
+                        for (u32 item = begin; item < end; ++item) {
+                            ++static_cast<u32*>(context)[item];
+                        }
+                    },
+                    runs, 100, 3);
+            }
+            runner.stages.run(*jobs);
+            for (const u32 count : runs) {
+                REQUIRE_EQ(count, (round + 1) * 5);
+            }
+        }
+    }
 }
 
 TEST_CASE(stages_measure_their_phases) {

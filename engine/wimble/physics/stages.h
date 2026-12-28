@@ -19,7 +19,7 @@ using StageFunction = void (*)(void* context, u32 begin, u32 end, u32 worker);
 // alır. Tek parçalı aşama açılmaz, öncekini bitiren worker onu hemen kendisi çalıştırır.
 class StageRunner {
 public:
-    static constexpr u32 max_phases = 8;
+    static constexpr u32 max_phases = 12;
 
     // Yer yoksa WIMBLE_CHECK.
     void init(Arena& arena, u32 max_stages);
@@ -40,7 +40,10 @@ public:
     [[nodiscard]] u64 yields() const { return yields_.load(std::memory_order_relaxed); }
 
 private:
+    friend struct StageTesting;
+
     static constexpr u32 part_bits = 24;
+    static constexpr u64 ticket_limit = u64{1} << (64 - part_bits); // biletler bundan küçüktür
     static constexpr u32 no_phase = max_phases;
     static constexpr u64 not_open = 0;
     static constexpr u64 closed = ~u64{0};
@@ -54,8 +57,8 @@ private:
         u32 phase;
     };
 
-    // Bir worker'a ayrılan parçalardan sıradaki: üstte biletin numarası, altta parça. Bilet hiç küçülmez. Yeni aşamanın
-    // ilk alıcısı eski değeri değiştirir, geç kalmış worker ise güncel değerde kendi biletini bulamaz.
+    // Bir worker'a ayrılan parçalardan sıradaki: üstte biletin numarası, altta parça. Bilet run sürerken hiç küçülmez.
+    // Yeni aşamanın ilk alıcısı eski değeri değiştirir, geç kalmış worker ise güncel değerde kendi biletini bulamaz.
     struct alignas(64) Cursor {
         std::atomic<u64> next;
     };

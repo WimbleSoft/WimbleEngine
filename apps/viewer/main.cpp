@@ -1,5 +1,6 @@
 #include "crowd/simulation.h"
 #include "viewer/crowd_scene.h"
+#include "viewer/physics_scene.h"
 #include "viewer/scene.h"
 #include "viewer/triangle_scene.h"
 #include "wimble/core/file.h"
@@ -24,7 +25,6 @@ namespace wimble {
 namespace {
 
 constexpr u64 step_ns = 1'000'000'000 / 60;
-constexpr u32 max_steps_per_frame = 4;
 constexpr u64 warmup_frames = 60; // istatistiğe yazılmaz
 constexpr u64 title_period_ns = 1'000'000'000;
 constexpr gpu::Color triangle_background{0.02f, 0.03f, 0.05f, 1.0f};
@@ -80,7 +80,7 @@ bool parse_value(std::string_view name, const char* text, Options& options) {
     }
     if (name == "--scene") {
         options.scene = value;
-        return value == "triangle" || value == "crowd";
+        return value == "triangle" || value == "crowd" || value == "physics";
     }
     if (name == "--agents") {
         return parse_number(text, 1, crowd::Simulation::max_agents, options.agents);
@@ -181,7 +181,9 @@ public:
         gpu_.push_back(timings.total_ns);
     }
 
-    [[nodiscard]] std::string to_json(const Options& options, const gpu::Device& device, WindowSize size) const {
+    // physics yalnızca fizik sahnesinde, öbürlerinde null.
+    [[nodiscard]] std::string to_json(const Options& options, const gpu::Device& device, WindowSize size,
+                                      const viewer::PhysicsScene* physics) const {
         const gpu::AdapterInfo& info = device.info();
         const bool has_agents = options.scene == "crowd";
         const u32 threads = options.threads != 0 ? options.threads : platform::query_cpu_topology().logical_count;
@@ -196,6 +198,14 @@ public:
         text += "  \"threads\": " + std::to_string(threads) + ",\n";
         text += "  \"preset\": " + quote(WIMBLE_PRESET_NAME) + ",\n";
         text += "  \"validation_messages\": " + std::to_string(device.validation_message_count()) + ",\n";
+        if (physics != nullptr) {
+            // Süreler son 60 adımın, sayılar son adımın.
+            const viewer::PhysicsScene::StepSummary summary = physics->step_summary();
+            text += "  \"physics\": {\"step_average_ns\": " + std::to_string(summary.average_ns) +
+                    ", \"step_worst_ns\": " + std::to_string(summary.worst_ns) +
+                    ", \"moving_bodies\": " + std::to_string(summary.moving_bodies) +
+                    ", \"manifolds\": " + std::to_string(summary.manifolds) + "},\n";
+        }
         text += "  \"frame_ns\": " + list(frame_) + ",\n";
         text += "  \"simulate_ns\": " + list(simulate_) + ",\n";
         text += "  \"upload_ns\": " + list(upload_) + ",\n";
@@ -261,8 +271,10 @@ private:
 // Başlıktaki saniyelik ortalamalar.
 class Title {
 public:
-    explicit Title(const Options& options)
-        : api_(gpu::api_name(options.api)), agents_(options.scene == "crowd" ? options.agents : 0) {}
+    // physics yalnızca fizik sahnesinde, öbürlerinde null.
+    Title(const Options& options, const viewer::PhysicsScene* physics)
+        : api_(gpu::api_name(options.api)), agents_(options.scene == "crowd" ? options.agents : 0),
+          physics_(physics) {}
 
     void add_cpu(Window& window, const FrameTimes& times) {
         frame_ns_ += times.frame;
@@ -271,12 +283,21 @@ public:
         if (frame_ns_ < title_period_ns) {
             return;
         }
-        char text[200];
+        char content[120];
+        if (physics_ != nullptr) {
+            const viewer::PhysicsScene::StepSummary summary = physics_->step_summary();
+            std::snprintf(content, sizeof(content), "%u moving bodies | %u manifolds | step %.2f ms, worst %.2f ms",
+                          summary.moving_bodies, summary.manifolds, static_cast<f64>(summary.average_ns) * 1e-6,
+                          static_cast<f64>(summary.worst_ns) * 1e-6);
+        } else {
+            std::snprintf(content, sizeof(content), "%u agents", agents_);
+        }
+        char text[256];
         const f64 scale = 1e-6 / static_cast<f64>(frames_);
         const f64 gpu_scale = gpu_frames_ != 0 ? 1e-6 / static_cast<f64>(gpu_frames_) : 0.0;
         const u64 cpu_ns = frame_ns_ > wait_ns_ ? frame_ns_ - wait_ns_ : 0;
-        std::snprintf(text, sizeof(text), "Wimble | %s | %u agents | frame %.2f ms | CPU %.2f ms | GPU %.2f ms", api_,
-                      agents_, static_cast<f64>(frame_ns_) * scale, static_cast<f64>(cpu_ns) * scale,
+        std::snprintf(text, sizeof(text), "Wimble | %s | %s | frame %.2f ms | CPU %.2f ms | GPU %.2f ms", api_,
+                      content, static_cast<f64>(frame_ns_) * scale, static_cast<f64>(cpu_ns) * scale,
                       static_cast<f64>(gpu_ns_) * gpu_scale);
         window.set_title(text);
         frame_ns_ = 0;
@@ -294,6 +315,7 @@ public:
 private:
     const char* api_;
     u32 agents_;
+    const viewer::PhysicsScene* physics_;
     u64 frame_ns_ = 0;
     u64 wait_ns_ = 0;
     u64 gpu_ns_ = 0;
@@ -304,21 +326,27 @@ private:
 // Geçen gerçek süreyi adımlara böler. Geride kalınırsa fazlası atılır, yoksa simülasyon arayı hiç kapatamazdı.
 class StepClock {
 public:
+    explicit StepClock(u32 max_steps) : max_steps_(max_steps) {}
+
     [[nodiscard]] u32 steps(u64 now) {
         pending_ns_ += now - last_;
         last_ = now;
         const u64 due = pending_ns_ / step_ns;
-        if (due > max_steps_per_frame) {
+        if (due > max_steps_) {
             pending_ns_ = 0;
-            return max_steps_per_frame;
+            return max_steps_;
         }
         pending_ns_ -= due * step_ns;
         return static_cast<u32>(due);
     }
 
+    // Son steps'ten artan sürenin adıma oranı, [0, 1).
+    [[nodiscard]] f32 alpha() const { return static_cast<f32>(pending_ns_) / static_cast<f32>(step_ns); }
+
     void restart(u64 now) { last_ = now; }
 
 private:
+    u32 max_steps_;
     u64 last_ = platform::now_ns();
     u64 pending_ns_ = 0;
 };
@@ -376,7 +404,9 @@ bool write_capture(gpu::Device& device, gpu::TextureHandle target, WindowSize si
                      scratch);
 }
 
-int run(const Options& options, viewer::Scene& scene, usize upload_bytes, gpu::Color clear_color) {
+// physics, sahne fizik sahnesiyse onun kendisi: başlık ve istatistik adım ölçümünü ondan okur.
+int run(const Options& options, viewer::Scene& scene, usize upload_bytes, gpu::Color clear_color,
+        const viewer::PhysicsScene* physics = nullptr) {
     enable_dpi_awareness();
     // Aygıttan önce: pencere ondan sonra kapanmalı.
     Window window;
@@ -412,7 +442,7 @@ int run(const Options& options, viewer::Scene& scene, usize upload_bytes, gpu::C
 
     // Süresi belirsiz çalıştırmada diziler yine de baştan ayrılır, kare içinde büyümesinler.
     Stats stats(options.stats_path == nullptr ? 0 : options.frames != 0 ? options.frames : 1'000'000);
-    Title title(options);
+    Title title(options, physics);
     const auto add_gpu = [&](u64 frame) {
         if (const gpu::GpuTimings* const timings = device->gpu_timings(frame)) {
             title.add_gpu(*timings);
@@ -422,7 +452,7 @@ int run(const Options& options, viewer::Scene& scene, usize upload_bytes, gpu::C
         }
     };
 
-    StepClock step_clock;
+    StepClock step_clock(scene.max_steps());
     u64 frame_start = platform::now_ns();
     while (options.frames == 0 || device->frame() < options.frames) {
         if (!options.headless) {
@@ -448,7 +478,13 @@ int run(const Options& options, viewer::Scene& scene, usize upload_bytes, gpu::C
         }
 
         FrameTimes times;
-        times.simulate = scene.advance(options.frames != 0 ? 1 : step_clock.steps(platform::now_ns()));
+        u32 steps = 1;
+        f32 alpha = 1.0f;
+        if (options.frames == 0) {
+            steps = step_clock.steps(platform::now_ns());
+            alpha = step_clock.alpha();
+        }
+        times.simulate = scene.advance(steps, alpha);
 
         const u64 record_start = platform::now_ns();
         device->begin_frame();
@@ -488,7 +524,7 @@ int run(const Options& options, viewer::Scene& scene, usize upload_bytes, gpu::C
 
     // Görüntüden önce: o yazılamazsa ölçüm kaybolmasın.
     if (options.stats_path != nullptr) {
-        const std::string text = stats.to_json(options, *device, size);
+        const std::string text = stats.to_json(options, *device, size, physics);
         if (!write_file(options.stats_path, text.data(), text.size())) {
             log_error("cannot write %s", options.stats_path);
             return 1;
@@ -514,7 +550,7 @@ int main(int argc, char** argv) {
     using namespace wimble;
     Options options;
     if (!parse_options(argc, argv, options)) {
-        log_error("usage: wimble_viewer --api dx12|vulkan --scene triangle|crowd [--agents N] [--threads T]\n"
+        log_error("usage: wimble_viewer --api dx12|vulkan --scene triangle|crowd|physics [--agents N] [--threads T]\n"
                   "  [--width W] [--height H] [--adapter N] [--vsync 0|1] [--frames N] [--headless]\n"
                   "  [--capture <png>] [--stats <json>]");
         return 2;
@@ -527,6 +563,12 @@ int main(int argc, char** argv) {
         jobs.init({.worker_count = options.threads});
         viewer::CrowdScene scene(jobs, options.agents);
         return run(options, scene, viewer::CrowdScene::upload_bytes(options.agents), viewer::CrowdScene::sky_color);
+    }
+    if (options.scene == "physics") {
+        JobSystem jobs;
+        jobs.init({.worker_count = options.threads});
+        viewer::PhysicsScene scene(jobs);
+        return run(options, scene, viewer::PhysicsScene::upload_bytes(), viewer::PhysicsScene::sky_color, &scene);
     }
     viewer::TriangleScene scene;
     return run(options, scene, gpu::DeviceDesc{}.upload_bytes, triangle_background);

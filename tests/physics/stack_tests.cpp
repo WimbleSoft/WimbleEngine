@@ -5,6 +5,7 @@
 #include "wimble/physics/world.h"
 
 #include <cmath>
+#include <vector>
 
 using namespace wimble;
 using namespace wimble::physics;
@@ -52,7 +53,49 @@ TEST_CASE(pyramid_55) {
     const BodyId top{55, 1};
     REQUIRE(world.is_valid(top));
     REQUIRE_LT(std::abs(world.state(top).position.y - 9.5), 1e-6);
-    require_top_stays(world, *jobs, top, 1800 / test::slow_divisor);
+    // Yığın bir saniyeden kısa sürede durulur.
+    require_top_stays(world, *jobs, top, test::slow_divisor == 1 ? 1800 : 90);
     // Durulmuş yığın temasları yeniden hesaplamaz.
     REQUIRE_GE(world.stats().reused_manifolds * 100, world.stats().manifolds * 95);
+}
+
+TEST_CASE(thrown_boxes_break_the_pyramids) {
+    // Yavaş derlemelerde yan yana iki piramit: dört kutunun ikisi onlara 29. adımda çarpar, ikisi boşluğa gider.
+    constexpr u32 pyramids = test::slow_divisor == 1 ? 36 : 2;
+    constexpr u32 columns = test::slow_divisor == 1 ? 6 : 2;
+    constexpr u32 hits = test::slow_divisor == 1 ? 4 : 2;
+    constexpr u32 steps = test::slow_divisor == 1 ? 150 : 120;
+    constexpr u32 boxes = pyramids * 55;
+    test::JobScope jobs(JobSystemDesc{.worker_count = 4});
+    World world;
+    world.init(samples::physics::pyramid_world());
+    samples::physics::build_pyramids(world, pyramids, 10);
+    samples::physics::throw_boxes(world);
+    for (u32 i = 1; i <= samples::physics::thrown_box_count; ++i) {
+        REQUIRE(world.is_valid({boxes + i, 1}));
+        REQUIRE_LT(std::abs(world.state({boxes + i, 1}).velocity.z + 60.0f), 1e-3f);
+    }
+    std::vector<DVec3> start;
+    for (u32 i = 0; i < boxes; ++i) {
+        start.push_back(world.state({1 + i, 1}).position);
+    }
+    for (u32 i = 0; i < steps; ++i) {
+        world.step(*jobs);
+        REQUIRE_EQ(world.stats().dropped_pairs, 0u);
+        REQUIRE_EQ(world.stats().dropped_manifolds, 0u);
+        if (i % 10 == 0) {
+            test::progress();
+        }
+    }
+
+    // En öndeki sıra (en büyük z) sonuncudur. Vurulan her piramidin en az sekiz kutusu yerinden çıkmalı.
+    u32 broken = 0;
+    for (u32 pyramid = pyramids - columns; pyramid < pyramids; ++pyramid) {
+        u32 moved = 0;
+        for (u32 i = pyramid * 55; i < (pyramid + 1) * 55; ++i) {
+            moved += length(to_vec3(world.state({1 + i, 1}).position - start[i])) > 1.0f ? 1u : 0u;
+        }
+        broken += moved >= 8 ? 1u : 0u;
+    }
+    REQUIRE_GE(broken, hits);
 }

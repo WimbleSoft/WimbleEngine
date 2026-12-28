@@ -1,9 +1,5 @@
 #include "wimble/physics/tree.h"
 
-#include "wimble/core/assert.h"
-#include "wimble/physics/sort.h"
-#include "wimble/physics/storage.h"
-
 #include <limits>
 
 namespace wimble::physics {
@@ -11,6 +7,9 @@ namespace wimble::physics {
 namespace {
 
 constexpr f32 infinity = std::numeric_limits<f32>::infinity();
+
+constexpr u32 items_per_part = 256;
+constexpr u32 nodes_per_part = 32;
 
 // Bitlerin arasına ikişer boşluk koyar.
 u32 spread_bits(u32 value) {
@@ -26,59 +25,69 @@ u32 grid_cell(f32 distance, f32 scale) {
     return cell < 1023 ? cell : 1023;
 }
 
+Vec3 twice_center(const Aabb& box) {
+    return box.lower + box.upper;
+}
+
+Vec3 smaller_of(const Vec3& a, const Vec3& b) {
+    return {a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y, a.z < b.z ? a.z : b.z};
+}
+Vec3 larger_of(const Vec3& a, const Vec3& b) {
+    return {a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y, a.z > b.z ? a.z : b.z};
+}
+
 } // namespace
 
 void BoxTree::init(Arena& arena, u32 capacity) {
     u32 nodes = 0;
     u32 levels = 0;
     for (u32 size = capacity; levels == 0 || size > 1; ++levels) {
+        WIMBLE_CHECK(capacity != 0 && levels < max_levels, "tree capacity %u is out of range", capacity);
         size = size / 8 + (size % 8 != 0 ? 1u : 0u);
         nodes += size;
+        changed_[levels].init(arena, size);
     }
-    WIMBLE_CHECK(capacity != 0 && levels <= max_levels, "tree capacity %u is out of range", capacity);
     nodes_ = require_array<Node>(arena, nodes);
     ids_ = require_array<u32>(arena, capacity);
+    slots_ = require_array<u32>(arena, capacity);
     capacity_ = capacity;
     count_ = 0;
     level_count_ = 0;
+    level_size_[0] = 0;
+    needs_build_ = false;
 }
 
-void BoxTree::build(const Aabb* boxes, const u32* ids, u32 count, u64* keys, u64* scratch) {
-    WIMBLE_ASSERT(count <= capacity_);
-    count_ = count;
+void BoxTree::insert(u32 id) {
+    WIMBLE_ASSERT(id < capacity_ && count_ < capacity_);
+    slots_[id] = count_;
+    ids_[count_++] = id;
+    needs_build_ = true;
+}
+
+void BoxTree::remove(u32 id) {
+    const u32 slot = slots_[id];
+    WIMBLE_ASSERT(slot < count_ && ids_[slot] == id);
+    const u32 last = ids_[--count_];
+    ids_[slot] = last;
+    slots_[last] = slot;
+    needs_build_ = true;
+}
+
+void BoxTree::add_build_stages(StageRunner& runner, const Aabb* boxes, u64* keys, u64* scratch) {
+    // Bütün düğümler yenileneceği için eski işaretlerin hükmü kalmaz. Eski yaprak sayısıyla silinir.
+    changed_[0].clear(level_size_[0]);
+    needs_build_ = false;
     level_count_ = 0;
-    if (count == 0) {
+    if (count_ == 0) {
         return;
     }
-
-    const auto twice_center = [boxes](u32 id) { return boxes[id].lower + boxes[id].upper; };
-    Vec3 lower = twice_center(ids[0]);
-    Vec3 upper = lower;
-    for (u32 i = 1; i < count; ++i) {
-        const Vec3 center = twice_center(ids[i]);
-        lower = {center.x < lower.x ? center.x : lower.x, center.y < lower.y ? center.y : lower.y,
-                 center.z < lower.z ? center.z : lower.z};
-        upper = {center.x > upper.x ? center.x : upper.x, center.y > upper.y ? center.y : upper.y,
-                 center.z > upper.z ? center.z : upper.z};
+    boxes_ = boxes;
+    keys_ = keys;
+    for (Range& range : ranges_) {
+        range = {{infinity, infinity, infinity}, {-infinity, -infinity, -infinity}};
     }
-    const Vec3 size = upper - lower;
-    const f32 wider = size.x > size.y ? size.x : size.y;
-    const f32 widest = wider > size.z ? wider : size.z;
-    const f32 scale = widest > 0.0f ? 1023.0f / widest : 0.0f;
-
-    for (u32 i = 0; i < count; ++i) {
-        const Vec3 center = twice_center(ids[i]) - lower;
-        const u32 code = spread_bits(grid_cell(center.x, scale)) | (spread_bits(grid_cell(center.y, scale)) << 1) |
-                         (spread_bits(grid_cell(center.z, scale)) << 2);
-        keys[i] = (static_cast<u64>(code) << 32) | ids[i];
-    }
-    sort_keys(keys, scratch, count, 4);
-    for (u32 i = 0; i < count; ++i) {
-        ids_[i] = static_cast<u32>(keys[i]);
-    }
-
     u32 first = 0;
-    u32 nodes = count;
+    u32 nodes = count_;
     do {
         nodes = (nodes + 7) / 8;
         level_first_[level_count_] = first;
@@ -86,52 +95,130 @@ void BoxTree::build(const Aabb* boxes, const u32* ids, u32 count, u64* keys, u64
         first += nodes;
         ++level_count_;
     } while (nodes > 1);
-    refit(boxes);
+
+    runner.add(&BoxTree::stage<&BoxTree::measure>, this, count_, items_per_part);
+    runner.add(&BoxTree::stage<&BoxTree::choose_grid>, this, 1, 1);
+    runner.add(&BoxTree::stage<&BoxTree::write_keys>, this, count_, items_per_part);
+    sort_.add_stages(runner, keys, scratch, count_);
+    runner.add(&BoxTree::stage<&BoxTree::read_keys>, this, count_, items_per_part);
+    for (u32 level = 0; level < level_count_; ++level) {
+        levels_[level] = {this, level};
+        runner.add(&BoxTree::refit_nodes, &levels_[level], level_size_[level], nodes_per_part);
+    }
 }
 
-void BoxTree::refit(const Aabb* boxes) {
-    if (count_ == 0) {
-        return;
+void BoxTree::add_refit_stages(StageRunner& runner, const Aabb* boxes) {
+    WIMBLE_ASSERT(!needs_build_);
+    boxes_ = boxes;
+    for (u32 level = 0; level < level_count_; ++level) {
+        levels_[level] = {this, level};
+        runner.add(&BoxTree::refit_changed_nodes, &levels_[level], AtomicBits::words_for(level_size_[level]), 1);
     }
-    static constexpr Aabb nothing{{infinity, infinity, infinity}, 0.0f, {-infinity, -infinity, -infinity}, 0.0f};
+}
 
-    // Sekiz kutu okunup devrik alınınca satırlar alt x, y, z, dolgu, üst x, y, z, dolgu olur.
-    for (u32 leaf = 0; leaf < level_size_[0]; ++leaf) {
-        f32x8 rows[8];
+// --- Kurulum ---
+
+// En küçük ve en büyük, toplamın tersine, hangi sırayla birleştirilirse birleştirilsin aynıdır.
+void BoxTree::measure(u32 begin, u32 end, u32 worker) {
+    Range range = ranges_[worker];
+    for (u32 i = begin; i < end; ++i) {
+        const Vec3 center = twice_center(boxes_[ids_[i]]);
+        range.lower = smaller_of(center, range.lower);
+        range.upper = larger_of(center, range.upper);
+    }
+    ranges_[worker] = range;
+}
+
+void BoxTree::choose_grid(u32, u32, u32) {
+    Range all = ranges_[0];
+    for (const Range& range : ranges_) {
+        all.lower = smaller_of(range.lower, all.lower);
+        all.upper = larger_of(range.upper, all.upper);
+    }
+    const Vec3 size = all.upper - all.lower;
+    const f32 wider = size.x > size.y ? size.x : size.y;
+    const f32 widest = wider > size.z ? wider : size.z;
+    grid_lower_ = all.lower;
+    grid_scale_ = widest > 0.0f ? 1023.0f / widest : 0.0f;
+}
+
+void BoxTree::write_keys(u32 begin, u32 end, u32) {
+    for (u32 i = begin; i < end; ++i) {
+        const Vec3 center = twice_center(boxes_[ids_[i]]) - grid_lower_;
+        const u32 code = spread_bits(grid_cell(center.x, grid_scale_)) |
+                         (spread_bits(grid_cell(center.y, grid_scale_)) << 1) |
+                         (spread_bits(grid_cell(center.z, grid_scale_)) << 2);
+        keys_[i] = (static_cast<u64>(code) << 32) | ids_[i];
+    }
+}
+
+void BoxTree::read_keys(u32 begin, u32 end, u32) {
+    for (u32 i = begin; i < end; ++i) {
+        const u32 id = static_cast<u32>(keys_[i]);
+        ids_[i] = id;
+        slots_[id] = i;
+    }
+}
+
+// --- Düğümler ---
+
+void BoxTree::refit_nodes(void* context, u32 begin, u32 end, u32) {
+    const Level& level = *static_cast<const Level*>(context);
+    for (u32 index = begin; index < end; ++index) {
+        level.tree->refit(level.number, index);
+    }
+}
+
+// Düzeyin değişen düğümleri, 64'lük öbeklerle. Üstlerini sonraki düzeyin aşaması için işaretler.
+void BoxTree::refit_changed_nodes(void* context, u32 begin, u32 end, u32) {
+    const Level& level = *static_cast<const Level*>(context);
+    BoxTree& tree = *level.tree;
+    const bool has_parent = level.number + 1 < tree.level_count_;
+    for (u32 word = begin; word < end; ++word) {
+        for (u64 left = tree.changed_[level.number].take_word(word); left != 0; left &= left - 1) {
+            const u32 index = word * 64 + static_cast<u32>(std::countr_zero(left));
+            tree.refit(level.number, index);
+            if (has_parent) {
+                mark(tree.changed_[level.number + 1], index / 8);
+            }
+        }
+    }
+}
+
+void BoxTree::refit(u32 level, u32 index) {
+    static constexpr Aabb nothing{{infinity, infinity, infinity}, 0.0f, {-infinity, -infinity, -infinity}, 0.0f};
+    Node& node = nodes_[level_first_[level] + index];
+    f32x8 rows[8];
+    if (level == 0) {
+        // Sekiz kutu okunup devrik alınınca satırlar alt x, y, z, dolgu, üst x, y, z, dolgu olur.
         for (u32 lane = 0; lane < 8; ++lane) {
-            const u32 slot = leaf * 8 + lane;
-            const Aabb& box = slot < count_ ? boxes[ids_[slot]] : nothing;
+            const u32 slot = index * 8 + lane;
+            const Aabb& box = slot < count_ ? boxes_[ids_[slot]] : nothing;
             rows[lane] = load_aligned<f32x8>(reinterpret_cast<const f32*>(&box));
         }
         transpose8x8(rows);
-        Node& node = nodes_[leaf];
         for (u32 axis = 0; axis < 3; ++axis) {
             store(node.bounds[axis], rows[axis]);
             store(node.bounds[axis + 3], rows[axis + 4]);
         }
+        return;
     }
 
-    for (u32 level = 1; level < level_count_; ++level) {
-        const Node* const children = nodes_ + level_first_[level - 1];
-        const u32 child_count = level_size_[level - 1];
-        for (u32 index = 0; index < level_size_[level]; ++index) {
-            Node& node = nodes_[level_first_[level] + index];
-            for (u32 bound = 0; bound < 6; ++bound) {
-                const bool is_lower = bound < 3;
-                f32x8 rows[8];
-                for (u32 lane = 0; lane < 8; ++lane) {
-                    const u32 child = index * 8 + lane;
-                    rows[lane] = child < child_count ? load_aligned<f32x8>(children[child].bounds[bound])
-                                                     : splat<f32x8>(is_lower ? infinity : -infinity);
-                }
-                transpose8x8(rows);
-                f32x8 merged = rows[0];
-                for (u32 lane = 1; lane < 8; ++lane) {
-                    merged = is_lower ? min(merged, rows[lane]) : max(merged, rows[lane]);
-                }
-                store(node.bounds[bound], merged);
-            }
+    const Node* const children = nodes_ + level_first_[level - 1];
+    const u32 child_count = level_size_[level - 1];
+    for (u32 bound = 0; bound < 6; ++bound) {
+        const bool is_lower = bound < 3;
+        for (u32 lane = 0; lane < 8; ++lane) {
+            const u32 child = index * 8 + lane;
+            rows[lane] = child < child_count ? load_aligned<f32x8>(children[child].bounds[bound])
+                                             : splat<f32x8>(is_lower ? infinity : -infinity);
         }
+        transpose8x8(rows);
+        f32x8 merged = rows[0];
+        for (u32 lane = 1; lane < 8; ++lane) {
+            merged = is_lower ? min(merged, rows[lane]) : max(merged, rows[lane]);
+        }
+        store(node.bounds[bound], merged);
     }
 }
 
