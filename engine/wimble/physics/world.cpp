@@ -332,6 +332,7 @@ BodyId World::create_body(const BodyDesc& desc) {
     body.gyroscopic = false;
     body.debris = desc.debris;
     body.suspended = false;
+    body.sweeps = desc.sweeps;
     body.radius = 0.0f;
     rest_timers_[index] = {};
     body.first_shape = no_index;
@@ -695,6 +696,8 @@ void World::finish_step(u32, u32, u32) {
     u32 rested = 0;
     for (u32 i = 0; i < worker_count_; ++i) {
         stats_.moved_shapes += workers_[i].moved_shapes;
+        stats_.swept_bodies += workers_[i].swept_bodies;
+        stats_.lifted_bodies += workers_[i].lifted_bodies;
         rested += workers_[i].rested_bodies;
     }
     if (rested != 0 && step_index_ % sleep_interval == 0) {
@@ -1344,6 +1347,77 @@ void World::collide_pairs(u32 begin, u32 end, u32 worker) {
     }
 }
 
+// --- Hızlı cisimler ---
+
+f32 World::smallest_inner_radius(u32 body) const {
+    f32 smallest = inner_radius(shapes_[bodies_[body].first_shape]);
+    for (u32 number = shapes_[bodies_[body].first_shape].next; number != no_index; number = shapes_[number].next) {
+        const f32 radius = inner_radius(shapes_[number]);
+        smallest = radius < smallest ? radius : smallest;
+    }
+    return smallest;
+}
+
+bool World::is_fast(u32 body, const Vec3& motion) const {
+    const f32 square = dot(motion, motion);
+    // Durulmuş sahnede şekillere bakılmaz: milimetreden kısa yol, temas payını geçemez.
+    if (square <= 1e-6f) {
+        return false;
+    }
+    const f32 half = 0.5f * smallest_inner_radius(body);
+    const f32 limit = half < 0.10f ? half : 0.10f;
+    return square > limit * limit;
+}
+
+// Her şeklin ortasındaki, iç yarıçapının yarısı kadar küre eski yerinden yenisine süpürülür. Cismin kendisi değil:
+// yerde kayan cisim zemine takılırdı. Cisim yüzeye biraz girmiş durur, hızını sonraki adımın teması alır.
+void World::stop_at_surface(u32 body, const BodyRecord& from, BodyRecord& to) const {
+    // Eklemli cisim durunca bağlı oldukları yoluna devam eder ve eklem o kadar açılır: yalnızca merkezi geçecekse durur.
+    const bool has_joints = bodies_[body].first_joint != no_index;
+    const f64 core = has_joints ? 0.05 : 0.5;
+    f64 fraction = 1.0;
+    for (u32 number = bodies_[body].first_shape; number != no_index; number = shapes_[number].next) {
+        const Shape& shape = shapes_[number];
+        const Vec3 middle = shape.type == ShapeType::hull
+                                ? shape.offset + rotate(shape.rotation, shape.hull->center)
+                                : shape.offset;
+        const DVec3 start = from.position + rotate(from.rotation, middle);
+        const DVec3 path = to.position + rotate(to.rotation, middle) - start;
+        const f64 distance = length(path);
+        if (!(distance > 1e-6)) {
+            continue;
+        }
+        Caster caster = cast_sphere(start, path * (1.0 / distance), distance,
+                                    core * static_cast<f64>(inner_radius(shape)));
+        caster.shrinks = true;
+        CastResult result;
+        cast_group(&caster, &query_fixed, 1, &result, has_joints ? body : no_index);
+        if (result.body != no_index && result.surface.distance < fraction * distance) {
+            fraction = result.surface.distance / distance;
+        }
+    }
+    if (fraction < 1.0) {
+        to.position = from.position + (to.position - from.position) * fraction;
+        const f32 after = static_cast<f32>(fraction);
+        const f32 before = 1.0f - after;
+        const Quat& a = from.rotation;
+        const Quat& b = to.rotation;
+        to.rotation = normalize(Quat{a.x * before + b.x * after, a.y * before + b.y * after,
+                                     a.z * before + b.z * after, a.w * before + b.w * after});
+    }
+}
+
+// Arazi tek yüzlüdür: merkezi altına geçen cisim ona bir daha değmez, sonsuza kadar düşerdi.
+bool World::lift_above_terrain(u32 body, BodyRecord& record) const {
+    const f64 height = static_cast<f64>(terrain_height(record.position.x, record.position.z));
+    if (record.position.y >= height) {
+        return false;
+    }
+    record.position.y = height + static_cast<f64>(smallest_inner_radius(body));
+    record.velocity.y = record.velocity.y > 0.0f ? record.velocity.y : 0.0f;
+    return true;
+}
+
 // --- Sonucun yazılması ---
 
 void World::finish_bodies(u32 begin, u32 end, u32 worker) {
@@ -1351,6 +1425,8 @@ void World::finish_bodies(u32 begin, u32 end, u32 worker) {
     BodyRecord* const to = records_[(current_ + 1) % 3];
     u32 moved = 0;
     u32 rested = 0;
+    u32 swept = 0;
+    u32 lifted = 0;
     for (u32 i = begin; i < end; ++i) {
         const u32 index = awake_bodies_[i];
         const SolverBody& body = solver_bodies_[i + 1];
@@ -1369,6 +1445,15 @@ void World::finish_bodies(u32 begin, u32 end, u32 worker) {
         record.rotation = normalize(body.delta_rotation * from[index].rotation);
         record.velocity = body.velocity;
         record.angular_velocity = body.angular_velocity;
+        if (is_dynamic(index)) {
+            if (bodies_[index].sweeps && is_fast(index, body.delta_position)) {
+                stop_at_surface(index, from[index], record);
+                ++swept;
+            }
+            if (tile_count_ != 0 && lift_above_terrain(index, record)) {
+                ++lifted;
+            }
+        }
         if (desc_.allow_sleep && update_rest_timer(index, record)) {
             ++rested;
         }
@@ -1385,6 +1470,8 @@ void World::finish_bodies(u32 begin, u32 end, u32 worker) {
     }
     workers_[worker].moved_shapes += moved;
     workers_[worker].rested_bodies += rested;
+    workers_[worker].swept_bodies += swept;
+    workers_[worker].lifted_bodies += lifted;
 }
 
 } // namespace wimble::physics

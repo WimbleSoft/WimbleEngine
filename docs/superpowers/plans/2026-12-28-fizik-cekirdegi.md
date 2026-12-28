@@ -212,11 +212,11 @@ bool World::set_tile(i32 x, i32 z, const Tile* tile);                      // nu
 f32 World::terrain_height(f64 x, f64 z) const;
 ```
 
-- [ ] `hull_cook_contains_points`: 1.000 rastgele nokta kümesi, her nokta içeride (1 mm), Euler sayısı 2, kütle ve eylemsizlik örneklemeyle %1 içinde.
-- [ ] `flat_mesh_slide`: sürtünmesiz, 10 m/s, dikey hız en çok 0,05 m/s, hız kaybı en çok %1; karo sınırından geçerken de.
-- [ ] `tile_edges_match`, `missing_tile_suspends_body`, `tile_swap_keeps_far_bodies`, `terrain_hole`.
-- [ ] `world_size_is_free`: 1.000 ve 1.000.000 sabit parça arasında adım farkı %5'ten az (ölçüm).
-- [ ] S3 arazide, S4, S5'in tamamı ölçüme girer. **Kapı:** S5 0,06 ms.
+- [x] `hull_cook_contains_points`: 1.000 rastgele nokta kümesi, her nokta içeride (1 mm), Euler sayısı 2, kütle ve eylemsizlik örneklemeyle %1 içinde.
+- [x] `flat_mesh_slide`: sürtünmesiz, 10 m/s, dikey hız en çok 0,05 m/s, hız kaybı en çok %1; karo sınırından geçerken de.
+- [x] `tile_edges_match`, `missing_tile_suspends_body`, `tile_swap_keeps_far_bodies`, `terrain_hole`.
+- [x] `world_size_is_free`: 1.000 ve 1.000.000 sabit parça arasında adım farkı %5'ten az (ölçüm).
+- [x] S3 arazide, S4, S5'in tamamı ölçüme girer. **Kapı:** S5 0,06 ms. Ölçülen, 7 worker: S5 0,011 ms, S3 arazide 0,26 ms, S4 arazide 0,41 ms.
 
 ### Görev 8: Hızlı cisim ve sorgular (adım 6'nın ikinci yarısı)
 
@@ -230,10 +230,10 @@ void World::sweep(const SweepQuery*, Hit*, u32 count) const;       // küre, kap
 u32 World::overlap(const OverlapQuery&, BodyId* out, u32 capacity) const;   // dönen: toplam bulunan
 ```
 
-- [ ] `no_tunneling`: 10-200 m/s, 10.000 atış, kutu duvar, üçgen duvar ve arazi, sıfır geçiş.
-- [ ] `below_terrain_is_lifted`. Ragdoll'da yalnızca kalça, göğüs, baş süpürülür.
-- [ ] `queries_match_brute_force`: 10.000 rastgele ışın ve süpürme, uzaklık 1 mm içinde. 32 thread'den aynı anda aynı sonuç.
-- [ ] Işın başına süre ölçümü.
+- [x] `no_tunneling`: 10-200 m/s, 10.000 atış, kutu duvar, üçgen duvar ve arazi, sıfır geçiş.
+- [x] `below_terrain_is_lifted`. Ragdoll'da yalnızca kalça, göğüs, baş süpürülür.
+- [x] `queries_match_brute_force`: 10.000 rastgele ışın ve süpürme, uzaklık 1 mm içinde. 32 thread'den aynı anda aynı sonuç.
+- [x] Işın başına süre ölçümü. Ölçülen, tek çekirdek: ışın 0,39-0,60 us, süpürme 1,5 us.
 
 ### Görev 9: Kayıtlar, istekler, ECS köprüsü (adım 7)
 

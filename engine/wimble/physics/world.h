@@ -6,6 +6,7 @@
 #include "wimble/physics/body.h"
 #include "wimble/physics/contacts.h"
 #include "wimble/physics/joints.h"
+#include "wimble/physics/query.h"
 #include "wimble/physics/sleep.h"
 #include "wimble/physics/solver_body.h"
 #include "wimble/physics/solver_contact.h"
@@ -13,6 +14,7 @@
 #include "wimble/physics/sort.h"
 #include "wimble/physics/stages.h"
 #include "wimble/physics/storage.h"
+#include "wimble/physics/sweep.h"
 #include "wimble/physics/tiles.h"
 #include "wimble/physics/tree.h"
 #include "wimble/physics/types.h"
@@ -69,6 +71,15 @@ public:
     // sonsuz.
     [[nodiscard]] f32 terrain_height(f64 x, f64 z) const;
 
+    // Son biten adımın durumunda. Adım sürmezken her thread'den aynı anda çağrılabilirler. rays[i]'nin sonucu
+    // hits[i]'dedir; ardışık sekiz sorgu birlikte yürür, birbirine yakın olanları yan yana koymak hızlandırır. Gövde
+    // eklendikten ya da silindikten sonra, bir sonraki adıma kadar doğru ama yavaştırlar.
+    void raycast(const Ray* rays, Hit* hits, u32 count) const;
+    void sweep(const SweepQuery* sweeps, Hit* hits, u32 count) const;
+    // Şekle değen gövdelerin en küçük numaralı capacity tanesi, numara sırasıyla. Dönen, değenlerin toplamıdır. Karolar
+    // hepsi birlikte bir gövde sayılır, geçersiz kimlikle ve en sonda.
+    u32 overlap(const OverlapQuery& query, BodyId* out, u32 capacity) const;
+
     // step_dt kadar ilerletir. jobs'un bir worker'ından çağrılır.
     void step(JobSystem& jobs);
 
@@ -110,6 +121,14 @@ private:
         u32 rested_bodies;
         u32 unlisted_surfaces; // zincire sığmayan üçgen model yüzeyleri
         u32 staged_surface; // staged_ içinde bu worker'ın aldığı boş yer ya da no_index
+        u32 swept_bodies;
+        u32 lifted_bodies;
+    };
+
+    struct CastResult {
+        SurfaceHit surface;
+        u32 body; // değmediyse no_index, karoda yuvanın gövdesi
+        u32 shape;
     };
 
     // Aynı aşamada çözülen ardışık temas ya da eklem grupları: ya tek büyük renk ya da birkaç küçük renk. Küçükler tek
@@ -166,6 +185,15 @@ private:
     template <class F>
     void query_tiles(const Aabb& box, const F& visit) const;
     [[nodiscard]] bool has_left(const ContactPair& pair) const;
+
+    void cast_group(const Caster* casters, const u32* masks, u32 count, CastResult* results, u32 jointed_body) const;
+    [[nodiscard]] Hit make_hit(const CastResult& result) const;
+    template <class Query>
+    void cast_all(const Query* queries, Hit* hits, u32 count) const;
+    [[nodiscard]] f32 smallest_inner_radius(u32 body) const;
+    [[nodiscard]] bool is_fast(u32 body, const Vec3& motion) const;
+    void stop_at_surface(u32 body, const BodyRecord& from, BodyRecord& to) const;
+    [[nodiscard]] bool lift_above_terrain(u32 body, BodyRecord& record) const;
 
     void collect_moved_shapes();
     void push_new_pair(WorkerData& data, u64 key);

@@ -108,6 +108,7 @@ void spawn_ragdoll(World& world, DVec3 position, Quat rotation, Vec3 velocity, B
         body.velocity = velocity;
         body.shapes = &shape;
         body.shape_count = 1;
+        body.sweeps = i == 0 || i == 2 || i == 3; // kalça, göğüs, baş: uzuvlar onlara bağlı
         out[i] = world.create_body(body);
         WIMBLE_CHECK(out[i].generation != 0, "ragdoll does not fit into the physics world");
     }

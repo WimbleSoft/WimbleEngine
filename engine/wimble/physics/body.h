@@ -47,7 +47,8 @@ struct alignas(64) Body {
     BodyType type;
     bool gyroscopic; // asal eylemsizlikleri birbirinden belirgin biçimde farklı
     bool debris; // kalabalıkta daha kolay uyur
-    bool suspended; // bu adımda altında karo yok, yerinde durur; hızı kayıtta kalır
+    bool suspended : 1; // bu adımda altında karo yok, yerinde durur; hızı kayıtta kalır
+    bool sweeps : 1; // hızlıyken sabit dünyaya karşı süpürülür
     u32 first_joint; // eklem numarası * 2 + taraf ya da no_index
     u32 joint_colors; // hareketli gövdenin eklemlerinin tuttuğu renkler
     f32 radius; // kayıttaki konumdan en uzak noktasına

@@ -56,6 +56,9 @@ struct BodyDesc {
     u32 shape_count = 0;
     u64 user = 0; // kayıtlarla birlikte okunacak
     bool debris = false; // moloz: hareketli sayısı 2.000'i aşınca daha kolay uyur
+    // Bir adımda iç yarıçapının yarısından ya da 10 cm'den çok giden hareketli gövde sabit cisimlerin ve karoların
+    // içinden geçemez. Ragdoll'un kolu gibi, gövdesine bağlı olduğu için gerekmeyen parçada kapatılır.
+    bool sweeps = true;
 };
 
 // generation 0 geçersiz.
@@ -146,6 +149,8 @@ struct StepStats {
     u32 manifolds; // temas noktası olan yüzeyler, bu adımda uyananlarınki hariç
     u32 reused_manifolds;
     u32 points;
+    u32 swept_bodies; // hızlı olduğu için süpürülenler
+    u32 lifted_bodies; // merkezi arazinin altına inip yukarı alınanlar
 };
 
 } // namespace wimble::physics

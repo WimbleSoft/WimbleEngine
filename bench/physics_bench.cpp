@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <functional>
 #include <numeric>
+#include <random>
 #include <utility>
 #include <vector>
 
@@ -262,6 +263,104 @@ WIMBLE_BENCHMARK(physics_step_sleeping, {.count = 10, .workers = 7}, {.count = 2
             samples::physics::build_sleeping_field(world, jobs, piles, 10, true);
         },
         [](World&, u32) {});
+}
+
+namespace {
+
+// S5'in dünyasında, tek thread'den, ışın ya da süpürme başına süre. Bir çağrıda count sorgu: 1 ile 4.096'nın farkı
+// sekizli yürümenin kazancıdır.
+template <class Query, class Fill, class Call>
+void measure_queries(bench::State& state, const Fill& fill, const Call& call) {
+    GeometryArena scope(32 * mib);
+    const Hull part = make_box({0.4f, 0.4f, 0.4f});
+    std::vector<ShapeDesc> parts;
+    add_part_grid(parts, part, 25'000, 6.0f);
+    const std::vector<f32> flat(static_cast<usize>(tile_samples) * tile_samples, 0.0f);
+    const Tile* tile = cook_parts(scope.arena, parts, flat.data());
+    JobSystem jobs;
+    jobs.init({.worker_count = 1});
+    WorldDesc desc;
+    desc.has_tiles = true;
+    World world;
+    world.init(desc);
+    for (i32 i = 0; i < 4; ++i) {
+        WIMBLE_CHECK(world.set_tile(i % 2 - 1, i / 2 - 1, tile), "tile %d has no place", i);
+    }
+    samples::physics::build_sleeping_field(world, jobs, 1999, 10, true);
+    world.step(jobs); // eklenen gövdelerden sonra ağaçlar yenilensin
+
+    constexpr u32 total = 4096;
+    std::mt19937 random(71);
+    std::uniform_real_distribution<f32> signed_unit(-1.0f, 1.0f);
+    std::vector<Query> queries;
+    for (u32 i = 0; i < total; ++i) {
+        queries.push_back(fill(i, [&] { return signed_unit(random); }));
+    }
+    std::vector<Hit> hits(total);
+    const u32 count = static_cast<u32>(state.count());
+    state.measure(total, [&] {
+        for (u32 first = 0; first < total; first += count) {
+            call(world, queries.data() + first, hits.data() + first, count);
+        }
+        bench::keep(hits[0]);
+    });
+    state.set_field("hits", static_cast<double>(std::count_if(hits.begin(), hits.end(),
+                                                              [](const Hit& hit) { return hit.hit; })));
+}
+
+} // namespace
+
+// Yan yana ışınlar: 64 gözün her birinden 64'lük yelpaze.
+WIMBLE_BENCHMARK(physics_raycast_fan, {.count = 1}, {.count = 4096}) {
+    measure_queries<Ray>(
+        state,
+        [](u32 i, const auto&) {
+            const f32 across = static_cast<f32>(i % 8) * 0.02f;
+            const f32 down = static_cast<f32>(i / 8 % 8) * 0.02f;
+            Ray ray;
+            ray.origin = {static_cast<f64>(i / 64 % 8) * 40.0 - 140.0, 4.0, static_cast<f64>(i / 512) * 40.0 - 140.0};
+            ray.direction = {1.0f, -0.02f - down, across};
+            ray.max_distance = 200.0f;
+            return ray;
+        },
+        [](const World& world, const Ray* rays, Hit* hits, u32 count) { world.raycast(rays, hits, count); });
+}
+
+WIMBLE_BENCHMARK(physics_raycast_random, {.count = 1}, {.count = 4096}) {
+    measure_queries<Ray>(
+        state,
+        [](u32, const auto& random) {
+            Ray ray;
+            ray.origin.x = static_cast<f64>(random()) * 200.0;
+            ray.origin.y = static_cast<f64>(random()) * 5.0 + 6.0;
+            ray.origin.z = static_cast<f64>(random()) * 200.0;
+            ray.direction.x = random();
+            ray.direction.y = random() * 0.3f;
+            ray.direction.z = random();
+            ray.max_distance = 200.0f;
+            return ray;
+        },
+        [](const World& world, const Ray* rays, Hit* hits, u32 count) { world.raycast(rays, hits, count); });
+}
+
+WIMBLE_BENCHMARK(physics_sweep_random, {.count = 1}, {.count = 4096}) {
+    measure_queries<SweepQuery>(
+        state,
+        [](u32 i, const auto& random) {
+            SweepQuery sweep;
+            sweep.shape.type = i % 2 == 0 ? ShapeType::sphere : ShapeType::capsule;
+            sweep.shape.radius = 0.3f;
+            sweep.shape.half_height = 0.6f;
+            sweep.position.x = static_cast<f64>(random()) * 200.0;
+            sweep.position.y = static_cast<f64>(random()) + 2.5;
+            sweep.position.z = static_cast<f64>(random()) * 200.0;
+            sweep.direction.x = random();
+            sweep.direction.y = random() * 0.2f;
+            sweep.direction.z = random();
+            sweep.max_distance = 20.0f;
+            return sweep;
+        },
+        [](const World& world, const SweepQuery* sweeps, Hit* hits, u32 count) { world.sweep(sweeps, hits, count); });
 }
 
 // Dünya büyüyünce adım yavaşlamamalı: S1'in yıkılışı, 16 karoda toplam 1.000 ya da 1.000.000 sabit parçayla. İlk 1.000

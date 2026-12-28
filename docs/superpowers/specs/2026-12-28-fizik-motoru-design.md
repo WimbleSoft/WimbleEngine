@@ -130,7 +130,7 @@ Hangisi karenin tamamını kısaltırsa o kalır. Ölçülmeden söylenebilen te
 
 ## Bellek ve üst sınırlar
 
-32.768 cisim, 4.096 hareketli cisim (NPC gövdeleri dahil), 65.536 temas çifti, 98.304 temas yüzeyi, 8.192 eklem, 1.024 yakın NPC. Hepsi açılışta ayrılır: cisimler için 64 MB, sabit dünya için 128 MB. Sınır aşılınca motor çökmez, sabit bir sırayla düşürür, sayar ve bildirir. Tek istisna istek listesi: adım başına 16.384 istek ancak bir hatayla dolar, ECS'te olduğu gibi program durur. 2.000 hareketli cisim süre hedefidir, 4.096 bellek sınırı.
+32.768 cisim, 4.096 hareketli cisim (NPC gövdeleri dahil), 98.304 temas çifti, 65.536 temas yüzeyi, 8.192 eklem, 1.024 yakın NPC. Hepsi açılışta ayrılır: cisimler için 64 MB, sabit dünya için 128 MB. Sınır aşılınca motor çökmez, sabit bir sırayla düşürür, sayar ve bildirir. Tek istisna istek listesi: adım başına 16.384 istek ancak bir hatayla dolar, ECS'te olduğu gibi program durur. 2.000 hareketli cisim süre hedefidir, 4.096 bellek sınırı.
 
 ## Doğru ve hızlı olduğunu nasıl anlayacağız
 

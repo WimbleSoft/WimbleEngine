@@ -42,7 +42,7 @@ struct Vec3 {
     return {a.x / size, a.y / size, a.z / size};
 }
 
-// Dünya konumu. Hesaplar iki konumun farkıyla, 32 bitte yapılır.
+// Dünya konumu. Hesaplar iki konumun farkıyla, 32 bitte yapılır; yalnızca sorgular 64 bitte kalır.
 struct DVec3 {
     f64 x;
     f64 y;
@@ -54,6 +54,24 @@ struct DVec3 {
 }
 [[nodiscard]] inline DVec3 operator-(const DVec3& a, const DVec3& b) {
     return {a.x - b.x, a.y - b.y, a.z - b.z};
+}
+[[nodiscard]] inline DVec3 operator+(const DVec3& a, const DVec3& b) {
+    return {a.x + b.x, a.y + b.y, a.z + b.z};
+}
+[[nodiscard]] inline DVec3 operator*(const DVec3& a, f64 scale) {
+    return {a.x * scale, a.y * scale, a.z * scale};
+}
+[[nodiscard]] inline f64 dot(const DVec3& a, const DVec3& b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+[[nodiscard]] inline DVec3 cross(const DVec3& a, const DVec3& b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+[[nodiscard]] inline f64 length(const DVec3& a) {
+    return std::sqrt(dot(a, a));
+}
+[[nodiscard]] inline DVec3 to_dvec3(const Vec3& a) {
+    return {static_cast<f64>(a.x), static_cast<f64>(a.y), static_cast<f64>(a.z)};
 }
 [[nodiscard]] inline Vec3 to_vec3(const DVec3& a) {
     return {static_cast<f32>(a.x), static_cast<f32>(a.y), static_cast<f32>(a.z)};
