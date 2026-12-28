@@ -9,6 +9,7 @@ struct VertexOutput {
     nointerpolation float3 albedo : COLOR0;
     float2 face_position : TEXCOORD0; // yüzün ortasından, metre
     nointerpolation float2 face_half : TEXCOORD1;
+    nointerpolation float glow : TEXCOORD2;
 };
 
 // viewer::BoxInstance: 3x4 matris satır satır, float3 yarı boy, uint renk.
@@ -48,6 +49,7 @@ VertexOutput main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID
     // 8 bit koyu tonlara yetsin diye karekök saklanır.
     const float3 root = float3(color & 0xFF, (color >> 8) & 0xFF, (color >> 16) & 0xFF) / 255.0;
     output.albedo = root * root;
+    output.glow = (color >> 24) / 255.0;
     output.face_half = float2(dot(half_size, u_axis), dot(half_size, v_axis));
     output.face_position = corner * output.face_half;
     return output;

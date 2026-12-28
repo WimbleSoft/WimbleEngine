@@ -250,10 +250,10 @@ RequestWriter World::requests(u32 stream, u64 key);                 // ECS komut
 class physics_ecs::Bridge { void init(ecs::World&, World&); void before_step(JobSystem&); void after_step(JobSystem&); };
 ```
 
-- [ ] `impact_values`: 10 kg küre 5 m/s ile yere: impuls 50 N·s ± %2, yaklaşma hızı 5 m/s ± %2, yer 1 cm içinde.
-- [ ] `event_overflow_keeps_strongest`, `events_same_any_workers`, `requests_same_any_workers`, `request_overflow_checks` (child).
-- [ ] `bridge_pose_is_exact`, `dead_entity_removes_body`, `body_desc_creates_in_row_order`.
-- [ ] Görüntüleyicide çarpışan kutular parlar.
+- [x] `impact_values`: 10 kg küre 5 m/s ile yere: impuls 50 N·s ± %2, yaklaşma hızı 5 m/s ± %2, yer 1 cm içinde.
+- [x] `event_overflow_keeps_strongest`, `events_same_any_workers`, `requests_same_any_workers`, `request_overflow_checks` (child).
+- [x] `bridge_pose_is_exact`, `dead_entity_removes_body`, `body_desc_creates_in_row_order`.
+- [x] Görüntüleyicide çarpışan kutular parlar. Ölçülen, 7 worker: köprü 2.000 hareketli ve 20.000 uyuyanla 0,004 ms, kayıtlar yoğun sahnede 0,03-0,05 ms.
 
 ### Görev 10: Chaos karşılaştırması (adım 8)
 

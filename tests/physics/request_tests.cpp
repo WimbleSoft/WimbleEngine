@@ -1,0 +1,155 @@
+#include "physics/physics_support.h"
+#include "physics/scenes.h"
+#include "support/job_scope.h"
+#include "support/test.h"
+#include "wimble/physics/requests.h"
+#include "wimble/physics/world.h"
+
+#include <cmath>
+#include <thread>
+
+using namespace wimble;
+using namespace wimble::physics;
+
+namespace {
+
+WorldDesc weightless_world() {
+    WorldDesc desc = test::small_world();
+    desc.gravity = 0.0f;
+    return desc;
+}
+
+} // namespace
+
+TEST_CASE(requests_change_bodies) {
+    const Hull box = make_box({0.5f, 0.5f, 0.5f}); // 1.000 kg, eylemsizliği 166,7 kg m2
+    test::JobScope jobs(JobSystemDesc{.worker_count = 2});
+    World world;
+    world.init(weightless_world());
+    const BodyId pushed = test::add_body(world, box, BodyType::dynamic, {0.0, 0.0, 0.0});
+    const BodyId struck = test::add_body(world, box, BodyType::dynamic, {5.0, 0.0, 0.0});
+    const BodyId placed = test::add_body(world, box, BodyType::dynamic, {10.0, 0.0, 0.0});
+    const BodyId dead = test::add_body(world, box, BodyType::dynamic, {15.0, 0.0, 0.0});
+    {
+        RequestWriter writer = world.requests(0, 0);
+        writer.force(pushed, {60000.0f, 0.0f, 0.0f});
+        writer.impulse_at(struck, {0.0f, 0.0f, 1000.0f}, {5.5, 0.0, 0.0});
+        writer.move(placed, {10.0, 20.0, 0.0}, test::no_rotation);
+        writer.set_velocity(dead, {1.0f, 0.0f, 0.0f}, {});
+    }
+    world.destroy_body(dead);
+    world.step(*jobs);
+    REQUIRE_LT(std::abs(world.state(pushed).velocity.x - 1.0f), 1e-4f);
+    REQUIRE_LT(std::abs(world.state(struck).velocity.z - 1.0f), 1e-4f);
+    REQUIRE_LT(std::abs(world.state(struck).angular_velocity.y + 3.0f), 0.01f);
+    REQUIRE_LT(std::abs(world.state(placed).position.y - 20.0), 1e-6);
+    REQUIRE_LT(std::abs(world.previous_state(placed).position.y - 20.0), 1e-6);
+    // Kuvvet bir adımlıktır.
+    world.step(*jobs);
+    REQUIRE_LT(std::abs(world.state(pushed).velocity.x - 1.0f), 1e-4f);
+}
+
+TEST_CASE(request_keys_decide_the_order) {
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    World world;
+    world.init(weightless_world());
+    const BodyId body = test::add_body(world, box, BodyType::dynamic, {0.0, 0.0, 0.0});
+    world.requests(1, 0).set_velocity(body, {3.0f, 0.0f, 0.0f}, {});
+    world.requests(0, 9).set_velocity(body, {2.0f, 0.0f, 0.0f}, {});
+    world.requests(0, 1).set_velocity(body, {1.0f, 0.0f, 0.0f}, {});
+    world.step(*jobs);
+    REQUIRE_LT(std::abs(world.state(body).velocity.x - 3.0f), 1e-6f);
+    // Aynı anahtarda sonra yazılan sonra uygulanır.
+    for (u32 i = 0; i < 5; ++i) {
+        world.requests(0, 0).set_velocity(body, {static_cast<f32>(i), 0.0f, 0.0f}, {});
+    }
+    world.step(*jobs);
+    REQUIRE_LT(std::abs(world.state(body).velocity.x - 4.0f), 1e-6f);
+}
+
+TEST_CASE(moving_the_ground_away_wakes_sleepers) {
+    const Hull ground = make_box({2.0f, 0.5f, 2.0f});
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 2});
+    World world;
+    WorldDesc desc = test::small_world();
+    desc.allow_sleep = true;
+    world.init(desc);
+    const BodyId floor = test::add_body(world, ground, BodyType::fixed, {0.0, -0.5, 0.0});
+    const BodyId sleeper = test::add_body(world, box, BodyType::dynamic, {0.0, 0.5, 0.0});
+    REQUIRE_LT(samples::physics::run_until_asleep(world, *jobs, 200), 200u);
+    world.requests(0, 0).move(floor, {50.0, -0.5, 0.0}, test::no_rotation);
+    for (u32 i = 0; i < 30; ++i) {
+        world.step(*jobs);
+    }
+    REQUIRE(world.is_awake(sleeper));
+    REQUIRE_LT(world.state(sleeper).position.y, 0.0);
+}
+
+TEST_CASE(requests_same_any_workers) {
+    constexpr u32 steps = test::slow_divisor == 1 ? 60 : 10;
+    constexpr u32 bodies = 110;
+    constexpr u32 worker_counts[] = {1, 2, 7, 32};
+    u64 expected = 0;
+    for (const u32 worker_count : worker_counts) {
+        test::JobScope jobs(JobSystemDesc{.worker_count = worker_count});
+        World world;
+        world.init(samples::physics::pyramid_world());
+        samples::physics::build_pyramids(world, 2, 10);
+        for (u32 step = 0; step < steps; ++step) {
+            jobs->parallel_for(bodies, 4, [&](usize begin, usize end, u32) {
+                for (usize i = begin; i < end; ++i) {
+                    const u32 number = static_cast<u32>(i);
+                    RequestWriter writer = world.requests(0, number);
+                    const f32 push = static_cast<f32>((number * 7 + step) % 13) - 6.0f;
+                    writer.force({1 + number, 1}, {push * 2000.0f, 0.0f, 0.0f});
+                    // İki parça aynı gövdeye de yazar.
+                    writer.impulse_at({1 + (number * 3) % bodies, 1}, {0.0f, 0.0f, push * 100.0f}, {0.1, 0.5, push});
+                    if (number % 50 == step) {
+                        writer.move({1 + number, 1}, {number * 2.0, 15.0, 8.0}, test::no_rotation);
+                    }
+                }
+            });
+            world.step(*jobs);
+        }
+        const u64 hash = world.state_hash();
+        expected = worker_count == 1 ? hash : expected;
+        REQUIRE_EQ(hash, expected);
+        test::progress();
+    }
+}
+
+TEST_CASE(requests_written_during_steps_are_kept) {
+    constexpr u32 writes = 2000;
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 2});
+    World world;
+    world.init(weightless_world());
+    const BodyId body = test::add_body(world, box, BodyType::dynamic, {0.0, 0.0, 0.0});
+    std::thread writer([&] {
+        for (u32 i = 0; i < writes; ++i) {
+            world.requests(0, 0).impulse_at(body, {1.0f, 0.0f, 0.0f}, {0.0, 0.0, 0.0});
+        }
+    });
+    for (u32 i = 0; i < 50; ++i) {
+        world.step(*jobs);
+    }
+    writer.join();
+    world.step(*jobs);
+    // Hiçbiri kaybolmaz ve iki kez uygulanmaz: 2.000 kez 1 N s, 1.000 kg.
+    REQUIRE_LT(std::abs(world.state(body).velocity.x - 2.0f), 0.01f);
+}
+
+CHILD_CASE(child_physics_too_many_requests) {
+    World world;
+    world.init(test::small_world());
+    RequestWriter writer = world.requests(0, 0);
+    for (u32 i = 0; i <= max_requests; ++i) {
+        writer.wake({0, 1});
+    }
+}
+
+TEST_CASE(request_overflow_checks) {
+    test::require_child_stops("child_physics_too_many_requests", "physics requests are waiting");
+}

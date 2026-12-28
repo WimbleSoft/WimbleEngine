@@ -99,6 +99,9 @@ struct World::SolverStages {
             for_each_color<W>(run, begin, end,
                               [&](const ContactColor& color, ContactBatch<W>* batches, u32 from, u32 to) {
                                   prepare_contacts(world.contact_sources_, world.contacts_, color, batches, from, to);
+                                  for (u32 i = from; i < to; ++i) {
+                                      batches[i].total_impulse = splat<W>(0.0f);
+                                  }
                               });
             warm_start_contacts<W>(batches_of<W>(run), world.solver_bodies_, begin, end);
         };

@@ -54,7 +54,7 @@ struct BodyDesc {
     Vec3 angular_velocity{};
     const ShapeDesc* shapes = nullptr;
     u32 shape_count = 0;
-    u64 user = 0; // kayıtlarla birlikte okunacak
+    u64 user = 0; // kayıtlarda aynen döner. Köprü buraya entity'yi yazar
     bool debris = false; // moloz: hareketli sayısı 2.000'i aşınca daha kolay uyur
     // Bir adımda iç yarıçapının yarısından ya da 10 cm'den çok giden hareketli gövde sabit cisimlerin ve karoların
     // içinden geçemez. Ragdoll'un kolu gibi, gövdesine bağlı olduğu için gerekmeyen parçada kapatılır.
@@ -129,6 +129,7 @@ struct StepStats {
     u64 joints_ns; // eklemlerin hazırlanması dahil
     u64 solve_ns; // temaslar ve gövdelerin ilerletilmesi
     u64 finish_ns;
+    u64 events_ns; // çarpışma ve sürtünme kayıtları
     u64 sleep_ns; // grupların bulunması, uyutma ve uyandırma
     u64 serial_ns; // toplamın hep tek çekirdekte geçen kısmı; taşma kümesi ve küçük renkler gibi, boyu yüzünden tek
                    // parça kalan aşamalar hariç

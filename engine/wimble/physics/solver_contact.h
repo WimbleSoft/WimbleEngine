@@ -61,6 +61,7 @@ struct alignas(64) ContactBatch {
     W twist_limit; // normal impuls başına en büyük burulma impulsu
     W twist_mass;
     W twist_impulse;
+    W total_impulse; // normal, bütün noktaların ve alt adımların toplamı; hazırlamadan sonra 0'lanır
 
     // Yalnızca bouncy_lanes 0 değilse okunur.
     W restitution;

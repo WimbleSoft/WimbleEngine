@@ -162,6 +162,9 @@ public:
     [[nodiscard]] ContactColor color(u32 index) const {
         return {color_lists_[index], color_sizes_[index], index == overflow_color};
     }
+    // Manifold::slot'un rengi ve o rengin listesindeki yeri.
+    [[nodiscard]] static u32 slot_color(u32 slot) { return slot >> slot_shift; }
+    [[nodiscard]] static u32 slot_place(u32 slot) { return slot & ((1u << slot_shift) - 1); }
     // Topluca uyutma: rengin listesinden, uyanık hareketli gövdesi kalmayan yüzeyleri çıkarır. Renkler aynı anda
     // işlenebilir. Uyuyan gövdelerin maskesini forget_colors siler, sonunda finish_drop çağrılır.
     void drop_sleeping(u32 color, const Body* bodies, const u32* solver_index);

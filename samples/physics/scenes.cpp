@@ -27,7 +27,7 @@ const Hull& thrown_box() {
     return box;
 }
 
-void add_box(World& world, const Hull& hull, BodyType type, const DVec3& position, f32 density = 1000.0f,
+void add_box(const BodySink& world, const Hull& hull, BodyType type, const DVec3& position, f32 density = 1000.0f,
              const Vec3& velocity = {}) {
     ShapeDesc shape;
     shape.hull = &hull;
@@ -38,11 +38,10 @@ void add_box(World& world, const Hull& hull, BodyType type, const DVec3& positio
     body.velocity = velocity;
     body.shapes = &shape;
     body.shape_count = 1;
-    const BodyId id = world.create_body(body);
-    WIMBLE_CHECK(id.generation != 0, "scene does not fit into the physics world");
+    world.add(body);
 }
 
-void add_pyramid(World& world, f64 center_x, f64 center_z, u32 base) {
+void add_pyramid(const BodySink& world, f64 center_x, f64 center_z, u32 base) {
     for (u32 row = 0; row < base; ++row) {
         const u32 count = base - row;
         for (u32 i = 0; i < count; ++i) {
@@ -53,7 +52,13 @@ void add_pyramid(World& world, f64 center_x, f64 center_z, u32 base) {
 
 } // namespace
 
-void build_pyramids(World& world, u32 pyramids, u32 base) {
+BodySink::BodySink(World& world)
+    : context_(&world), add_([](void* context, const BodyDesc& body) {
+          const BodyId id = static_cast<World*>(context)->create_body(body);
+          WIMBLE_CHECK(id.generation != 0, "scene does not fit into the physics world");
+      }) {}
+
+void build_pyramids(const BodySink& world, u32 pyramids, u32 base) {
     u32 columns = 1;
     while (columns * columns < pyramids) {
         ++columns;
@@ -79,7 +84,7 @@ void topple_pyramids(World& world, u32 pyramids, u32 base) {
     }
 }
 
-void throw_boxes(World& world, f64 front_z) {
+void throw_boxes(const BodySink& world, f64 front_z) {
     // Adımda 1 m yol alırlar, bu yüzden ilk temas derin olabilir. 20. adımın sonunda ön yüze 25 cm girmiş olurlar:
     // yanlardaki örtüşme daha büyüktür ve temasın normali hareketin yönünde kalır.
     const f64 start_z = front_z + 19.75 + 1.0;

@@ -5,8 +5,10 @@
 #include "wimble/memory/arena.h"
 #include "wimble/physics/body.h"
 #include "wimble/physics/contacts.h"
+#include "wimble/physics/events.h"
 #include "wimble/physics/joints.h"
 #include "wimble/physics/query.h"
+#include "wimble/physics/requests.h"
 #include "wimble/physics/sleep.h"
 #include "wimble/physics/solver_body.h"
 #include "wimble/physics/solver_contact.h"
@@ -83,6 +85,34 @@ public:
     // step_dt kadar ilerletir. jobs'un bir worker'ından çağrılır.
     void step(JobSystem& jobs);
 
+    // Son adımın çarpışmaları ve sürtünmeleri, sonraki adıma kadar geçerli.
+    [[nodiscard]] const StepEvents& events() const { return events_; }
+
+    // Her thread'den, adım sürerken de çağrılabilir. İstekler, yazar yok olduktan sonra başlayan ilk adımın başında,
+    // (stream, key) sırasıyla uygulanır. Bir adıma giden iki parça aynı anahtarı ancak aynı thread'den, art arda
+    // yazıldıysa paylaşabilir.
+    [[nodiscard]] RequestWriter requests(u32 stream, u64 key);
+
+    // Köprü için. Konumu son adımda değişmiş olabilecek gövdeler: uyanıklar, o adımda uyuyanlar ve taşınanlar.
+    [[nodiscard]] const u32* awake_bodies() const { return awake_bodies_; }
+    [[nodiscard]] const u32* new_sleepers() const { return sleepers_; }
+    [[nodiscard]] u32 new_sleeper_count() const { return settle_steps_ == 2 ? sleeper_count_ : 0u; }
+    template <class F>
+    void for_each_placed(const F& visit) const {
+        if (has_placed_) {
+            placed_.for_each(body_pool_.end(), visit);
+        }
+    }
+    // Bütün gövde numaraları bundan küçüktür.
+    [[nodiscard]] u32 body_end() const { return body_pool_.end(); }
+    // Yuva boşsa geçersiz kimlik.
+    [[nodiscard]] BodyId body_at(u32 index) const {
+        const u32 generation = bodies_[index].generation;
+        return (generation & 1) != 0 ? BodyId{index, generation} : BodyId{};
+    }
+    [[nodiscard]] u64 user(BodyId id) const { return users_[id.index]; }
+    [[nodiscard]] const WorldDesc& desc() const { return desc_; }
+
     // Yaşayan gövdelerin konum, dönüş ve hız bitleri, gövde numarası sırasıyla.
     [[nodiscard]] u64 state_hash() const;
     [[nodiscard]] const StepStats& stats() const { return stats_; }
@@ -107,6 +137,8 @@ private:
         phase_finish,
         phase_sleep,
         phase_sleep_lists,
+        phase_events,
+        phase_event_lists,
         phase_count,
     };
     static_assert(phase_count <= StageRunner::max_phases);
@@ -123,6 +155,33 @@ private:
         u32 staged_surface; // staged_ içinde bu worker'ın aldığı boş yer ya da no_index
         u32 swept_bodies;
         u32 lifted_bodies;
+        u32 lively_bodies;
+    };
+
+    static constexpr u32 event_candidates = 8192;
+    struct EventCandidates {
+        u64* keys = nullptr; // gücü ve çiftin numarası
+        std::atomic<u32> count{0}; // event_candidates'i aşabilir
+    };
+    // Değen çiftin bu adımı, dünya eksenlerinde.
+    struct ContactMeasure {
+        Vec3 local; // temas yeri, A'nın ekseninde
+        DVec3 position;
+        Vec3 normal;
+        f32 impulse;
+        f32 approach_speed;
+        f32 energy;
+        Vec3 impact_slide; // adımın başında
+        f32 normal_force;
+        f32 friction_force;
+        Vec3 slide; // adımın sonunda
+        f32 slide_speed;
+        Vec3 advance;
+        f32 rolling_speed;
+
+        [[nodiscard]] bool is_impact() const;
+        [[nodiscard]] bool is_friction() const;
+        [[nodiscard]] f32 friction_power() const;
     };
 
     struct CastResult {
@@ -164,6 +223,9 @@ private:
     void find_restless(u32 begin, u32 end, u32);
     void put_to_sleep(u32 begin, u32 end, u32);
     void drop_sleeping_colors(u32 begin, u32 end, u32);
+    void gather_events(u32 begin, u32 end, u32); // yaşayan çiftler
+    void fill_impacts(u32 begin, u32 end, u32);
+    void fill_frictions(u32 begin, u32 end, u32);
     // Tek parçalı aşamalar. Sonrakilerin boyu bunların sonucuna bağlıdır, listeye onları kendileri ekler.
     void update_pairs(u32, u32, u32);
     void number_new_pairs(u32, u32, u32);
@@ -173,8 +235,20 @@ private:
     void count_color_changes(u32, u32, u32);
     void update_colors(u32, u32, u32);
     void finish_step(u32, u32, u32);
+    void select_events(u32, u32, u32);
+    void end_step(u32, u32, u32);
     void choose_sleepers(u32, u32, u32);
     void finish_sleep(u32, u32, u32);
+
+    void init_events(u32 body_count);
+    void begin_events();
+    void add_event_stages();
+    [[nodiscard]] bool measure_contact(const ContactPair& pair, ContactMeasure& result) const;
+    [[nodiscard]] u32 choose_events(EventCandidates& list, bool impacts, u32 limit, u32& dropped);
+
+    void apply_requests();
+    void apply_request(const RequestSlot& request);
+    void move_body(u32 index, const DVec3& position, const Quat& rotation);
 
     void apply_tile_changes();
     [[nodiscard]] bool has_tile(i32 x, i32 z) const;
@@ -336,6 +410,23 @@ private:
     KeySort new_pair_sort_;
     ContactSet::NewPairs reserved_pairs_{};
     WorkerData* workers_ = nullptr;
+
+    u64* users_ = nullptr; // gövde başına, karoda 0
+    RequestQueue requests_;
+    AtomicBits placed_; // bu adımın başında taşınan gövdeler
+    bool has_placed_ = false;
+
+    AtomicBits lively_; // kayıt eşiğini aşabilecek hızda olan gövdeler, bu adım
+    StepEvents events_{};
+    ImpactEvent* impacts_ = nullptr;
+    FrictionEvent* frictions_[2] = {}; // bu ve önceki adımın
+    u32* friction_pairs_[2] = {}; // kayıtların çift numaraları
+    u32 friction_side_ = 0;
+    u32 previous_friction_count_ = 0;
+    u64* event_scratch_ = nullptr;
+    alignas(64) EventCandidates impact_candidates_;
+    alignas(64) EventCandidates friction_candidates_;
+
     alignas(64) std::atomic<u32> new_pair_cursor_{0};
     std::atomic<u32> new_pair_overflow_{0};
     alignas(64) std::atomic<u32> staged_cursor_{0};

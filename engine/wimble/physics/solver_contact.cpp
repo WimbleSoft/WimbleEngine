@@ -197,6 +197,7 @@ void solve_batches(ContactBatch<W>* batches, SolverBody* bodies, u32 begin, u32 
         if constexpr (!use_bias) {
             const ContactBatchPoint<W>(&points)[4] = batch.points;
             const W normal_impulse = (points[0].impulse + points[1].impulse) + (points[2].impulse + points[3].impulse);
+            batch.total_impulse = batch.total_impulse + normal_impulse;
             solve_twist(batch, normal_impulse, a, b);
             solve_friction(batch, normal_impulse, a, b);
         }
@@ -265,6 +266,7 @@ void apply_restitution(ContactBatch<W>* batches, SolverBody* bodies, u32 begin, 
             point.impulse = select(bounces, max(wanted, zero), old);
             return point.impulse - old;
         });
+        batch.total_impulse = batch.total_impulse + ((changes[0] + changes[1]) + (changes[2] + changes[3]));
         push_along_normal(batch, a, b, changes);
         store_motions(batch, bodies, a, b);
     }

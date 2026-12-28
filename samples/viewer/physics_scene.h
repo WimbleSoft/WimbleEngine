@@ -7,8 +7,10 @@
 #include "wimble/jobs/job_system.h"
 #include "wimble/math/quat.h"
 #include "wimble/math/vec.h"
+#include "wimble/ecs/world.h"
 #include "wimble/physics/types.h"
 #include "wimble/physics/world.h"
+#include "wimble/physics_ecs/bridge.h"
 
 namespace wimble::viewer {
 
@@ -16,7 +18,7 @@ namespace wimble::viewer {
 struct BoxInstance {
     f32 rows[3][4]; // gövdeden kameraya göre dünyaya
     f32 half_size[3];
-    u32 color; // 0x00BBGGRR, doğrusal rengin karekökü
+    u32 color; // 0xPPBBGGRR, doğrusal rengin karekökü ve çarpışma parıltısı
 };
 static_assert(sizeof(BoxInstance) == 64, "box.vs.hlsl reads 64 bytes per instance");
 
@@ -29,7 +31,7 @@ struct BodyPlace {
 [[nodiscard]] BodyPlace interpolate(const physics::BodyState& from, const physics::BodyState& to, f32 alpha);
 
 // S1'in piramitleri, 60 adım sonra yandan gelen dört ağır kutu onları yıkar. Kutular son iki adımın arasında çizilir.
-// Örnek sırası gövde numarasıdır, zemin sayılmaz.
+// Örnek sırası gövde numarasıdır, zemin sayılmaz. Cisimler entity'dir, çarpışan kutu impulsla orantılı parlar ve söner.
 class PhysicsScene final : public Scene {
 public:
     static constexpr gpu::Color sky_color = outdoor_sky_color; // hedef bu renge temizlenmeli
@@ -63,6 +65,8 @@ public:
 
     [[nodiscard]] StepSummary step_summary() const;
     [[nodiscard]] physics::World& world() { return world_; }
+    // Kutunun parıltısı, 0-1.
+    [[nodiscard]] f32 glow(u32 box) { return entities_.get<BoxLook>(boxes_[box]).glow; }
     [[nodiscard]] Camera camera() const;
     // BoxInstance dizisi, kareler arasında shader_read kullanımında.
     [[nodiscard]] gpu::BufferHandle instance_buffer() const { return instances_; }
@@ -70,11 +74,26 @@ public:
 private:
     static constexpr u32 summary_steps = 60;
 
-    void write_instances(void* target, const DVec3& origin) const;
+    struct BoxLook {
+        f32 glow;
+        f32 half_size;
+        u32 color;
+    };
+
+    [[nodiscard]] ::samples::physics::BodySink sink();
+    void spawn(const physics::BodyDesc& source);
+    void update_glow();
+    void write_instances(void* target, const DVec3& origin);
 
     JobSystem* jobs_;
     u32 pyramids_;
     physics::World world_;
+    wimble::World entities_;
+    physics_ecs::Bridge bridge_;
+    Query<BoxLook> looks_;
+    Entity boxes_[max_box_count]; // örnek sırasıyla
+    physics::ShapeDesc shapes_[3]; // zemin, piramit kutusu, atılan kutu
+    u32 shape_count_ = 0;
     u32 box_count_ = 0;
     u64 step_ = 0;
     f32 alpha_ = 1.0f;

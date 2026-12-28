@@ -1,7 +1,10 @@
 #include "viewer/physics_scene.h"
 
+#include "wimble/core/assert.h"
 #include "wimble/core/platform.h"
+#include "wimble/ecs/component.h"
 #include "wimble/math/mat3.h"
+#include "wimble/physics/hull.h"
 
 #include "shaders/box.ps.dxil.h"
 #include "shaders/box.ps.spv.h"
@@ -21,6 +24,8 @@ namespace {
 constexpr usize upload_alignment = 64;
 constexpr usize upload_grain = 128; // kutu, 8 KB
 constexpr u32 box_vertex_count = 36;
+constexpr f32 full_glow_impulse = 5000.0f; // N s, bir piramit kutusunu 5 m/s'den durduran
+constexpr f32 glow_decay = 0.92f; // adım başına, yarısı 8 adımda söner
 
 // Sakin toprak, taş ve bitki tonları, BoxInstance::color biçiminde.
 constexpr u32 palette[8] = {0x7FA3BE, 0x6F86AD, 0x86A08C, 0x92877B, 0xA5917A, 0x6E9A90, 0x78A5B8, 0x8F7C94};
@@ -72,10 +77,55 @@ bool PhysicsScene::init(gpu::Device& device) {
         return false;
     }
 
+    entities_.init({.max_entities = 4096, .max_chunks = 256, .max_archetypes = 16});
     world_.init(::samples::physics::pyramid_world());
-    ::samples::physics::build_pyramids(world_, pyramids_, pyramid_base);
-    box_count_ = pyramids_ * boxes_per_pyramid;
+    bridge_.init(entities_, world_);
+    register_component<BoxLook>("viewer.box_look");
+    looks_ = entities_.query<BoxLook>();
+    ::samples::physics::build_pyramids(sink(), pyramids_, pyramid_base);
+    bridge_.before_step(*jobs_);
     return true;
+}
+
+::samples::physics::BodySink PhysicsScene::sink() {
+    return {this, [](void* context, const physics::BodyDesc& body) { static_cast<PhysicsScene*>(context)->spawn(body); }};
+}
+
+void PhysicsScene::spawn(const physics::BodyDesc& source) {
+    // Entity'nin gösterdiği şekil gövde kurulana kadar durmalı.
+    u32 shape = 0;
+    while (shape < shape_count_ && shapes_[shape].hull != source.shapes[0].hull) {
+        ++shape;
+    }
+    if (shape == shape_count_) {
+        WIMBLE_CHECK(shape < 3, "physics scene has too many shapes");
+        shapes_[shape_count_++] = source.shapes[0];
+    }
+    physics::BodyDesc body = source;
+    body.shapes = &shapes_[shape];
+    if (body.type == physics::BodyType::fixed) {
+        (void)entities_.create_entity(Pose{}, physics_ecs::BodyRef{}, body);
+        return;
+    }
+    const BoxLook look{0.0f, shapes_[shape].hull->bounds_extent.x, body_color(box_count_ + 1)};
+    boxes_[box_count_++] = entities_.create_entity(Pose{}, physics_ecs::BodyRef{}, body, look);
+}
+
+void PhysicsScene::update_glow() {
+    entities_.for_each(looks_, [](Entity, BoxLook& look) { look.glow *= glow_decay; });
+    const physics::StepEvents& events = world_.events();
+    for (u32 i = 0; i < events.impact_count; ++i) {
+        const physics::ImpactEvent& impact = events.impacts[i];
+        const u64 users[2] = {impact.user_a, impact.user_b};
+        for (const u64 user : users) {
+            const Entity entity = physics_ecs::entity_of(user);
+            if (entities_.is_alive(entity) && entities_.has<BoxLook>(entity)) {
+                f32& glow = entities_.get<BoxLook>(entity).glow;
+                glow += impact.impulse / full_glow_impulse;
+                glow = glow < 1.0f ? glow : 1.0f;
+            }
+        }
+    }
 }
 
 bool PhysicsScene::resize(u32 width, u32 height) {
@@ -92,10 +142,12 @@ u64 PhysicsScene::advance(u32 steps, f32 alpha) {
     const u64 start = platform::now_ns();
     for (u32 i = 0; i < steps; ++i) {
         if (step_ == throw_step) {
-            ::samples::physics::throw_boxes(world_);
-            box_count_ += ::samples::physics::thrown_box_count;
+            ::samples::physics::throw_boxes(sink());
         }
+        bridge_.before_step(*jobs_);
         world_.step(*jobs_);
+        bridge_.after_step(*jobs_);
+        update_glow();
         step_ns_[step_ % summary_steps] = world_.stats().total_ns;
         ++step_;
     }
@@ -120,24 +172,28 @@ Camera PhysicsScene::camera() const {
     return physics_camera(time, aspect_);
 }
 
-void PhysicsScene::write_instances(void* target, const DVec3& origin) const {
+void PhysicsScene::write_instances(void* target, const DVec3& origin) {
     BoxInstance* const instances = static_cast<BoxInstance*>(target);
     jobs_->parallel_for(box_count_, upload_grain, [this, instances, &origin](usize begin, usize end, u32) {
         for (usize i = begin; i < end; ++i) {
-            // 0. gövde zemin. Bu dünyada gövde silinmez, nesiller hep 1'dir.
-            const physics::BodyId id{static_cast<u32>(i) + 1, 1};
-            const BodyPlace place = interpolate(world_.previous_state(id), world_.state(id), alpha_);
+            const Pose& pose = entities_.get<Pose>(boxes_[i]);
+            const BoxLook& look = entities_.get<BoxLook>(boxes_[i]);
+            physics::BodyState now{};
+            now.position = {pose.position[0], pose.position[1], pose.position[2]};
+            now.rotation = {pose.rotation[0], pose.rotation[1], pose.rotation[2], pose.rotation[3]};
+            const physics::BodyId id = entities_.get<physics_ecs::BodyRef>(boxes_[i]).id();
+            const BodyPlace place = interpolate(world_.previous_state(id), now, alpha_);
             const Mat3 turn = mat3_from_quat(place.rotation);
             const wimble::Vec3 offset = to_vec3(place.position - origin);
-            const f32 half = i < pyramids_ * boxes_per_pyramid ? 0.5f : ::samples::physics::thrown_box_half_size;
+            const u32 glow = static_cast<u32>(look.glow * 255.0f + 0.5f);
             const BoxInstance instance{
                 {
                     {turn.cx.x, turn.cy.x, turn.cz.x, offset.x},
                     {turn.cx.y, turn.cy.y, turn.cz.y, offset.y},
                     {turn.cx.z, turn.cy.z, turn.cz.z, offset.z},
                 },
-                {half, half, half},
-                body_color(id.index),
+                {look.half_size, look.half_size, look.half_size},
+                look.color | (glow << 24),
             };
             // Yükleme belleği yalnızca sırayla yazılmalı.
             std::memcpy(instances + i, &instance, sizeof(instance));

@@ -80,6 +80,36 @@ void require_same_on_both_apis(u32 adapter) {
 
 } // namespace
 
+TEST_CASE(colliding_boxes_glow) {
+    const test::GpuScope device(device_desc(gpu::Api::dx12));
+    const gpu::TextureHandle target = test::create_color_target(*device, 64, 64, PhysicsScene::sky_color);
+    test::JobScope jobs(JobSystemDesc{.worker_count = 4});
+    PhysicsScene scene(*jobs, pyramids);
+    REQUIRE(scene.init(*device));
+    REQUIRE(scene.resize(64, 64));
+    const auto brightest = [&](u32 count) {
+        u32 best = 0;
+        for (u32 box = 1; box < count; ++box) {
+            best = scene.glow(box) > scene.glow(best) ? box : best;
+        }
+        return best;
+    };
+    (void)scene.advance(PhysicsScene::throw_step, 1.0f);
+    REQUIRE_EQ(draw_and_read(*device, scene, target, 0).color >> 24, 0u);
+    REQUIRE_LT(scene.glow(brightest(pyramid_boxes)), 0.01f);
+
+    constexpr u32 boxes = pyramid_boxes + samples::physics::thrown_box_count;
+    u32 hit = 0;
+    for (u32 i = 0; i < 90 && scene.glow(hit) < 0.5f; ++i) {
+        (void)scene.advance(1, 1.0f);
+        hit = brightest(boxes);
+    }
+    const f32 glow = scene.glow(hit);
+    REQUIRE_GE(glow, 0.5f);
+    const u32 drawn = draw_and_read(*device, scene, target, hit).color >> 24;
+    REQUIRE_EQ(drawn, static_cast<u32>(glow * 255.0f + 0.5f));
+}
+
 TEST_CASE(interpolation_takes_the_short_way) {
     const f32 half_angle = 0.4f;
     physics::BodyState from{{100'000.0, 2.0, 3.0}, {0.0f, 0.0f, 0.0f, 1.0f}, {}, {}};
