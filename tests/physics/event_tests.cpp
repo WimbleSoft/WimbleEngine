@@ -116,6 +116,94 @@ TEST_CASE(sliding_box_reports_friction) {
     REQUIRE_EQ(world.events().impact_count, 0u);
 }
 
+// Dönen tablayla birlikte giden kutu ne kayar ne yuvarlanır.
+TEST_CASE(turning_together_is_not_rolling) {
+    const Hull plate = make_box({3.0f, 0.25f, 3.0f});
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    World world;
+    world.init(test::small_world());
+    test::add_body(world, plate, BodyType::kinematic, {0.0, -0.25, 0.0}, test::no_rotation, {}, {0.0f, 1.0f, 0.0f});
+    const BodyId rider = test::add_body(world, box, BodyType::dynamic, {2.0, 0.5, 0.0}, test::no_rotation,
+                                        {0.0f, 0.0f, -2.0f}, {0.0f, 1.0f, 0.0f});
+    for (u32 i = 0; i < 30; ++i) {
+        world.step(*jobs);
+        if (i >= 5) {
+            REQUIRE_EQ(world.events().friction_count, 0u);
+        }
+    }
+    REQUIRE_GT(length(world.state(rider).velocity), 1.8f);
+}
+
+// Hareketli levhanın temas yerine kolu topunkinden uzundur, ilerleme yine topunki olmalı.
+TEST_CASE(rolling_ball_reports_its_own_speed) {
+    const Hull ground = make_box({10.0f, 0.5f, 10.0f});
+    const Hull slab = make_box({2.0f, 1.0f, 2.0f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    for (const BodyType type : {BodyType::fixed, BodyType::dynamic}) {
+        World world;
+        world.init(test::small_world());
+        test::add_body(world, ground, BodyType::fixed, {0.0, -0.5, 0.0});
+        test::add_body(world, slab, type, {0.0, 1.0, 0.0});
+        test::add_round(world, 0.5f, 0.0f, BodyType::dynamic, {-0.5, 2.5, 0.0}, test::no_rotation, {2.0f, 0.0f, 0.0f},
+                        {0.0f, 0.0f, -4.0f});
+        for (u32 i = 0; i < 20; ++i) {
+            world.step(*jobs);
+        }
+        REQUIRE_EQ(world.events().friction_count, 1u);
+        const FrictionEvent& friction = world.events().frictions[0];
+        REQUIRE_LT(friction.slide_speed, 0.1f);
+        REQUIRE_LT(std::abs(friction.rolling_speed - 2.0f), 0.1f);
+    }
+}
+
+// Ölenin gövde, şekil ve çift numaralarını alan yeni cisim, süresini almaz.
+TEST_CASE(new_body_starts_its_own_friction) {
+    const Hull ground = make_box({10.0f, 0.5f, 10.0f});
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    World world;
+    world.init(test::small_world());
+    test::add_body(world, ground, BodyType::fixed, {0.0, -0.5, 0.0});
+    const auto add_sliding = [&] {
+        return test::add_body(world, box, BodyType::dynamic, {0.0, 0.5, 0.0}, test::no_rotation, {3.0f, 0.0f, 0.0f});
+    };
+    const BodyId first = add_sliding();
+    for (u32 i = 0; i < 10; ++i) {
+        world.step(*jobs);
+    }
+    REQUIRE_EQ(world.events().friction_count, 1u);
+    REQUIRE_GT(world.events().frictions[0].duration, 9.0f * step_dt);
+    const u64 contact = world.events().frictions[0].contact;
+    world.destroy_body(first);
+    REQUIRE_EQ(add_sliding().index, first.index);
+    world.step(*jobs);
+    REQUIRE_EQ(world.events().friction_count, 1u);
+    REQUIRE_EQ(world.events().frictions[0].contact, contact);
+    REQUIRE_LT(std::abs(world.events().frictions[0].duration - step_dt), 1e-5f);
+}
+
+// Herkes uyurken başlayan adımda da kayıtlar, cisimlerin yakınındaki bir başlangıca göredir.
+TEST_CASE(event_origin_is_near_when_all_sleep) {
+    const Hull ground = make_box({10.0f, 0.5f, 10.0f});
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    World world;
+    WorldDesc desc = test::small_world();
+    desc.allow_sleep = true;
+    world.init(desc);
+    test::add_body(world, ground, BodyType::fixed, {1e6, -0.5, 0.0});
+    const BodyId sleeper = test::add_body(world, box, BodyType::dynamic, {1e6 + 0.3, 0.5, 0.0});
+    samples::physics::run_until_asleep(world, *jobs, 200);
+    REQUIRE_EQ(world.awake_count(), 0u);
+    const DVec3 place = world.state(sleeper).position;
+    world.requests(0, 0).impulse_at(sleeper, {3000.0f, 0.0f, 0.0f}, place);
+    world.step(*jobs);
+    REQUIRE_EQ(world.events().friction_count, 1u);
+    REQUIRE_LT(length(to_vec3(world.events().origin - place)), 1.0f);
+    REQUIRE_LT(length(world.events().frictions[0].position), 1.0f);
+}
+
 TEST_CASE(event_overflow_keeps_strongest) {
     constexpr u32 balls = max_impact_events + 76;
     const Hull ground = make_box({30.0f, 0.5f, 30.0f});

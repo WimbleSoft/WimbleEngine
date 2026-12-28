@@ -78,7 +78,7 @@ constexpr Link links[ragdoll_joints] = {
 };
 
 template <class Desc>
-void create_link(World& world, const Link& link, Desc desc, const BodyId (&bodies)[ragdoll_parts]) {
+void create_link(const RagdollSink& world, const Link& link, Desc desc, const BodyId (&bodies)[ragdoll_parts]) {
     desc.a = bodies[link.a];
     desc.b = bodies[link.b];
     desc.anchor_a = link.place - parts[link.a].center;
@@ -86,12 +86,23 @@ void create_link(World& world, const Link& link, Desc desc, const BodyId (&bodie
     desc.frame_a = link.frame_a;
     desc.frame_b = link.frame_b;
     desc.friction_torque = link.friction_torque;
-    WIMBLE_CHECK(world.create_joint(desc).generation != 0, "ragdoll joint does not fit into the physics world");
+    WIMBLE_CHECK(world.add(desc).generation != 0, "ragdoll joint does not fit into the physics world");
 }
 
 } // namespace
 
-void spawn_ragdoll(World& world, DVec3 position, Quat rotation, Vec3 velocity, BodyId (&out)[ragdoll_parts]) {
+RagdollSink::RagdollSink(World& world)
+    : context_(&world),
+      add_body_([](void* context, const BodyDesc& body) { return static_cast<World*>(context)->create_body(body); }),
+      add_spherical_([](void* context, const SphericalDesc& joint) {
+          return static_cast<World*>(context)->create_joint(joint);
+      }),
+      add_hinge_([](void* context, const HingeDesc& joint) {
+          return static_cast<World*>(context)->create_joint(joint);
+      }) {}
+
+void spawn_ragdoll(const RagdollSink& world, DVec3 position, Quat rotation, Vec3 velocity,
+                   BodyId (&out)[ragdoll_parts]) {
     for (u32 i = 0; i < ragdoll_parts; ++i) {
         const Part& part = parts[i];
         const f32 r = part.radius;
@@ -109,7 +120,7 @@ void spawn_ragdoll(World& world, DVec3 position, Quat rotation, Vec3 velocity, B
         body.shapes = &shape;
         body.shape_count = 1;
         body.sweeps = i == 0 || i == 2 || i == 3; // kalça, göğüs, baş: uzuvlar onlara bağlı
-        out[i] = world.create_body(body);
+        out[i] = world.add(body);
         WIMBLE_CHECK(out[i].generation != 0, "ragdoll does not fit into the physics world");
     }
     for (const Link& link : links) {
@@ -154,7 +165,11 @@ void build_ragdolls(World& world, u32 ragdolls, const Tile* valley) {
         body.shape_count = 1;
         WIMBLE_CHECK(world.create_body(body).generation != 0, "scene does not fit into the physics world");
     }
-    const f32 slope_x = valley != nullptr ? 14.0f : 0.0f; // en dik yer, karo sınırının iki yanında
+    drop_ragdolls(world, ragdolls, valley != nullptr);
+}
+
+void drop_ragdolls(const RagdollSink& world, u32 ragdolls, bool on_valley) {
+    const f32 slope_x = on_valley ? 14.0f : 0.0f; // en dik yer, karo sınırının iki yanında
 
     constexpr u32 columns = 10;
     constexpr u32 rows = 4;
@@ -164,7 +179,7 @@ void build_ragdolls(World& world, u32 ragdolls, const Tile* valley) {
         const f32 x = (static_cast<f32>(i % columns) - 0.5f * static_cast<f32>(columns - 1)) * spacing;
         const f32 z = (static_cast<f32>(i / columns % rows) - 0.5f * static_cast<f32>(rows - 1)) * spacing;
         const f32 y = spacing * static_cast<f32>(1 + i / (columns * rows)) +
-                      (valley != nullptr ? valley_height(x + slope_x, z) : 0.0f);
+                      (on_valley ? valley_height(x + slope_x, z) : 0.0f);
         const Quat rotation = normalize(Quat{static_cast<f32>(i * 7 % 11) - 5.0f, static_cast<f32>(i * 5 % 7) - 3.0f,
                                              static_cast<f32>(i * 3 % 13) - 6.0f, 4.0f});
         BodyId bodies[ragdoll_parts];

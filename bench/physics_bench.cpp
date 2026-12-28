@@ -1,4 +1,5 @@
 #include "bench.h"
+#include "physics/drum.h"
 #include "physics/ragdoll.h"
 #include "physics/rubble.h"
 #include "physics/scenes.h"
@@ -235,6 +236,16 @@ WIMBLE_BENCHMARK(physics_step_rubble_terrain, {.count = 2000}, {.count = 2000, .
         [&geometry, valley](World& world, JobSystem&) {
             samples::physics::build_rubble(world, geometry, 2000, valley);
         },
+        [](World&, u32) {});
+}
+
+// S2: dönen tamburda 2.000 taş, hiç durulmaz.
+WIMBLE_BENCHMARK(physics_step_drum, {.count = 2000}, {.count = 2000, .workers = 4}, {.count = 2000, .workers = 7}) {
+    GeometryArena scope(16 * mib);
+    const samples::physics::RubbleGeometry geometry = samples::physics::cook_rubble(scope.arena);
+    measure_scene(
+        state, samples::physics::drum_world(),
+        [&geometry](World& world, JobSystem&) { samples::physics::build_drum(world, geometry, 2000); },
         [](World&, u32) {});
 }
 

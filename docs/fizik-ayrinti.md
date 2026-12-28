@@ -134,4 +134,6 @@ Uymayan bir eşik önce yavaş ama basit bir yöntemle doğrulanır, sonra gerek
 
 ## Bu sürümde olmayanlar
 
+2. bölümde önerilecekler (28 Aralık, Fatih sürtünmeyi sordu): malzeme tablosu, arazide hücre ve modelde üçgen başına sürtünme (bugün şekil başına tek katsayı, bütün arazi de tek katsayı), yuvarlanma direnci. Araçlar için gerekli.
+
 Yuvarlanma direnci (yerine açısal sönüm), tetik bölgeleri (yerine örtüşme sorgusu), kaynak ve motorlu eklem, hareketli üçgen model, NPC'ler arası çözücü teması, gövde başına alt adım sayısı, uzun kayıt halkası (ses thread'iyle gelir), karo yükleyen thread. Uzak NPC'ye ışın çarpmaz, gerekirse kalabalık ızgarasına ayrıca sorulur.

@@ -117,6 +117,36 @@ TEST_CASE(dead_entity_removes_body) {
     REQUIRE_EQ(scene.bodies.awake_count(), 18u);
 }
 
+// Gövdesi hiç kurulmamış entity'ler, eksilen gövdeleri sayıda kapatmamalı.
+TEST_CASE(empty_body_refs_do_not_hide_missing_bodies) {
+    test::JobScope jobs(JobSystemDesc{.worker_count = 2});
+    Scene scene(test::small_world());
+    for (u32 i = 0; i < 5; ++i) {
+        (void)scene.entities.create_entity(Pose{}, BodyRef{});
+    }
+    const Entity dies = scene.add({0.0, 0.0, 0.0});
+    const Entity rebuilt = scene.add({5.0, 0.0, 0.0});
+    scene.step(*jobs);
+    const physics::BodyId dead_body = scene.entities.get<BodyRef>(dies).id();
+    const physics::BodyId old_body = scene.entities.get<BodyRef>(rebuilt).id();
+    REQUIRE_EQ(scene.bodies.awake_count(), 2u);
+
+    scene.entities.destroy_entity(dies);
+    scene.step(*jobs);
+    REQUIRE(!scene.bodies.is_valid(dead_body));
+    REQUIRE_EQ(scene.bodies.awake_count(), 1u);
+
+    physics::BodyDesc desc;
+    desc.position = {0.0, 80.0, 0.0};
+    desc.shapes = &scene.shape;
+    desc.shape_count = 1;
+    scene.entities.add(rebuilt, desc);
+    scene.step(*jobs);
+    REQUIRE(!scene.bodies.is_valid(old_body));
+    REQUIRE(scene.bodies.is_valid(scene.entities.get<BodyRef>(rebuilt).id()));
+    REQUIRE_EQ(scene.bodies.awake_count(), 1u);
+}
+
 TEST_CASE(body_desc_creates_in_row_order) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 2});
     physics::WorldDesc desc = test::small_world();

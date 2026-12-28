@@ -87,6 +87,57 @@ TEST_CASE(moving_the_ground_away_wakes_sleepers) {
     REQUIRE_LT(world.state(sleeper).position.y, 0.0);
 }
 
+// Uyurken kurulmuş, noktası olmayan çift de uyandırmalı: kapı kutunun 5 cm yanından 20 cm içine taşınır.
+TEST_CASE(moving_a_fixed_body_into_a_sleeper_wakes_it) {
+    const Hull ground = make_box({5.0f, 0.5f, 5.0f});
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 2});
+    World world;
+    WorldDesc desc = test::small_world();
+    desc.allow_sleep = true;
+    world.init(desc);
+    test::add_body(world, ground, BodyType::fixed, {0.0, -0.5, 0.0});
+    const BodyId door = test::add_body(world, box, BodyType::fixed, {1.05, 0.5, 0.0});
+    const BodyId sleeper = test::add_body(world, box, BodyType::dynamic, {0.0, 0.5, 0.0});
+    samples::physics::run_until_asleep(world, *jobs, 200);
+    REQUIRE(!world.is_awake(sleeper));
+    REQUIRE_EQ(world.contacts().count(), 2u);
+    world.requests(0, 0).move(door, {0.8, 0.5, 0.0}, test::no_rotation);
+    world.step(*jobs);
+    REQUIRE(world.is_awake(sleeper));
+    for (u32 i = 0; i < 60; ++i) {
+        world.step(*jobs);
+    }
+    REQUIRE_LT(world.state(sleeper).position.x, -0.1);
+}
+
+// Uyanmaya yer yokken verilen kuvvet, yer açılınca birikmiş olarak gelmez.
+TEST_CASE(force_is_lost_when_there_is_no_room_to_wake) {
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    World world;
+    WorldDesc desc = weightless_world();
+    desc.allow_sleep = true;
+    desc.max_awake = 1;
+    world.init(desc);
+    const BodyId sleeper = test::add_body(world, box, BodyType::dynamic, {0.0, 0.0, 0.0});
+    samples::physics::run_until_asleep(world, *jobs, 200);
+    REQUIRE(!world.is_awake(sleeper));
+    const BodyId other = test::add_body(world, box, BodyType::kinematic, {10.0, 0.0, 0.0});
+    for (u32 i = 0; i < 30; ++i) {
+        world.requests(0, 0).force(sleeper, {60000.0f, 0.0f, 0.0f});
+        world.step(*jobs);
+    }
+    REQUIRE(!world.is_awake(sleeper));
+    world.destroy_body(other);
+    world.step(*jobs);
+    REQUIRE(world.is_awake(sleeper));
+    REQUIRE_EQ(world.state(sleeper).velocity.x, 0.0f);
+    world.requests(0, 0).force(sleeper, {60000.0f, 0.0f, 0.0f});
+    world.step(*jobs);
+    REQUIRE_LT(std::abs(world.state(sleeper).velocity.x - 1.0f), 1e-4f);
+}
+
 TEST_CASE(requests_same_any_workers) {
     constexpr u32 steps = test::slow_divisor == 1 ? 60 : 10;
     constexpr u32 bodies = 110;

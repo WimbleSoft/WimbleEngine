@@ -1,5 +1,6 @@
 #include "bench.h"
 #include "crowd_comparison.h"
+#include "physics_comparison.h"
 #include "support/heap_counter.h"
 #include "wimble/core/assert.h"
 #include "wimble/core/config.h"
@@ -31,6 +32,12 @@ int main(int argc, char** argv) {
     if (mode == "--crowd-compare" && argc == 4) {
         return bench::compare_crowd_states(argv[2], argv[3]);
     }
+    if (mode == "--physics-scenes" && argc == 3) {
+        return bench::write_physics_scenes(argv[2]);
+    }
+    if (mode == "--physics-run") {
+        return bench::run_physics(argc - 2, argv + 2);
+    }
 
     const char* filter = "";
     const char* json_path = nullptr;
@@ -44,7 +51,10 @@ int main(int argc, char** argv) {
         } else {
             log_error("usage: wimble_bench [--filter name] [--json file]\n"
                       "       wimble_bench --crowd --agents N --threads T --out <json> --state <bin> [--pace 60]\n"
-                      "       wimble_bench --crowd-compare <a.bin> <b.bin>");
+                      "       wimble_bench --crowd-compare <a.bin> <b.bin>\n"
+                      "       wimble_bench --physics-scenes <folder>\n"
+                      "       wimble_bench --physics-run --scene <file> --threads T --substeps 2|4|6|8 --out <record> "
+                      "[--pace 60]");
             return 2;
         }
     }

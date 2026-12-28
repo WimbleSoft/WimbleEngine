@@ -4,6 +4,7 @@
 #include "wimble/physics/storage.h"
 #include "wimble/physics/world.h"
 
+#include <cmath>
 #include <cstring>
 
 namespace wimble::physics {
@@ -169,8 +170,11 @@ void World::apply_request(const RequestSlot& request) {
     case RequestKind::force: {
         Vec3 value;
         std::memcpy(&value, request.value, sizeof(value));
+        WIMBLE_CHECK(std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z),
+                     "body force is not finite");
         if (is_dynamic(id.index)) {
-            set_velocity(id, record.velocity + value * (body.inverse_mass * step_dt), record.angular_velocity);
+            request_wake(id.index);
+            has_forces_ = true;
         }
         break;
     }
@@ -215,14 +219,36 @@ void World::apply_request(const RequestSlot& request) {
 
 // Adımın başında, tek çekirdekte. İstek yoksa bedeli bir okumadır.
 void World::apply_requests() {
-    const u32 parts = requests_.collect();
-    if (parts == 0) {
+    request_parts_ = requests_.collect();
+    if (request_parts_ == 0) {
         return;
     }
-    for (u32 i = 0; i < parts; ++i) {
+    for (u32 i = 0; i < request_parts_; ++i) {
         requests_.for_each(i, [this](const RequestSlot& request) { apply_request(request); });
     }
+    if (!has_forces_) {
+        requests_.release();
+    }
+}
+
+// Uyandırmadan sonra, çözücüden önce, tek çekirdekte: kimin bu adımda hareket edeceği ancak o zaman bellidir. Askıda
+// kalan ya da uyanmaya yer bulamayan kuvveti saklasaydı adımlar boyunca biriktirir, bırakılınca fırlardı.
+void World::apply_forces() {
+    for (u32 i = 0; i < request_parts_; ++i) {
+        requests_.for_each(i, [this](const RequestSlot& request) {
+            const u32 index = request.body.index;
+            if (request.kind != RequestKind::force || !is_valid(request.body) || !is_dynamic(index) ||
+                solver_index_[index] == 0 || (desc_.has_tiles && must_suspend(solver_index_[index] - 1))) {
+                return;
+            }
+            Vec3 value;
+            std::memcpy(&value, request.value, sizeof(value));
+            BodyRecord& record = records_[current_][index];
+            record.velocity = record.velocity + value * (bodies_[index].inverse_mass * step_dt);
+        });
+    }
     requests_.release();
+    has_forces_ = false;
 }
 
 } // namespace wimble::physics

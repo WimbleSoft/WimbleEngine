@@ -19,6 +19,9 @@ struct BodyRef {
     [[nodiscard]] physics::BodyId id() const { return {index, generation}; }
 };
 
+// Yalnızca köprü ekler ve kaldırır: BodyRef'i boş duran entity, ölen birinin eksildiğini gizlemesin.
+struct HasBody {};
+
 // Kayıtlardaki user alanı. 0 (karo) geçersiz entity verir.
 [[nodiscard]] inline u64 user_of(Entity entity) {
     return (static_cast<u64>(entity.generation) << 32) | entity.index;
@@ -54,7 +57,7 @@ private:
     u32 born_capacity_ = 0;
     usize body_count_ = 0;
     Query<const physics::BodyDesc, With<Pose, BodyRef>> pending_;
-    Query<const BodyRef, Without<physics::BodyDesc>> linked_;
+    Query<const BodyRef, With<HasBody>, Without<physics::BodyDesc>> linked_;
 };
 
 } // namespace wimble::physics_ecs

@@ -313,6 +313,9 @@ void World::add_run(SolverRun* runs, u32& run_count, u32 color, u32 first_batch,
 }
 
 void World::add_solver_stages() {
+    if (has_forces_) {
+        apply_forces();
+    }
     run_count_ = 0;
     u32 batch_count = 0;
     for (u32 index = 0; index < ContactSet::color_count; ++index) {

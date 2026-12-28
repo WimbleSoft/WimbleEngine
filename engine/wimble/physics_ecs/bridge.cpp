@@ -18,9 +18,10 @@ void Bridge::init(World& entities, physics::World& bodies) {
     bodies_ = &bodies;
     register_component<Pose>("pose");
     register_component<BodyRef>("physics.body_ref");
+    register_component<HasBody>("physics.has_body");
     register_component<physics::BodyDesc>("physics.body_desc");
     pending_ = entities.query<const physics::BodyDesc, With<Pose, BodyRef>>();
-    linked_ = entities.query<const BodyRef, Without<physics::BodyDesc>>();
+    linked_ = entities.query<const BodyRef, With<HasBody>, Without<physics::BodyDesc>>();
 
     // Fizik bütçesi dolu, bu liste ECS'inkinden.
     born_capacity_ = bodies.desc().max_bodies;
@@ -64,6 +65,7 @@ void Bridge::remove_bodies() {
         if (has_ref) {
             entities_->get<BodyRef>(entity) = {};
         }
+        entities_->remove<HasBody>(entity);
     }
 }
 
@@ -87,6 +89,7 @@ void Bridge::create_bodies() {
         }
         entities_->get<BodyRef>(born_[i]) = {id.index, id.generation};
         write_pose(id.index);
+        entities_->add<HasBody>(born_[i]);
         entities_->remove<physics::BodyDesc>(born_[i]);
         ++body_count_;
     }

@@ -250,12 +250,14 @@ private:
 
     void apply_requests();
     void apply_request(const RequestSlot& request);
+    void apply_forces();
     void move_body(u32 index, const DVec3& position, const Quat& rotation);
 
     void apply_tile_changes();
     [[nodiscard]] bool has_tile(i32 x, i32 z) const;
     [[nodiscard]] bool has_ground(u32 body) const;
     [[nodiscard]] bool is_on_new_tile(u32 body) const;
+    [[nodiscard]] bool must_suspend(u32 place) const; // uyanıklar listesindeki yer, hareketli gövdenin
     void suspend_bodies(u32 begin, u32 end); // uyanıklar listesindeki yerler
     [[nodiscard]] Aabb box_in_tile(const Aabb& box, u32 slot) const;
     template <class F>
@@ -415,6 +417,8 @@ private:
 
     u64* users_ = nullptr; // gövde başına, karoda 0
     RequestQueue requests_;
+    u32 request_parts_ = 0; // bu adımın aldığı parçalar
+    bool has_forces_ = false; // parçalar apply_forces'a kadar bırakılmaz
     AtomicBits placed_; // bu adımın başında taşınan gövdeler
     bool has_placed_ = false;
 
@@ -422,7 +426,13 @@ private:
     StepEvents events_{};
     ImpactEvent* impacts_ = nullptr;
     FrictionEvent* frictions_[2] = {}; // bu ve önceki adımın
-    u32* friction_pairs_[2] = {}; // kayıtların çift numaraları
+    // Kaydın çifti. Numaralar yeniden verildiği için gövdelerin nesli de durur.
+    struct FrictionSource {
+        u32 pair;
+        BodyId body_a;
+        BodyId body_b;
+    };
+    FrictionSource* friction_sources_[2] = {}; // kayıtlarla aynı sırada
     u32 friction_side_ = 0;
     u32 previous_friction_count_ = 0;
     u64* event_scratch_ = nullptr;

@@ -43,7 +43,7 @@ Vec3 random_direction(Random& random) {
     }
 }
 
-const Hull* cook_stone(Arena& arena, Random& random, u32 vertex_count) {
+const Hull* cook_stone(Arena& arena, Random& random, u32 vertex_count, const Vec3*& kept_points) {
     constexpr f32 min_roundness = 0.3f;
     for (;;) {
         const f32 radii[3] = {0.25f + 0.1f * random.next(), 0.25f + 0.1f * random.next(),
@@ -58,6 +58,12 @@ const Hull* cook_stone(Arena& arena, Random& random, u32 vertex_count) {
         WIMBLE_CHECK(hull != nullptr || arena.used() == mark.offset, "failed cook left memory behind");
         // Noktalar bir yana toplanınca taş yassı çıkar.
         if (hull != nullptr && hull->vertex_count >= 8 && hull->inner_radius > min_roundness * hull->radius) {
+            Vec3* const kept = arena.alloc_array<Vec3>(vertex_count);
+            WIMBLE_CHECK(kept != nullptr, "no room for the rubble");
+            for (u32 i = 0; i < vertex_count; ++i) {
+                kept[i] = points[i];
+            }
+            kept_points = kept;
             return hull;
         }
         arena.rewind(mark);
@@ -69,13 +75,14 @@ const Hull* cook_stone(Arena& arena, Random& random, u32 vertex_count) {
 RubbleGeometry cook_rubble(Arena& arena) {
     // Dolu arenada taş aramak bitmezdi.
     const ArenaMark start = arena.mark();
-    WIMBLE_CHECK(arena.alloc(stone_kinds * sizeof(Hull) + 4096) != nullptr, "no room for the rubble");
+    WIMBLE_CHECK(arena.alloc(stone_kinds * (sizeof(Hull) + 20 * sizeof(Vec3) + 64) + 4096) != nullptr, "no room for the rubble");
     arena.rewind(start);
 
     RubbleGeometry geometry{};
     Random random(20261228);
     for (u32 i = 0; i < stone_kinds; ++i) {
-        geometry.stones[i] = cook_stone(arena, random, 8 + i % 13);
+        geometry.stone_point_counts[i] = 8 + i % 13;
+        geometry.stones[i] = cook_stone(arena, random, geometry.stone_point_counts[i], geometry.stone_points[i]);
     }
 
     constexpr u32 cells = 40;
@@ -104,23 +111,29 @@ RubbleGeometry cook_rubble(Arena& arena) {
 }
 
 void build_rubble(World& world, const RubbleGeometry& geometry, u32 count, const Tile* valley) {
-    ShapeDesc shape;
-    shape.type = ShapeType::mesh;
-    shape.mesh = geometry.floor;
-    BodyDesc body;
-    body.type = BodyType::fixed;
-    body.shapes = &shape;
-    body.shape_count = 1;
     if (valley != nullptr) {
         place_around_origin(world, valley);
     } else {
+        ShapeDesc shape;
+        shape.type = ShapeType::mesh;
+        shape.mesh = geometry.floor;
+        BodyDesc body;
+        body.type = BodyType::fixed;
+        body.shapes = &shape;
+        body.shape_count = 1;
         WIMBLE_CHECK(world.create_body(body).generation != 0, "no room for the rubble floor");
     }
-    const f64 lowest = valley != nullptr ? 0.8 : 0.5; // çanağın kenarı katın köşesinde 0,2 m yüksek
+    drop_stones(world, geometry, count, valley != nullptr);
+}
 
-    shape.type = ShapeType::hull;
+void drop_stones(const BodySink& world, const RubbleGeometry& geometry, u32 count, bool on_valley) {
+    const f64 lowest = on_valley ? 0.8 : 0.5; // çanağın kenarı katın köşesinde 0,2 m yüksek
+
+    ShapeDesc shape;
     shape.density = 2000.0f;
-    body.type = BodyType::dynamic;
+    BodyDesc body;
+    body.shapes = &shape;
+    body.shape_count = 1;
     body.debris = true;
     Random random(4);
     constexpr f64 spacing = 0.72; // en büyük iki taş birbirine değmez
@@ -131,7 +144,7 @@ void build_rubble(World& world, const RubbleGeometry& geometry, u32 count, const
         body.rotation = normalize(Quat{axis.x, axis.y, axis.z, w});
         body.position = {(static_cast<f64>(i % 10) - 4.5) * spacing, lowest + static_cast<f64>(i / 100) * spacing,
                          (static_cast<f64>(i / 10 % 10) - 4.5) * spacing};
-        WIMBLE_CHECK(world.create_body(body).generation != 0, "no room for stone %u", i);
+        world.add(body);
     }
 }
 

@@ -220,6 +220,56 @@ TEST_CASE(missing_tile_suspends_body) {
     REQUIRE_EQ(world.state(parts[0]).position.y, height);
 }
 
+// Kuvvet bir adımlıktır: karosunu bekleyen cisimde birikip onu sonra fırlatmaz.
+TEST_CASE(force_does_not_pile_up_while_suspended) {
+    CookArena scope;
+    const Tile* empty = cook_tile(scope.arena, TileDesc{});
+    REQUIRE(empty != nullptr);
+    const Hull box = make_box({0.5f, 0.5f, 0.5f}); // 1.000 kg
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    World world;
+    world.init(tile_world());
+    const BodyId body = test::add_body(world, box, BodyType::dynamic, {20.0, 50.0, 20.0});
+    for (u32 i = 0; i < 30; ++i) {
+        world.requests(0, 0).force(body, {60000.0f, 0.0f, 0.0f});
+        world.step(*jobs);
+    }
+    REQUIRE(world.set_tile(0, 0, empty));
+    world.step(*jobs);
+    REQUIRE_LT(world.state(body).position.y, 50.0);
+    REQUIRE_EQ(world.state(body).velocity.x, 0.0f);
+    world.requests(0, 0).force(body, {60000.0f, 0.0f, 0.0f});
+    world.step(*jobs);
+    REQUIRE_LT(std::abs(world.state(body).velocity.x - 1.0f), 1e-3f);
+}
+
+// Askıdaki gövde duruyordur, saklanan hızı üstünde kayan cismin kayıtlarına girmez.
+TEST_CASE(suspended_body_is_still_in_events) {
+    CookArena scope;
+    const Tile* empty = cook_tile(scope.arena, TileDesc{});
+    REQUIRE(empty != nullptr);
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    World world;
+    world.init(tile_world());
+    REQUIRE(world.set_tile(0, 0, empty));
+    world.step(*jobs);
+    // Alttakinin merkezi yüklenmemiş karoda, üsttekininki yüklenmiş olandadır.
+    const BodyId held = test::add_body(world, box, BodyType::dynamic, {-0.2, 5.0, 20.0}, test::no_rotation,
+                                       {20.0f, 2.0f, 0.0f});
+    test::add_body(world, box, BodyType::dynamic, {0.1, 6.0, 20.0}, test::no_rotation, {5.0f, 0.0f, 0.0f});
+    for (u32 i = 0; i < 2; ++i) {
+        world.step(*jobs);
+        REQUIRE_EQ(world.state(held).velocity.x, 20.0f);
+        REQUIRE_EQ(world.events().impact_count, 0u);
+        REQUIRE_EQ(world.events().friction_count, 1u);
+        const FrictionEvent& friction = world.events().frictions[0];
+        REQUIRE_GT(friction.slide_speed, 4.0f);
+        REQUIRE_LT(friction.slide_speed, 5.1f);
+        REQUIRE_LT(friction.rolling_speed, 5.1f);
+    }
+}
+
 // Değişen karo yalnızca kendi üstündekileri uyandırır.
 TEST_CASE(tile_swap_keeps_far_bodies) {
     CookArena scope;

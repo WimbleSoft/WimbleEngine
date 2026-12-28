@@ -1,0 +1,165 @@
+#include "physics/drum.h"
+#include "physics/ragdoll.h"
+#include "physics/rubble.h"
+#include "physics/scene_file.h"
+#include "physics/scene_world.h"
+#include "physics/scenes.h"
+#include "physics/terrain.h"
+#include "support/job_scope.h"
+#include "support/test.h"
+#include "wimble/core/file.h"
+#include "wimble/memory/arena.h"
+#include "wimble/physics/world.h"
+
+#include <cmath>
+#include <cstdio>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+using namespace wimble;
+using namespace wimble::physics;
+using samples::physics::SceneData;
+using samples::physics::SceneWorld;
+
+namespace {
+
+std::string temporary_path() {
+    char path[L_tmpnam];
+    REQUIRE(std::tmpnam(path) != nullptr);
+    return path;
+}
+
+SceneData write_and_read(const SceneData& scene) {
+    const std::string path = temporary_path();
+    REQUIRE(samples::physics::write_scene(path.c_str(), scene));
+    SceneData result;
+    const bool read = samples::physics::read_scene(path.c_str(), result);
+    std::remove(path.c_str());
+    REQUIRE(read);
+    return result;
+}
+
+// Sahneyi dosyadan geçirmeden kurar.
+void build_directly(std::string_view name, World& world, JobSystem& jobs, Arena& arena) {
+    if (name == "S1") {
+        world.init(samples::physics::pyramid_world());
+        samples::physics::build_pyramids(world, 36, 10);
+        return;
+    }
+    if (name == "S2") {
+        world.init(samples::physics::drum_world());
+        samples::physics::build_drum(world, samples::physics::cook_rubble(arena), 2000);
+        return;
+    }
+    WorldDesc desc = name == "S3" ? samples::physics::ragdoll_world() : samples::physics::rubble_world();
+    desc.has_tiles = true;
+    world.init(desc);
+    samples::physics::place_around_origin(world, samples::physics::cook_valley(arena));
+    // Dosyadan kurulan dünya da karolarını cisimler gelmeden bekler.
+    world.step(jobs);
+    world.step(jobs);
+    if (name == "S3") {
+        samples::physics::drop_ragdolls(world, 160, true);
+    } else {
+        samples::physics::drop_stones(world, samples::physics::cook_rubble(arena), 2000, true);
+    }
+}
+
+std::vector<u64> run(World& world, JobSystem& jobs, u32 steps) {
+    std::vector<u64> hashes = {world.state_hash()};
+    for (u32 i = 0; i < steps; ++i) {
+        world.step(jobs);
+        REQUIRE_EQ(world.stats().dropped_pairs, 0u);
+        REQUIRE_EQ(world.stats().dropped_manifolds, 0u);
+        hashes.push_back(world.state_hash());
+    }
+    return hashes;
+}
+
+} // namespace
+
+TEST_CASE(scene_file_round_trip) {
+    const u32 steps = 150 / test::slow_divisor;
+    test::JobScope jobs(JobSystemDesc{.worker_count = 4});
+    for (const char* const name : samples::physics::scene_names) {
+        SceneData made;
+        REQUIRE(samples::physics::make_scene(name, made));
+        const SceneData scene = write_and_read(made);
+        REQUIRE_EQ(std::string_view(scene.header.name), std::string_view(name));
+        REQUIRE_EQ(samples::physics::scene_content_id(scene), made.header.content_id);
+        REQUIRE_EQ(scene.header.content_id, made.header.content_id);
+        test::progress();
+
+        std::vector<u64> from_file;
+        {
+            const auto world = std::make_unique<SceneWorld>();
+            REQUIRE(world->init(scene, *jobs, 4));
+            from_file = run(world->world(), *jobs, steps);
+        }
+        test::progress();
+
+        Arena arena; // dünyadan sonra yok olmalı
+        REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 16 * mib}));
+        const auto world = std::make_unique<World>();
+        build_directly(name, *world, *jobs, arena);
+        const std::vector<u64> directly = run(*world, *jobs, steps);
+        for (usize i = 0; i < directly.size(); ++i) {
+            REQUIRE_EQ(from_file[i], directly[i]);
+        }
+        test::progress();
+    }
+}
+
+// S1-S4'te olmayan üçgen ağ: iki üçgenlik zeminde duran küre.
+TEST_CASE(scene_file_mesh_floor) {
+    SceneData scene;
+    scene.header.step_seconds = 1.0 / 60.0;
+    scene.header.step_count = 60;
+    scene.header.gravity = 9.81f;
+    scene.materials.push_back({0.6f, 0.0f});
+    scene.vertices = {-2.0f, 0.0f, -2.0f, -2.0f, 0.0f, 2.0f, 2.0f, 0.0f, 2.0f, 2.0f, 0.0f, -2.0f};
+    scene.indices = {0, 1, 2, 0, 2, 3};
+    physics_scene::Geometry floor{};
+    floor.kind = physics_scene::geometry_mesh;
+    floor.vertex_count = 4;
+    floor.index_count = 6;
+    physics_scene::Geometry ball{};
+    ball.kind = physics_scene::geometry_sphere;
+    ball.radius = 0.25f;
+    scene.geometries = {floor, ball};
+    for (u32 i = 0; i < 2; ++i) {
+        physics_scene::Shape shape{};
+        shape.geometry = i;
+        shape.density = 1000.0f;
+        shape.rotation[3] = 1.0f;
+        scene.shapes.push_back(shape);
+        physics_scene::Body body{};
+        body.type = i == 0 ? physics_scene::body_fixed : physics_scene::body_dynamic;
+        body.position[1] = i == 0 ? 0.0 : 0.3;
+        body.rotation[3] = 1.0f;
+        body.first_shape = i;
+        body.shape_count = 1;
+        scene.bodies.push_back(body);
+    }
+
+    const SceneData read = write_and_read(scene);
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    const auto world = std::make_unique<SceneWorld>();
+    REQUIRE(world->init(read, *jobs, 4));
+    (void)run(world->world(), *jobs, 60);
+    samples::physics::RecordData record;
+    world->append_frame(60, record);
+    REQUIRE_EQ(record.poses.size(), usize{2});
+    REQUIRE_LT(std::abs(record.poses[1].position[1] - 0.25), 0.003);
+
+    // Bozuk numara dosyadan geçmez.
+    scene.indices[5] = 4;
+    const std::string path = temporary_path();
+    REQUIRE(samples::physics::write_scene(path.c_str(), scene));
+    SceneData broken;
+    const bool accepted = samples::physics::read_scene(path.c_str(), broken);
+    std::remove(path.c_str());
+    REQUIRE(!accepted);
+}

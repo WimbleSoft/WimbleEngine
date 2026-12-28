@@ -654,6 +654,17 @@ void World::move_body(u32 index, const DVec3& position, const Quat& rotation) {
         tree.insert(number);
         moved_.set(number);
     }
+    // Yeni yerinde değdikleri. Çifti olmayanı find_pairs uyandırır; çifti olan uyuyana ise orada bakılmaz, yoksa yer
+    // bulamadığı için yeniden aranan zemin üstündekileri uyandırırdı.
+    contacts_.for_each_of(index, [this, index](u32 number) {
+        const ContactPair& pair = contacts_.pair(number);
+        const u32 other = pair.body_a == index ? pair.body_b : pair.body_a;
+        if (pair.point_count == 0 && is_asleep(other) &&
+            are_touching(all_shapes_[pair.shape_a], all_shapes_[pair.shape_b], records()[pair.body_a],
+                         records()[pair.body_b])) {
+            request_wake(other);
+        }
+    });
     placed_.set(index);
     has_placed_ = true;
 }
@@ -965,15 +976,19 @@ void World::apply_tile_changes() {
     }
 }
 
+bool World::must_suspend(u32 place) const {
+    const u32 index = awake_bodies_[place];
+    // Karosu bu adımda gelip uyananın zeminle çifti ancak sonraki adımda bulunur, o zamana kadar düşmesin.
+    return !has_ground(index) || (new_tile_count_ != 0 && place >= first_woken_ && is_on_new_tile(index));
+}
+
 void World::suspend_bodies(u32 begin, u32 end) {
     for (u32 i = begin; i < end && i < awake_count_; ++i) {
         const u32 index = awake_bodies_[i];
         if (!is_dynamic(index)) {
             continue;
         }
-        // Karosu bu adımda gelip uyananın zeminle çifti ancak sonraki adımda bulunur, o zamana kadar düşmesin.
-        const bool suspended =
-            !has_ground(index) || (new_tile_count_ != 0 && i >= first_woken_ && is_on_new_tile(index));
+        const bool suspended = must_suspend(i);
         bodies_[index].suspended = suspended;
         if (suspended) {
             solver_bodies_[i + 1].velocity = {};

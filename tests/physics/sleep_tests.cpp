@@ -439,8 +439,10 @@ TEST_CASE(joint_to_a_waiting_body_stays_whole) {
 }
 
 TEST_CASE(waiting_island_is_not_walked) {
-    // Yer bekleyen 4.000'lik zincirin halkasını dolaşmak en az 8 us sürer (hesap), boyuna bakmak bir şey tutmaz.
-    constexpr u32 count = 4000;
+    // Yer bekleyen 4.000'lik zincirin halkasını dolaşmak en az 8 us sürer (hesap), boyuna bakmak bir şey tutmaz. Yavaş
+    // derlemelerde 2.400: eniyilenmemiş kodda üye başına en az 2 ns ile 4,8 us, sınır yine 3 us. Zincir 2.000'i aşan
+    // moloz olduğu için 32 değil 8 adımda uyur, tek alt adım da ölçülen evreyi etkilemez.
+    constexpr u32 count = test::slow_divisor == 1 ? 4000 : 2400;
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
     WorldDesc desc = weightless_sleeping_world();
@@ -448,11 +450,20 @@ TEST_CASE(waiting_island_is_not_walked) {
     desc.max_awake = count;
     desc.max_shapes = count + 8;
     desc.max_joints = count;
+    desc.substeps = 1;
     World world;
     world.init(desc);
+    ShapeDesc shape;
+    shape.type = ShapeType::sphere;
+    shape.radius = 0.2f;
+    BodyDesc link;
+    link.shapes = &shape;
+    link.shape_count = 1;
+    link.debris = true;
     std::vector<BodyId> chain;
     for (u32 i = 0; i < count; ++i) {
-        chain.push_back(test::add_round(world, 0.2f, 0.0f, BodyType::dynamic, {1.0 * i, 0.0, 0.0}));
+        link.position = {1.0 * i, 0.0, 0.0};
+        chain.push_back(world.create_body(link));
         if (i != 0) {
             SphericalDesc joint;
             joint.a = chain[i - 1];

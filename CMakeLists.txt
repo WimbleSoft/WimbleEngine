@@ -144,8 +144,11 @@ if(NOT WIMBLE_CHECKED)
     set_target_properties(${WIMBLE_LIBRARIES} PROPERTIES STATIC_LIBRARY_OPTIONS /LTCG)
 endif()
 
-add_executable(wimble_tests ${WIMBLE_TEST_SOURCES} tests/support/utf8.manifest)
-target_include_directories(wimble_tests PRIVATE tests)
+# Hakemin hesabi hem kendi programina hem testlere derlenir.
+set(WIMBLE_JUDGE_SOURCES bench/physics_judge/convex.cpp bench/physics_judge/judge.cpp)
+
+add_executable(wimble_tests ${WIMBLE_TEST_SOURCES} ${WIMBLE_JUDGE_SOURCES} tests/support/utf8.manifest)
+target_include_directories(wimble_tests PRIVATE tests bench)
 target_link_libraries(wimble_tests PRIVATE ${WIMBLE_LIBRARIES})
 
 add_executable(wimble_bench ${WIMBLE_BENCH_SOURCES} tests/support/heap_counter.cpp tests/support/utf8.manifest)
@@ -153,7 +156,11 @@ target_include_directories(wimble_bench PRIVATE bench tests)
 target_compile_definitions(wimble_bench PRIVATE "WIMBLE_PRESET_NAME=\"${WIMBLE_PRESET}\"")
 target_link_libraries(wimble_bench PRIVATE ${WIMBLE_LIBRARIES})
 
-set(WIMBLE_TARGETS ${WIMBLE_LIBRARIES} wimble_tests wimble_bench)
+add_executable(wimble_physics_judge bench/physics_judge/main.cpp ${WIMBLE_JUDGE_SOURCES} tests/support/utf8.manifest)
+target_include_directories(wimble_physics_judge PRIVATE bench)
+target_link_libraries(wimble_physics_judge PRIVATE ${WIMBLE_LIBRARIES})
+
+set(WIMBLE_TARGETS ${WIMBLE_LIBRARIES} wimble_tests wimble_bench wimble_physics_judge)
 
 if(WIMBLE_VIEWER_SOURCES)
     add_executable(wimble_viewer ${WIMBLE_VIEWER_SOURCES} tests/support/utf8.manifest)

@@ -61,12 +61,14 @@ TEST_CASE(pyramid_55) {
 
 TEST_CASE(thrown_boxes_break_the_pyramids) {
     // Yavaş derlemelerde yan yana iki piramit, z = -1,5'te: dört kutunun ikisi onlara çarpar, ikisi boşluğa gider.
-    // Kutular ön yüze 5 m daha yakından atılır, 15. adımda varırlar.
-    constexpr f64 front_z = test::slow_divisor == 1 ? 8.0 : -6.0;
+    // Çarpma büyük sahnedekiyle aynıdır, 20. adımda. İtilen kutular yavaş devrilir: süre kısaltılmaz, onun yerine
+    // aranan yıkım görülünce durulur.
+    constexpr f64 front_z = test::slow_divisor == 1 ? 8.0 : -1.0;
     constexpr u32 pyramids = test::slow_divisor == 1 ? 36 : 2;
     constexpr u32 columns = test::slow_divisor == 1 ? 6 : 2;
     constexpr u32 hits = test::slow_divisor == 1 ? 4 : 2;
-    constexpr u32 steps = test::slow_divisor == 1 ? 150 : 60;
+    constexpr u32 steps = 150;
+    constexpr u32 check_interval = test::slow_divisor == 1 ? steps : 10;
     constexpr u32 boxes = pyramids * 55;
     test::JobScope jobs(JobSystemDesc{.worker_count = 4});
     World world;
@@ -81,23 +83,29 @@ TEST_CASE(thrown_boxes_break_the_pyramids) {
     for (u32 i = 0; i < boxes; ++i) {
         start.push_back(world.state({1 + i, 1}).position);
     }
-    for (u32 i = 0; i < steps; ++i) {
+    // En öndeki sıra (en büyük z) sonuncudur. Vurulan her piramidin en az sekiz kutusu yerinden çıkmalı.
+    const auto count_broken = [&] {
+        u32 broken = 0;
+        for (u32 pyramid = pyramids - columns; pyramid < pyramids; ++pyramid) {
+            u32 moved = 0;
+            for (u32 i = pyramid * 55; i < (pyramid + 1) * 55; ++i) {
+                moved += length(to_vec3(world.state({1 + i, 1}).position - start[i])) > 1.0f ? 1u : 0u;
+            }
+            broken += moved >= 8 ? 1u : 0u;
+        }
+        return broken;
+    };
+    u32 broken = 0;
+    for (u32 i = 0; i < steps && broken < hits; ++i) {
         world.step(*jobs);
         REQUIRE_EQ(world.stats().dropped_pairs, 0u);
         REQUIRE_EQ(world.stats().dropped_manifolds, 0u);
         if (i % 10 == 0) {
             test::progress();
         }
-    }
-
-    // En öndeki sıra (en büyük z) sonuncudur. Vurulan her piramidin en az sekiz kutusu yerinden çıkmalı.
-    u32 broken = 0;
-    for (u32 pyramid = pyramids - columns; pyramid < pyramids; ++pyramid) {
-        u32 moved = 0;
-        for (u32 i = pyramid * 55; i < (pyramid + 1) * 55; ++i) {
-            moved += length(to_vec3(world.state({1 + i, 1}).position - start[i])) > 1.0f ? 1u : 0u;
+        if ((i + 1) % check_interval == 0) {
+            broken = count_broken();
         }
-        broken += moved >= 8 ? 1u : 0u;
     }
     REQUIRE_GE(broken, hits);
 }

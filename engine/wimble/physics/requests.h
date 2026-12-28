@@ -74,7 +74,8 @@ public:
     RequestWriter(const RequestWriter&) = delete;
     RequestWriter& operator=(const RequestWriter&) = delete;
 
-    // Ağırlık merkezine, bir adım boyunca, N. Yalnızca hareketli gövdeyi etkiler.
+    // Ağırlık merkezine, bir adım boyunca, N. Yalnızca hareketli gövdeyi etkiler; o adımda askıdaysa ya da uyanmaya yer
+    // yoksa kaybolur. Aynı adımın set_velocity'sinden sonra eklenir.
     void force(BodyId body, Vec3 value);
     // N s, point dünyada. Yalnızca hareketli gövdeyi etkiler.
     void impulse_at(BodyId body, Vec3 impulse, DVec3 point);

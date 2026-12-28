@@ -33,7 +33,16 @@ f32 unpack_unit(u32 value) {
     return static_cast<f32>(static_cast<i32>(value) - 32768) / 32767.0f;
 }
 
-Vec3 velocity_at(const BodyRecord& body, const Vec3& arm) {
+struct BodyMotion {
+    Vec3 velocity{};
+    Vec3 angular_velocity{};
+};
+
+BodyMotion motion_of(const BodyRecord& record, bool is_still) {
+    return is_still ? BodyMotion{} : BodyMotion{record.velocity, record.angular_velocity};
+}
+
+Vec3 velocity_at(const BodyMotion& body, const Vec3& arm) {
     return body.velocity + cross(body.angular_velocity, arm);
 }
 
@@ -44,6 +53,36 @@ Vec3 along_surface(const Vec3& velocity, const Vec3& normal) {
 // Güçlü olan büyük, eşitlikte küçük numaralı çift büyük.
 u64 candidate_key(f32 strength, u32 pair) {
     return (static_cast<u64>(std::bit_cast<u32>(strength)) << 32) | (pair ^ 0xFFFFFFFFu);
+}
+
+// En büyük limit anahtarı başa alır, sırasız; count limit'ten büyük olmalı. Hepsini sıralamak tek çekirdekte bunun birkaç
+// katı iş olurdu: yalnızca sınırın düştüğü kova sıralanır.
+void keep_strongest(u64* keys, u64* scratch, u32 count, u32 limit) {
+    constexpr u32 shift = 52; // gücün işareti (hep 0), üssü ve ilk üç kesir biti
+    u32 sizes[4096] = {};
+    for (u32 i = 0; i < count; ++i) {
+        ++sizes[keys[i] >> shift];
+    }
+    u32 border = 4095;
+    u32 above = 0;
+    while (above + sizes[border] < limit) {
+        above += sizes[border];
+        --border;
+    }
+    u32 kept = 0;
+    u32 tied = 0;
+    for (u32 i = 0; i < count; ++i) {
+        const u64 key = keys[i];
+        const u32 bucket = static_cast<u32>(key >> shift);
+        if (bucket > border) {
+            keys[kept++] = key;
+        } else if (bucket == border) {
+            scratch[tied++] = key;
+        }
+    }
+    const u32 missing = limit - kept;
+    sort_keys(scratch, keys + kept, tied, 0);
+    std::memcpy(keys + kept, scratch + (tied - missing), missing * sizeof(u64));
 }
 
 u8 material_at(const Shape& shape, const Vec3& point) {
@@ -97,7 +136,7 @@ void World::init_events(u32 body_count) {
     impacts_ = require_array<ImpactEvent>(memory_, max_impact_events);
     for (u32 side = 0; side < 2; ++side) {
         frictions_[side] = require_array<FrictionEvent>(memory_, max_friction_events);
-        friction_pairs_[side] = require_array<u32>(memory_, max_friction_events);
+        friction_sources_[side] = require_array<FrictionSource>(memory_, max_friction_events);
     }
     impact_candidates_.keys = require_array<u64>(memory_, event_candidates);
     friction_candidates_.keys = require_array<u64>(memory_, event_candidates);
@@ -115,9 +154,6 @@ void World::begin_events() {
     events_ = {};
     events_.impacts = impacts_;
     events_.frictions = frictions_[friction_side_];
-    if (awake_count_ != 0) {
-        events_.origin = records()[awake_bodies_[0]].position;
-    }
 }
 
 // finish_bodies'ten sonra ve ağaçlardan önce: grupların belleği ağaç kurulumunun çalışma alanıdır.
@@ -181,16 +217,24 @@ bool World::measure_contact(const ContactPair& pair, ContactMeasure& result) con
     const DVec3 position = a.position + arm_a;
     const Vec3 arm_b = to_vec3(position - b.position);
     const Vec3 normal = rotate(a.rotation, surface.normal);
-    const Vec3 before = velocity_at(b, arm_b) - velocity_at(a, arm_a);
+    // Askıdaki ve uyanmaya yer bekleyen gövdeyi çözücü yerinde tutar, kayıttaki hız ise sonrası için saklanmıştır.
+    const auto stays = [this](u32 body) { return solver_index_[body] == 0 || bodies_[body].suspended; };
+    const bool a_stays = stays(pair.body_a);
+    const bool b_stays = stays(pair.body_b);
+    const Vec3 before = velocity_at(motion_of(b, b_stays), arm_b) - velocity_at(motion_of(a, a_stays), arm_a);
 
     const BodyRecord* const after = records_[(current_ + 1) % 3];
-    const BodyRecord& a_after = after[pair.body_a];
-    const BodyRecord& b_after = after[pair.body_b];
-    const Vec3 surface_a = velocity_at(a_after, arm_a);
-    const Vec3 surface_b = velocity_at(b_after, arm_b);
-    // Yuvarlanan cismin merkezi, öbürünün yüzeyine göre ilerler. Hangisinin yuvarlandığı bilinmez, hızlısı alınır.
-    const Vec3 b_advance = along_surface(b_after.velocity - surface_a, normal);
-    const Vec3 a_advance = along_surface(surface_b - a_after.velocity, normal);
+    const BodyMotion a_after = motion_of(after[pair.body_a], a_stays);
+    const BodyMotion b_after = motion_of(after[pair.body_b], b_stays);
+    const Vec3 slide = along_surface(velocity_at(b_after, arm_b) - velocity_at(a_after, arm_a), normal);
+    // Temas yerinin yuvarlanan cisimle ilerlemesi. Birlikte dönenler yuvarlanmaz, bu yüzden dönüşlerin farkı sayılır.
+    // İkisi de hareketliyse hangisinin yuvarlandığı bilinmez, yavaşı alınır: öbürü uzun kolu yüzünden hızlı görünür.
+    const Vec3 turn = b_after.angular_velocity - a_after.angular_velocity;
+    const Vec3 a_advance = slide - along_surface(cross(turn, arm_a), normal);
+    const Vec3 b_advance = slide - along_surface(cross(turn, arm_b), normal);
+    const bool a_rolls = !a_stays && is_dynamic(pair.body_a);
+    const bool b_rolls = !b_stays && is_dynamic(pair.body_b);
+    const bool takes_a = a_rolls && (!b_rolls || dot(a_advance, a_advance) < dot(b_advance, b_advance));
 
     result.local = local;
     result.position = position;
@@ -201,9 +245,9 @@ bool World::measure_contact(const ContactPair& pair, ContactMeasure& result) con
     result.impact_slide = along_surface(before, normal);
     result.normal_force = impulse / step_dt;
     result.friction_force = friction / substep_dt_;
-    result.slide = along_surface(surface_b - surface_a, normal);
-    result.slide_speed = length(result.slide);
-    result.advance = dot(a_advance, a_advance) > dot(b_advance, b_advance) ? a_advance : b_advance;
+    result.slide = slide;
+    result.slide_speed = length(slide);
+    result.advance = takes_a ? a_advance : (b_rolls ? b_advance : slide);
     result.rolling_speed = length(result.advance);
     return true;
 }
@@ -245,10 +289,6 @@ void World::gather_events(u32 begin, u32 end, u32) {
 // Listede en güçlü limit çiftin numarası kalır, sırayla. Dönen, onların sayısıdır.
 u32 World::choose_events(EventCandidates& list, bool impacts, u32 limit, u32& dropped) {
     u64* const keys = list.keys;
-    const auto keep_strongest = [&](u32 count) {
-        sort_keys(keys, event_scratch_, count, 0);
-        std::memmove(keys, keys + (count - limit), limit * sizeof(u64));
-    };
     u32 found = list.count.load(std::memory_order_relaxed);
     u32 kept = found;
     if (found > event_candidates) {
@@ -263,7 +303,7 @@ u32 World::choose_events(EventCandidates& list, bool impacts, u32 limit, u32& dr
                 continue;
             }
             if (kept == event_candidates) {
-                keep_strongest(kept);
+                keep_strongest(keys, event_scratch_, kept, limit);
                 kept = limit;
             }
             keys[kept++] = candidate_key(impacts ? measure.energy : measure.friction_power(), number);
@@ -271,14 +311,18 @@ u32 World::choose_events(EventCandidates& list, bool impacts, u32 limit, u32& dr
         }
     }
     if (kept > limit) {
-        keep_strongest(kept);
+        keep_strongest(keys, event_scratch_, kept, limit);
         kept = limit;
     }
     dropped = found - kept;
+    // Numara üst yarıya alınır: sıralama yalnızca o dört bayta bakar.
     for (u32 i = 0; i < kept; ++i) {
-        keys[i] = ~keys[i] & 0xFFFFFFFF;
+        keys[i] = ~keys[i] << 32;
     }
-    sort_keys(keys, event_scratch_, kept, 0);
+    sort_keys(keys, event_scratch_, kept, 4);
+    for (u32 i = 0; i < kept; ++i) {
+        keys[i] >>= 32;
+    }
     return kept;
 }
 
@@ -289,6 +333,10 @@ void World::select_events(u32, u32, u32) {
         end_step(0, 1, 0);
         return;
     }
+    // Adımın başında uyanık cisim olmayabilir, bu yüzden başlangıç ilk kaydın hareketli gövdesidir.
+    const u64 first = events_.impact_count != 0 ? impact_candidates_.keys[0] : friction_candidates_.keys[0];
+    const ContactPair& pair = contacts_.pair(static_cast<u32>(first));
+    events_.origin = records()[is_dynamic(pair.body_a) ? pair.body_a : pair.body_b].position;
     runner_.set_phase(phase_events);
     runner_.add(&World::stage<&World::fill_impacts>, this, events_.impact_count, fill_grain);
     runner_.add(&World::stage<&World::fill_frictions>, this, events_.friction_count, fill_grain);
@@ -320,7 +368,7 @@ void World::fill_impacts(u32 begin, u32 end, u32) {
 }
 
 void World::fill_frictions(u32 begin, u32 end, u32) {
-    const u32* const old_pairs = friction_pairs_[friction_side_ ^ 1];
+    const FrictionSource* const old_sources = friction_sources_[friction_side_ ^ 1];
     const FrictionEvent* const old_events = frictions_[friction_side_ ^ 1];
     for (u32 i = begin; i < end; ++i) {
         const u32 number = static_cast<u32>(friction_candidates_.keys[i]);
@@ -332,18 +380,25 @@ void World::fill_frictions(u32 begin, u32 end, u32) {
         u32 upper = previous_friction_count_;
         while (lower < upper) {
             const u32 middle = (lower + upper) / 2;
-            if (old_pairs[middle] < number) {
+            if (old_sources[middle].pair < number) {
                 lower = middle + 1;
             } else {
                 upper = middle;
             }
         }
         const u64 contact = pair_key(pair.shape_a, pair.shape_b);
-        // Numara bu arada başka bir çifte geçmiş olabilir.
-        const bool lasts =
-            lower < previous_friction_count_ && old_pairs[lower] == number && old_events[lower].contact == contact;
+        const FrictionSource source{number,
+                                    {pair.body_a, bodies_[pair.body_a].generation},
+                                    {pair.body_b, bodies_[pair.body_b].generation}};
+        const auto same_body = [](const BodyId& a, const BodyId& b) {
+            return a.index == b.index && a.generation == b.generation;
+        };
+        // Çiftin, şekillerin ve gövdelerin numaraları bu arada başkalarına geçmiş olabilir.
+        const bool lasts = lower < previous_friction_count_ && old_sources[lower].pair == number &&
+                           old_events[lower].contact == contact && same_body(old_sources[lower].body_a, source.body_a) &&
+                           same_body(old_sources[lower].body_b, source.body_b);
 
-        friction_pairs_[friction_side_][i] = number;
+        friction_sources_[friction_side_][i] = source;
         FrictionEvent& event = frictions_[friction_side_][i];
         event.contact = contact;
         event.user_a = users_[pair.body_a];
