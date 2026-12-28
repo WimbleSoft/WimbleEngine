@@ -130,37 +130,35 @@ void World::wake_touched(const ContactPair& pair) {
 bool World::wake_islands() {
     first_woken_ = awake_count_;
     wake_requests_.for_each(body_pool_.end(), [this](u32 body) {
-        if (!is_asleep(body)) {
+        // İstek yalnızca uyuyanda durur, gövdenin türüne bakmak gerekmez.
+        if (solver_index_[body] != 0) {
             wake_requests_.reset(body); // grubu az önce uyandı
             return;
         }
         const u32 room = desc_.max_awake - awake_count_;
-        // Bit, grubun önceki üyesinde silinmiş olabilir.
-        if (room == 0 || !wake_requests_.test(body)) {
+        if (room == 0) {
             return;
         }
-        u32 size = 0;
-        u32 member = body;
-        do {
-            ++size;
-            member = island_links_[member].next;
-        } while (member != body && size <= room);
-        if (size > room) {
+        const u32 number = island_links_[body].island;
+        SleepingIsland& island = sleeping_islands_[number];
+        if (island.size > room) {
             // Yer açılana kadar her adımda yeniden denenir, grup başına tek istek yeter.
-            for (member = island_links_[body].next; member != body; member = island_links_[member].next) {
-                if (wake_requests_.test(member)) {
-                    wake_requests_.reset(member);
-                }
+            if (island.waiting == no_index) {
+                island.waiting = body;
+            } else if (island.waiting != body) {
+                wake_requests_.reset(body);
             }
             return;
         }
         wake_requests_.reset(body);
+        u32 member = body;
         do {
             awake_bodies_[awake_count_++] = member;
             solver_index_[member] = awake_count_;
             member = island_links_[member].next;
         } while (member != body);
-        sleeping_count_ -= size;
+        sleeping_count_ -= island.size;
+        sleeping_island_pool_.give_back(number);
     });
     if (awake_count_ == first_woken_) {
         return false;
@@ -189,6 +187,8 @@ void World::wake_bodies(u32 begin, u32 end, u32) {
         joints_.for_each_of(bodies_, body, [this](u32 joint, u32) { joints_.set_awake(joint, true); });
         for (u32 number = bodies_[body].first_shape; number != no_index; number = shapes_[number].next) {
             changing_shapes_.set(number);
+            // O uyurken yanına konan ama değmeyen sabit cisimle çifti yoktur.
+            moved_.set_once(number);
         }
     }
 }
@@ -311,7 +311,18 @@ void World::join_pairs(u32 begin, u32 end, u32) {
 void World::join_joints(u32 begin, u32 end, u32) {
     for (u32 i = begin; i < end; ++i) {
         const Joint& joint = joints_.joint(joints_.order()[i]);
-        join_bodies(joint.body_a, joint.body_b);
+        const bool a_sleeps = is_asleep(joint.body_a);
+        if (a_sleeps == is_asleep(joint.body_b)) {
+            join_bodies(joint.body_a, joint.body_b);
+            continue;
+        }
+        // Bir ucu uyanmak için yer bekliyor. Öbürü şimdi uyusa iki uç ayrı gruplarda kalırdı ve sonra yalnızca biri
+        // uyanabilirdi.
+        const u32 awake_place = solver_index_[a_sleeps ? joint.body_b : joint.body_a];
+        if (awake_place != 0) {
+            request_wake(a_sleeps ? joint.body_a : joint.body_b);
+            restless_.set_once(awake_place - 1);
+        }
     }
 }
 
@@ -344,12 +355,16 @@ void World::choose_sleepers(u32, u32, u32) {
         solver_index_[body] = 0;
         // Kök grubun en küçüğüdür, halkayı hep o başlatır.
         if (root == place) {
-            island_links_[body] = {body, body};
+            const u32 number = sleeping_island_pool_.take();
+            sleeping_islands_[number] = {1, no_index};
+            island_links_[body] = {body, body, number};
             continue;
         }
         const u32 first = awake_bodies_[root];
         const u32 second = island_links_[first].next;
-        island_links_[body] = {second, first};
+        const u32 number = island_links_[first].island;
+        ++sleeping_islands_[number].size;
+        island_links_[body] = {second, first, number};
         island_links_[second].previous = body;
         island_links_[first].next = body;
     }

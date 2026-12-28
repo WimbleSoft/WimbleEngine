@@ -4,6 +4,7 @@
 #include "wimble/core/platform.h"
 #include "wimble/core/simd.h"
 #include "wimble/math/mat3.h"
+#include "wimble/math/trig.h"
 #include "wimble/physics/collide_round.h"
 #include "wimble/physics/hull.h"
 #include "wimble/physics/mass.h"
@@ -171,6 +172,8 @@ void World::init(const WorldDesc& desc) {
     sleeping_count_ = 0;
     rest_timers_ = require_array<RestTimer>(memory_, desc.max_bodies);
     island_links_ = require_array<IslandLink>(memory_, desc.max_bodies);
+    sleeping_islands_ = require_array<SleepingIsland>(memory_, desc.max_bodies);
+    sleeping_island_pool_.init(memory_, desc.max_bodies);
     islands_.init(memory_, desc.max_awake);
     restless_.init(memory_, desc.max_awake);
     wake_requests_.init(memory_, desc.max_bodies);
@@ -332,6 +335,13 @@ void World::destroy_body(BodyId id) {
         const IslandLink link = island_links_[id.index];
         island_links_[link.previous].next = link.next;
         island_links_[link.next].previous = link.previous;
+        SleepingIsland& island = sleeping_islands_[link.island];
+        if (island.waiting == id.index) {
+            island.waiting = no_index;
+        }
+        if (--island.size == 0) {
+            sleeping_island_pool_.give_back(link.island);
+        }
         request_wake(link.next);
         wake_requests_.reset(id.index);
         --sleeping_count_;
@@ -373,11 +383,14 @@ JointId World::create_joint(const HingeDesc& desc) {
     joint.type = JointType::hinge;
     joint.anchor_a = desc.anchor_a;
     joint.anchor_b = desc.anchor_b;
-    joint.frame_a = desc.frame_a;
+    // Açı, aralığın ortasından ölçülür: pi'den -pi'ye atladığı yer yasak bölgenin ortasına düşer. Yoksa pi'yi biraz
+    // aşan kapak, yasak yarıdan geçerek alt sınıra savrulurdu.
+    const SinCos turn = sin_cos(0.25f * (desc.lower + desc.upper));
+    joint.frame_a = desc.frame_a * Quat{0.0f, turn.sin, 0.0f, turn.cos};
     joint.frame_b = desc.frame_b;
     const bool turns_freely = desc.lower <= -half_turn && desc.upper >= half_turn;
-    joint.lower = turns_freely ? -free_angle : desc.lower;
-    joint.upper = turns_freely ? free_angle : desc.upper;
+    joint.upper = turns_freely ? free_angle : 0.5f * (desc.upper - desc.lower);
+    joint.lower = -joint.upper;
     joint.friction_torque = desc.friction_torque;
     return add_joint(joint, desc.a, desc.b);
 }
@@ -674,11 +687,13 @@ void World::find_pairs(u32 begin, u32 end, u32 worker) {
                 return;
             }
             // Uyuyanın yanına sabit cisim konmuş ya da iki uyuyanın eklemi silinmiş. Uyanık gövdesi olmayan çift
-            // kurulmaz: önce uyanırlar, çift sonraki adımda bulunur.
+            // kurulmaz, değiyorlarsa uyanmaları istenir. Uyanan gövdenin çiftleri yeniden arandığı için bu şekil bir
+            // daha aranmaz.
             if (solver_index_[body] == 0 && solver_index_[other_body] == 0) {
-                request_wake(body);
-                request_wake(other_body);
-                moved_.set(number);
+                if (are_touching(shapes_[number], shapes_[other], records()[body], records()[other_body])) {
+                    request_wake(body);
+                    request_wake(other_body);
+                }
                 return;
             }
             push_new_pair(data, key);

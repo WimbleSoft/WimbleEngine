@@ -11,6 +11,8 @@ struct WorldTesting {
     static void use_reference_solver(World& world) { world.reference_solver_ = true; }
     // Gövdenin temaslarının tuttuğu renkler.
     [[nodiscard]] static u32 body_colors(const World& world, u32 body) { return world.contacts_.body_colors_[body]; }
+    // Son adımda çifti aranan şekiller.
+    [[nodiscard]] static u32 searched_shapes(const World& world) { return world.searched_count_; }
     // Gruplar son adımın başındaki eklemleri gösterir.
     [[nodiscard]] static const JointSet& joints(const World& world) { return world.joints_; }
 };

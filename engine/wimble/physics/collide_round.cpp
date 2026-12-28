@@ -17,6 +17,9 @@ constexpr f32 min_core_distance = 1e-4f;
 constexpr f32 face_preference = 0.0005f;
 // Kapsül yüze ya da öbür kapsüle bundan (sinüs) yakın paralelse yatıyor sayılır.
 constexpr f32 parallel_sine = 0.1f;
+// Yatan kapsülün noktasında eksenler en çok bu kadar yana kaçar, yarıçapın katı. Orada görülmeyen gerçek boşluk
+// yarıçapın %3'üdür.
+constexpr f32 max_sideways = 0.25f;
 constexpr f32 over_face_slop = 1e-4f;
 constexpr f32 clip_slop = 0.0005f;
 constexpr f32 min_point_spacing = 0.2f; // yarıçapın katı
@@ -38,6 +41,30 @@ f32 clamp(f32 value, f32 lower, f32 upper) {
 
 Wide3 splat3(const Vec3& v) {
     return {splat<f32x8>(v.x), splat<f32x8>(v.y), splat<f32x8>(v.z)};
+}
+
+// Paralele yakın iki doğru parçasının yan yana duran kısmı, en yakın noktalardan başlayarak birincinin boyunca.
+struct Overlap {
+    f32 lower; // 0 ya da eksi
+    f32 upper;
+};
+
+// Birinci parça en yakın noktasından lower ile upper arasında uzanır. İkincinin en yakın noktası kendi ortasından t
+// uzaktadır. Uzaklık yalnızca normal boyunca ölçüldüğü için, eksenlerin birbirinden yana kaçtığı yerde kesilir.
+Overlap find_overlap(const Vec3& axis, f32 lower, f32 upper, const Vec3& other_axis, f32 t, f32 other_half,
+                     const Vec3& normal, f32 radius) {
+    const f32 cosine = dot(axis, other_axis);
+    const f32 to_start = (-other_half - t) / cosine;
+    const f32 to_end = (other_half - t) / cosine;
+    const f32 nearer = to_start < to_end ? to_start : to_end;
+    const f32 farther = to_start < to_end ? to_end : to_start;
+    lower = nearer > lower ? nearer : lower;
+    upper = farther < upper ? farther : upper;
+
+    const Vec3 drift = other_axis * cosine - axis;
+    const f32 sideways = length(drift - normal * dot(normal, drift));
+    const f32 reach = max_sideways * radius / (sideways > 1e-6f ? sideways : 1e-6f);
+    return {lower > -reach ? lower : -reach, upper < reach ? upper : reach};
 }
 
 // --- Küre ve kapsül, birbiriyle ---
@@ -82,13 +109,12 @@ HullContact collide_capsules(const RoundShape& a, const RoundShape& b, const Qua
     };
     if (sine_square < parallel_sine * parallel_sine) {
         // Yan yana yatan iki kapsül: ortak uzunluğun iki ucu.
-        const f32 reach = b.half_height * std::abs(cosine);
-        const f32 lower = clamp(position.y - reach, -a.half_height, a.half_height);
-        const f32 upper = clamp(position.y + reach, -a.half_height, a.half_height);
         const f32 smaller = a.radius < b.radius ? a.radius : b.radius;
-        if (upper - lower > min_point_spacing * smaller) {
-            add_point(lower, clamp(cosine * lower - along, -b.half_height, b.half_height), 0);
-            add_point(upper, clamp(cosine * upper - along, -b.half_height, b.half_height), 1);
+        const Overlap overlap = find_overlap(core_axis, -a.half_height - s, a.half_height - s, axis, t, b.half_height,
+                                             contact.normal, smaller);
+        if (overlap.upper - overlap.lower > min_point_spacing * smaller) {
+            add_point(s + overlap.lower, t + cosine * overlap.lower, 0);
+            add_point(s + overlap.upper, t + cosine * overlap.upper, 1);
         }
     }
     if (contact.point_count == 0) {
@@ -171,7 +197,9 @@ EdgeSearch query_edges(const Hull& hull, const Core& core) {
 
         alignas(simd_alignment) f32 squares[8];
         alignas(simd_alignment) f32 separations[8];
-        store(squares, dot(gap, gap));
+        // Kenardan taşan kapsüle köşedeki öbür kenarlar da aynı uzaklıktadır. İki nokta verebilen paralel kenar seçilir.
+        const auto parallel = less(sine_square, splat<f32x8>(parallel_sine * parallel_sine));
+        store(squares, dot(gap, gap) * select(parallel, splat<f32x8>(0.999f), splat<f32x8>(1.0f)));
         store(separations, select(crossing, outward, splat<f32x8>(no_separation)));
         for (u32 lane = 0; lane < 8 && first + lane < hull.edge_count; ++lane) {
             if (squares[lane] < best.distance_square) {
@@ -188,6 +216,7 @@ EdgeSearch query_edges(const Hull& hull, const Core& core) {
 }
 
 struct NearestPoints {
+    f32 along_edge; // kenarın başından
     Vec3 on_edge;
     f32 on_core; // eksen boyunca
 };
@@ -206,16 +235,38 @@ NearestPoints nearest_points(const Hull& hull, u32 edge, const Core& core) {
     const f32 guess = clamp((along_edge - cosine * along_core) / divisor, 0.0f, hull.edge_lengths[edge]);
     const f32 t = clamp(cosine * guess - along_core, -core.half, core.half);
     const f32 s = clamp(cosine * t + along_edge, 0.0f, hull.edge_lengths[edge]);
-    return {start + direction * s, t};
+    return {s, start + direction * s, t};
 }
 
-// contact.normal hazır olmalı.
-void add_edge_point(const NearestPoints& points, const Core& core, f32 radius, const Vec3& normal_in_core,
-                    HullContact& contact) {
-    const f32 separation = dot(contact.normal, core.at(points.on_core) - points.on_edge) - radius;
-    contact.points[0] = {points.on_edge, core_axis * points.on_core - normal_in_core * radius, separation,
-                         points.on_core < 0.0f ? 0u : 1u};
-    contact.point_count = 1;
+// En yakın nokta, kapsül kenar boyunca yatıyorsa ortak uzunluğun iki ucu. contact.normal hazır olmalı.
+void add_edge_points(const Hull& hull, u32 edge, const NearestPoints& nearest, const Core& core, f32 radius,
+                     const Vec3& normal_in_core, HullContact& contact) {
+    const Vec3 direction = get_lane(hull.edge_directions, edge);
+    const f32 cosine = dot(direction, core.axis);
+    const auto point_at = [&](f32 along, u32 id) -> HullContactPoint {
+        const Vec3 on_edge = nearest.on_edge + direction * along;
+        const f32 on_core = nearest.on_core + cosine * along;
+        return {on_edge, core_axis * on_core - normal_in_core * radius,
+                dot(contact.normal, core.at(on_core) - on_edge) - radius, id};
+    };
+    const Vec3 across = cross(direction, core.axis);
+    if (dot(across, across) < parallel_sine * parallel_sine) {
+        const Overlap overlap = find_overlap(direction, -nearest.along_edge, hull.edge_lengths[edge] - nearest.along_edge,
+                                             core.axis, nearest.on_core, core.half, contact.normal, radius);
+        if (overlap.upper - overlap.lower > min_point_spacing * radius) {
+            // Kimlik eksenin ucudur, yüzdeki noktalarla aynı.
+            const u32 lower_id = cosine > 0.0f ? 0u : 1u;
+            const HullContactPoint ends[2] = {point_at(overlap.lower, lower_id), point_at(overlap.upper, 1u - lower_id)};
+            for (const HullContactPoint& end : ends) {
+                if (end.separation <= contact_margin) {
+                    contact.points[contact.point_count++] = end;
+                }
+            }
+        }
+    }
+    if (contact.point_count == 0) {
+        contact.points[contact.point_count++] = point_at(0.0f, nearest.on_core < 0.0f ? 0u : 1u);
+    }
 }
 
 // Eksenin yüzün üstünde kalan kısmının iki ucu.
@@ -298,7 +349,7 @@ HullContact collide_hull_capsule(const Hull& hull, const RoundShape& round, cons
             if (!use_face) {
                 const NearestPoints points = nearest_points(hull, edge.nearest, core);
                 contact.normal = normalize(core.at(points.on_core) - points.on_edge);
-                add_edge_point(points, core, round.radius, rotate(to_core, contact.normal), contact);
+                add_edge_points(hull, edge.nearest, points, core, round.radius, rotate(to_core, contact.normal), contact);
                 return contact;
             }
         } else if (edge.separation > face.separation + face_preference) {
@@ -307,8 +358,8 @@ HullContact collide_hull_capsule(const Hull& hull, const RoundShape& round, cons
             const Vec3 outward = get_lane(hull.edge_left, edge.separating) + get_lane(hull.edge_right, edge.separating);
             contact.normal = dot(normal, outward) < 0.0f ? -normal : normal;
             contact.separation = edge.separation - round.radius;
-            add_edge_point(nearest_points(hull, edge.separating, core), core, round.radius,
-                           rotate(to_core, contact.normal), contact);
+            add_edge_points(hull, edge.separating, nearest_points(hull, edge.separating, core), core, round.radius,
+                            rotate(to_core, contact.normal), contact);
             return contact;
         }
     }

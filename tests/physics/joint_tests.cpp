@@ -175,6 +175,157 @@ TEST_CASE(joint_limits) {
     }
 }
 
+TEST_CASE(hinge_limit_at_half_turn) {
+    // 180 derece açılan kapak: yataydan başlar, öbür yanda yer çekimiyle sınırına dayanır. Açı orada pi'yi biraz aşar
+    // ve -pi'ye atlar, kapak yasak yarıya savrulmamalı.
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    const Hull box = make_box({0.1f, 0.1f, 0.1f});
+    const Vec3 z{0.0f, 0.0f, 1.0f};
+    for (const f32 side : {-1.0f, 1.0f}) {
+        World world;
+        world.init(test::small_world());
+        const Quat start = test::rotation_about(z, 85.0f * degree * side);
+        HingeDesc joint;
+        joint.a = test::add_body(world, box, BodyType::fixed, pivot);
+        joint.b = test::add_round(world, 0.1f, 0.2f, BodyType::dynamic, pivot + -rotate(start, bone_anchor), start);
+        joint.anchor_b = bone_anchor;
+        joint.frame_b = test::rotation_about({1.0f, 0.0f, 0.0f}, 90.0f * degree);
+        joint.frame_a = test::rotation_about(z, -90.0f * degree * side) * joint.frame_b;
+        joint.lower = side < 0.0f ? -3.14159265f : 0.0f;
+        joint.upper = side < 0.0f ? 0.0f : 3.14159265f;
+        REQUIRE(world.is_joint_valid(world.create_joint(joint)));
+
+        const Quat from_limit = conjugate(test::rotation_about(z, 90.0f * degree * side));
+        const auto beyond_limit = [&](const Quat& rotation) {
+            const Quat turn = from_limit * rotation;
+            return 2.0f * std::atan2(side * turn.z, turn.w);
+        };
+        const Range range = swing(world, *jobs, joint.b, beyond_limit);
+        REQUIRE_GE(range.lowest, -6.0f);
+        REQUIRE_LE(range.highest, 3.0f);
+        REQUIRE_LE(std::abs(beyond_limit(world.state(joint.b).rotation)), 1.0f * degree);
+    }
+}
+
+TEST_CASE(twist_limit_holds_when_bent) {
+    // 60 derece yatmış kemik kendi ekseninde döner. Küre: eylemsizliği her yönde aynı.
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    const Hull box = make_box({0.1f, 0.1f, 0.1f});
+    const Quat bent = test::rotation_about({1.0f, 0.0f, 0.0f}, 60.0f * degree);
+    for (const f32 side : {-1.0f, 1.0f}) {
+        World world;
+        WorldDesc desc = test::small_world();
+        desc.gravity = 0.0f;
+        world.init(desc);
+        SphericalDesc joint;
+        joint.a = test::add_body(world, box, BodyType::fixed, pivot);
+        joint.b = test::add_round(world, 0.2f, 0.0f, BodyType::dynamic, pivot, bent, {},
+                                  rotate(bent, {0.0f, 10.0f * side, 0.0f}));
+        joint.twist = 20.0f * degree;
+        REQUIRE(world.is_joint_valid(world.create_joint(joint)));
+        f32 highest = 0.0f;
+        // Sınırdan sonra kemik yana savrulur, tam ters duruşa varmadan durulur.
+        for (u32 i = 0; i < 8; ++i) {
+            world.step(*jobs);
+            const Quat rotation = world.state(joint.b).rotation;
+            const f32 twist = 2.0f * std::atan2(side * rotation.y, rotation.w) / degree;
+            highest = twist > highest ? twist : highest;
+        }
+        REQUIRE_GE(highest, 19.0f);
+        REQUIRE_LE(highest, 21.5f);
+    }
+}
+
+namespace {
+
+// Merkezinden sabit gövdeye bağlı, Y çevresinde dönen küre.
+template <class Desc>
+void require_friction_stops(Desc joint) {
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    const Hull box = make_box({0.1f, 0.1f, 0.1f});
+    World world;
+    world.init(test::small_world());
+    joint.a = test::add_body(world, box, BodyType::fixed, pivot);
+    joint.b = test::add_round(world, 0.2f, 0.0f, BodyType::dynamic, pivot, test::no_rotation, {}, {0.0f, 4.0f, 0.0f});
+    joint.friction_torque = 2.0f;
+    REQUIRE(world.is_joint_valid(world.create_joint(joint)));
+    // 33,51 kg, 0,5362 kg m2: saniyede 3,730 rad/s yavaşlar, 1,07 saniyede durur.
+    for (u32 i = 0; i < 30; ++i) {
+        world.step(*jobs);
+    }
+    REQUIRE_LE(std::abs(world.state(joint.b).angular_velocity.y - 2.135f), 0.03f);
+    for (u32 i = 0; i < 40; ++i) {
+        world.step(*jobs);
+    }
+    REQUIRE_LE(length(world.state(joint.b).angular_velocity), 0.001f);
+}
+
+// İki dönüşün arasındaki açı.
+f32 angle_between(const Quat& a, const Quat& b) {
+    const Quat turn = conjugate(a) * b;
+    return 2.0f * std::atan2(length(Vec3{turn.x, turn.y, turn.z}), std::abs(turn.w));
+}
+
+// Sınırını 60 derece aşmış duran küre 30 dereceye döner, saniyede en çok 10 radyanla.
+template <class Desc>
+void require_gentle_return(Desc joint, const Vec3& axis) {
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    const Hull box = make_box({0.1f, 0.1f, 0.1f});
+    World world;
+    WorldDesc desc = test::small_world();
+    desc.gravity = 0.0f;
+    world.init(desc);
+    joint.a = test::add_body(world, box, BodyType::fixed, pivot);
+    joint.b = test::add_round(world, 0.2f, 0.0f, BodyType::dynamic, pivot, test::rotation_about(axis, 90.0f * degree));
+    REQUIRE(world.is_joint_valid(world.create_joint(joint)));
+    for (u32 i = 0; i < 60; ++i) {
+        const Quat before = world.state(joint.b).rotation;
+        world.step(*jobs);
+        REQUIRE_LE(angle_between(before, world.state(joint.b).rotation), 10.0f / 60.0f + 0.001f);
+    }
+    const f32 angle = angle_between(test::no_rotation, world.state(joint.b).rotation) / degree;
+    REQUIRE_LE(std::abs(angle - 30.0f), 1.0f);
+}
+
+} // namespace
+
+TEST_CASE(joint_friction_stops_the_spin) {
+    require_friction_stops(SphericalDesc{});
+    require_friction_stops(HingeDesc{});
+}
+
+TEST_CASE(joint_correction_speed_is_limited) {
+    {
+        test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+        const Hull box = make_box({0.1f, 0.1f, 0.1f});
+        World world;
+        WorldDesc desc = test::small_world();
+        desc.gravity = 0.0f;
+        world.init(desc);
+        const BodyId hook = test::add_body(world, box, BodyType::fixed, pivot);
+        const BodyId ball = add_ball(world, pivot + Vec3{1.0f, 0.0f, 0.0f});
+        REQUIRE(world.is_joint_valid(connect(world, hook, ball)));
+        f32 gap = 1.0f;
+        for (u32 i = 0; i < 60; ++i) {
+            world.step(*jobs);
+            const f32 now = gap_at_pivot(world.state(ball), {});
+            REQUIRE_LE(gap - now, 10.0f / 60.0f + 0.001f);
+            gap = now;
+        }
+        REQUIRE_LE(gap, 0.002f);
+    }
+    SphericalDesc cone;
+    cone.cone = 30.0f * degree;
+    require_gentle_return(cone, {1.0f, 0.0f, 0.0f});
+    SphericalDesc twist;
+    twist.twist = 30.0f * degree;
+    require_gentle_return(twist, {0.0f, 1.0f, 0.0f});
+    HingeDesc hinge;
+    hinge.lower = -30.0f * degree;
+    hinge.upper = 30.0f * degree;
+    require_gentle_return(hinge, {0.0f, 1.0f, 0.0f});
+}
+
 TEST_CASE(destroy_jointed_body) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
     World world;

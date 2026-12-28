@@ -212,6 +212,8 @@ private:
     u32 sleeping_count_ = 0;
     RestTimer* rest_timers_ = nullptr; // gövde başına
     IslandLink* island_links_ = nullptr; // gövde başına, yalnızca uyuyanda geçerli
+    SleepingIsland* sleeping_islands_ = nullptr; // IslandLink::island ile dizinlenir
+    IndexPool sleeping_island_pool_;
     IslandForest islands_;
     AtomicBits restless_; // uyanıklar listesindeki yerler: grubu uyuyamayanlar
     AtomicBits wake_requests_; // grubu uyandırılacak, uyuyan gövdeler
@@ -225,7 +227,7 @@ private:
 
     ContactSet contacts_;
     u32 overflow_cursor_ = 0; // taşma kümesinde rengi yeniden aranacak ilk yer
-    AtomicBits moved_; // kutusu değişen, sonraki adımda çifti aranacak şekiller
+    AtomicBits moved_; // kutusu değişen ya da gövdesi uyanan, sonraki adımda çifti aranacak şekiller
     AtomicBits searched_; // bu adımda çifti aranan şekiller
     AtomicBits ended_; // kutuları ayrılan çiftler
     AtomicBits changed_; // yüzeyi doğan ya da kaybolan, gövdesi uyanan, çözücüde henüz yer bulamayan çiftler

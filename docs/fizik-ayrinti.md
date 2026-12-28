@@ -30,7 +30,7 @@ Adım, kendisine verilen `JobSystem` üzerinde çalışır ve bütün worker'lar
 ## Çözücü
 
 - Alt adım: hızları ilerlet, warm start, sapmalı çöz (temasta yalnızca normal), konumları ilerlet, sapmasız çöz (normal, burulma, sürtünme). Sonda bir kez sekme.
-- Yumuşaklık: iki hareketli arasında 30 Hz ve sönüm 10, sabit cisimle 60 Hz ve sönüm 5, eklemde 60 Hz ve sönüm 2. İtme hızı en çok 3 m/s. `w = 2*pi*hz`, `a1 = 2*sönüm + h*w`, `a2 = h*w*a1`, `sapma = w/a1`, `kütle = a2/(1+a2)`, `impuls = 1/(1+a2)`.
+- Yumuşaklık: iki hareketli arasında 30 Hz ve sönüm 10, sabit cisimle 60 Hz ve sönüm 5, eklemde 60 Hz ve sönüm 2. İtme hızı temasta en çok 3 m/s, eklem noktasında en çok 10 m/s (3 m/s çarpmada eklemi açık bırakırdı). Koni, burulma ve menteşe sınırı en çok 10 rad/s ile düzelir. `w = 2*pi*hz`, `a1 = 2*sönüm + h*w`, `a2 = h*w*a1`, `sapma = w/a1`, `kütle = a2/(1+a2)`, `impuls = 1/(1+a2)`.
 - Sınırlar: 400 m/s, alt adım başına 45 derece. Sekme 1 m/s'nin üstünde. Sürtünme `sqrt(a*b)`, sekme büyük olanı. Yüzey başına ortada tek 2B sürtünme ve bir burulma satırı.
 - Dönen uzun cisim için jiroskop terimi, asal eylemsizlikler %20'den farklıysa alt adımda bir örtük tur.
 - Eklem: küresel (koni, burulma sınırı, sürtünme torku) ve menteşe (sınır, sürtünme torku). Eklemler de renk ve tür başına 8'li.

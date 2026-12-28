@@ -26,6 +26,17 @@ bool is_pushed(u32 body, const Body* bodies, const u32* solver_index) {
     return solver_index[body] != 0 && bodies[body].type == BodyType::dynamic;
 }
 
+// rotation ve position, B'nin gövdesinin A'nınkine göre duruşu. Sonuç A şeklinin ekseninde.
+HullContact collide_shapes(const Shape& a, const Shape& b, const Quat& rotation, const Vec3& position,
+                           SatCache& cache) {
+    const Quat to_a = conjugate(a.rotation);
+    const Quat shape_rotation = normalize(to_a * rotation * b.rotation);
+    const Vec3 shape_position = rotate(to_a, position + rotate(rotation, b.offset) - a.offset);
+    return a.type == ShapeType::hull && b.type == ShapeType::hull
+               ? collide_hulls(*a.hull, *b.hull, shape_rotation, shape_position, cache)
+               : collide_round_shapes(a, b, shape_rotation, shape_position);
+}
+
 } // namespace
 
 void ContactSet::init(Arena& arena, u32 max_pairs, u32 max_manifolds, u32 max_bodies, u32 max_awake) {
@@ -420,13 +431,7 @@ bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a,
 
     const Shape& shape_a = shapes[pair.shape_a];
     const Shape& shape_b = shapes[pair.shape_b];
-    const Quat to_shape_a = conjugate(shape_a.rotation);
-    const Quat shape_rotation = normalize(to_shape_a * rotation * shape_b.rotation);
-    const Vec3 shape_position = rotate(to_shape_a, position + rotate(rotation, shape_b.offset) - shape_a.offset);
-    const HullContact contact =
-        shape_a.type == ShapeType::hull && shape_b.type == ShapeType::hull
-            ? collide_hulls(*shape_a.hull, *shape_b.hull, shape_rotation, shape_position, pair.cache)
-            : collide_round_shapes(shape_a, shape_b, shape_rotation, shape_position);
+    const HullContact contact = collide_shapes(shape_a, shape_b, rotation, position, pair.cache);
     pair.position = position;
     pair.rotation = rotation;
     // Noktasız çift ancak aradaki boşluk kapanınca temas kurabilir.
@@ -475,6 +480,17 @@ bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a,
         }
     }
     return false;
+}
+
+bool are_touching(const Shape& a, const Shape& b, const BodyRecord& body_a, const BodyRecord& body_b) {
+    // Sıra çiftteki gibi: A, yarıçapı büyük olandır.
+    if (a.radius < b.radius) {
+        return are_touching(b, a, body_b, body_a);
+    }
+    const Quat to_a = conjugate(body_a.rotation);
+    SatCache cache;
+    return collide_shapes(a, b, to_a * body_b.rotation, rotate(to_a, to_vec3(body_b.position - body_a.position)), cache)
+               .point_count != 0;
 }
 
 } // namespace wimble::physics

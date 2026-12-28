@@ -17,6 +17,13 @@ struct RestTimer {
 struct IslandLink {
     u32 next;
     u32 previous;
+    u32 island; // grubun numarası
+};
+
+// Uyuyan grup. Boyu ayrı durur: uyanmak için yer bekleyen grubun halkası her adım dolaşılmaz.
+struct SleepingIsland {
+    u32 size;
+    u32 waiting; // yer beklerken isteği tutulan üyesi ya da no_index
 };
 
 // Uyanık gövdelerin birbirine değenlerinden oluşan grupları. Öğeler, gövdelerin uyanıklar listesindeki yerleridir.

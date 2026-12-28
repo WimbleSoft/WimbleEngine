@@ -8,6 +8,9 @@ namespace {
 
 constexpr f32 tiny = 1e-30f;
 constexpr f32 pi = 3.14159265f;
+// Çok açık kurulan eklem ve çok aşılan sınır en çok bu hızla düzelir. Temastaki 3 m/s, çarpmada eklemi açık bırakırdı.
+constexpr f32 max_point_speed = 10.0f; // m/s
+constexpr f32 max_limit_speed = 10.0f; // rad/s
 
 static_assert(offsetof(Joint, frame_a) == 8 * sizeof(f32));
 static_assert(offsetof(Joint, impulses) == 16 * sizeof(f32));
@@ -179,7 +182,7 @@ W push_from_limit(const WideSoftness<W>& soft, const W& room, const W& speed, co
     W wanted;
     if constexpr (use_bias) {
         const auto open = less(zero, room);
-        const W bias = select(open, closing_speed, room * soft.bias_rate);
+        const W bias = select(open, closing_speed, max(room * soft.bias_rate, splat<W>(-max_limit_speed)));
         const W mass_scale = select(open, splat<W>(1.0f), soft.mass_scale);
         const W impulse_scale = select(open, zero, soft.impulse_scale);
         wanted = fnma(impulse_scale, old, fnma(mass * mass_scale, speed + bias, old));
@@ -292,7 +295,8 @@ void solve_point(JointBatch<W>& batch, [[maybe_unused]] const WideSoftness<W>& s
     if constexpr (use_bias) {
         const Vec3W<W> gap =
             (batch.offset + (drift_b.position - drift_a.position)) + (batch.arm_b - batch.arm_a);
-        speed = add_scaled(speed, gap, soft.bias_rate);
+        const W size = max(sqrt(dot(gap, gap)), splat<W>(tiny));
+        speed = add_scaled(speed, gap, min(soft.bias_rate, splat<W>(max_point_speed) / size));
     }
     Vec3W<W> removed = inverse(k) * speed;
     if constexpr (use_bias) {

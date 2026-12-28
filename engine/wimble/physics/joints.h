@@ -12,6 +12,7 @@ namespace wimble::physics {
 enum class JointType : u8 { spherical, hinge };
 
 // İlk 24 float üç sekizli olarak okunur. Açılar B'nin A'ya göre duruşundan, dönüş çerçevelerin Y ekseni çevresinde.
+// Menteşede frame_a aralığın ortasını gösterir, lower ve upper oradan ölçülür.
 struct alignas(64) Joint {
     Vec3 anchor_a; // gövdenin kaydındaki konuma göre, gövdenin ekseninde
     f32 lower;

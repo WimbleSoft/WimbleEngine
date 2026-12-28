@@ -226,4 +226,7 @@ private:
 bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a, const BodyRecord& b,
                      const Shape* shapes);
 
+// Çifti kurulmamış iki şeklin bu duruşta temas noktası olur mu.
+[[nodiscard]] bool are_touching(const Shape& a, const Shape& b, const BodyRecord& body_a, const BodyRecord& body_b);
+
 } // namespace wimble::physics

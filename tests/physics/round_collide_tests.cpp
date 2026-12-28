@@ -218,12 +218,15 @@ TEST_CASE(lying_capsule_has_two_points) {
     }
     REQUIRE_LE(std::abs(std::abs(contact.points[0].on_a.x - contact.points[1].on_a.x) - 0.8f), 1e-4f);
 
-    // Üst üste, eksenleri paralel ve 0,3 m kaymış iki kapsül: ortak uzunluk 0,5 m.
-    const HullContact stacked = collide_round_shapes(capsule, capsule, test::no_rotation, {0.199f, 0.3f, 0.0f});
-    REQUIRE_EQ(stacked.point_count, 2u);
-    REQUIRE_LE(std::abs(stacked.normal.x - 1.0f), 1e-5f);
-    REQUIRE_LE(std::abs(stacked.points[0].on_a.y + 0.1f), 1e-5f);
-    REQUIRE_LE(std::abs(stacked.points[1].on_a.y - 0.4f), 1e-5f);
+    // Üst üste, eksenleri paralel ve 0,3 m kaymış iki kapsül: ortak uzunluk 0,5 m. Biri ters dönünce de aynı.
+    for (const f32 turn : {0.0f, 3.14159265f}) {
+        const Quat rotation = test::rotation_about({0.0f, 0.0f, 1.0f}, turn);
+        const HullContact stacked = collide_round_shapes(capsule, capsule, rotation, {0.199f, 0.3f, 0.0f});
+        REQUIRE_EQ(stacked.point_count, 2u);
+        REQUIRE_LE(std::abs(stacked.normal.x - 1.0f), 1e-5f);
+        REQUIRE_LE(std::abs(stacked.points[0].on_a.y + 0.1f), 1e-5f);
+        REQUIRE_LE(std::abs(stacked.points[1].on_a.y - 0.4f), 1e-5f);
+    }
 
     // Kutudan iki yana taşan kapsül kutunun kenarlarına kırpılır.
     const Hull box = make_box({0.2f, 0.2f, 0.2f});
@@ -231,6 +234,44 @@ TEST_CASE(lying_capsule_has_two_points) {
     REQUIRE_EQ(bridge.point_count, 2u);
     for (const u32 i : {0u, 1u}) {
         REQUIRE_LE(std::abs(std::abs(bridge.points[i].on_a.x) - 0.2f), 0.001f);
+    }
+}
+
+TEST_CASE(capsule_along_an_edge_has_two_points) {
+    // Kutunun kenarına çapraz dayanmış, ucu kutudan 0,2 m taşan kapsül: iki kutunun arasındaki boşlukta yatan gibi.
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    const Shape capsule = round_shape(0.1f, 0.4f);
+    for (const f32 turn : {-1.57079633f, 1.57079633f}) {
+        const Quat lying = test::rotation_about({1.0f, 0.0f, 0.0f}, turn);
+        const HullContact contact = collide_round_shapes(hull_shape(box), capsule, lying, {0.575f, 0.566f, 0.3f});
+        REQUIRE_EQ(contact.point_count, 2u);
+        REQUIRE_NE(contact.points[0].id, contact.points[1].id);
+        for (const u32 i : {0u, 1u}) {
+            REQUIRE_LE(std::abs(contact.points[i].separation), 0.001f);
+            REQUIRE_LE(std::abs(contact.points[i].on_a.x - 0.5f), 1e-5f);
+            REQUIRE_LE(std::abs(contact.points[i].on_a.y - 0.5f), 1e-5f);
+        }
+        const f32 z0 = contact.points[0].on_a.z;
+        const f32 z1 = contact.points[1].on_a.z;
+        REQUIRE_LE(std::abs(std::min(z0, z1) + 0.1f), 0.001f);
+        REQUIRE_LE(std::abs(std::max(z0, z1) - 0.5f), 0.001f);
+    }
+}
+
+TEST_CASE(crossed_capsules_touch_near_the_crossing) {
+    // 2 m'lik iki çubuk 5,5 dereceyle çaprazlanıyor, üsttekinin ortası kesişmeden 0,5 m uzakta. Uçlarda eksenler yana
+    // kaçar, orada temas yoktur.
+    const Shape rod = round_shape(0.05f, 1.0f);
+    const Quat turn = test::rotation_about({1.0f, 0.0f, 0.0f}, 0.0959931f);
+    const Vec3 position = Vec3{0.0999f, 0.0f, 0.0f} + rotate(turn, {0.0f, 0.5f, 0.0f});
+    const HullContact contact = collide_round_shapes(rod, rod, turn, position);
+    REQUIRE_LE(std::abs(contact.normal.x - 1.0f), 1e-4f);
+    REQUIRE_EQ(contact.point_count, 2u);
+    for (const u32 i : {0u, 1u}) {
+        const Vec3 between = rotate(turn, contact.points[i].on_b) + position - contact.points[i].on_a;
+        const Vec3 sideways = between - contact.normal * dot(contact.normal, between);
+        REQUIRE_LE(length(sideways), 0.015f);
+        REQUIRE_LE(std::abs(contact.points[i].on_a.y), 0.2f);
     }
 }
 
