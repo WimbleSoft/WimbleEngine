@@ -237,6 +237,47 @@ CHILD_CASE(child_physics_nan_capsule) {
     create_shape(shape);
 }
 
+CHILD_CASE(child_physics_far_position) {
+    create_with(make_box({1.0f, 1.0f, 1.0f}), {test::opaque(1e39), 0.0, 0.0}, test::no_rotation);
+}
+
+CHILD_CASE(child_physics_moves_too_far) {
+    const Hull box = make_box({1.0f, 1.0f, 1.0f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    World world;
+    world.init(test::small_world());
+    const BodyId id = test::add_body(world, box, BodyType::dynamic, {});
+    world.requests(0, 0).move(id, {0.0, 0.0, test::opaque(-1e39)}, test::no_rotation);
+    world.step(*jobs);
+}
+
+CHILD_CASE(child_physics_huge_sphere) {
+    ShapeDesc shape;
+    shape.type = ShapeType::sphere;
+    shape.radius = test::opaque(1e6f);
+    create_shape(shape);
+}
+
+CHILD_CASE(child_physics_tall_capsule) {
+    ShapeDesc shape;
+    shape.type = ShapeType::capsule;
+    shape.radius = 1.0f;
+    shape.half_height = test::opaque(1001.0f);
+    create_shape(shape);
+}
+
+CHILD_CASE(child_physics_huge_box) {
+    create_with(make_box({1.0f, test::opaque(1001.0f), 1.0f}), {}, test::no_rotation);
+}
+
+CHILD_CASE(child_physics_far_offset) {
+    ShapeDesc shape;
+    shape.type = ShapeType::sphere;
+    shape.radius = 1.0f;
+    shape.offset.x = test::opaque(1001.0f);
+    create_shape(shape);
+}
+
 CHILD_CASE(child_physics_destroys_twice) {
     const Hull box = make_box({1.0f, 1.0f, 1.0f});
     World world;
@@ -263,6 +304,12 @@ TEST_CASE(bad_shape_checks) {
     test::require_child_stops("child_physics_no_shapes", "body needs 1 to 32 shapes, got 0");
     test::require_child_stops("child_physics_flat_sphere", "shape radius must be positive");
     test::require_child_stops("child_physics_nan_capsule", "capsule half height must be finite");
+    test::require_child_stops("child_physics_far_position", "body position is farther than");
+    test::require_child_stops("child_physics_moves_too_far", "body position is farther than");
+    test::require_child_stops("child_physics_huge_sphere", "shape is larger than");
+    test::require_child_stops("child_physics_tall_capsule", "shape is larger than");
+    test::require_child_stops("child_physics_huge_box", "shape is larger than");
+    test::require_child_stops("child_physics_far_offset", "shape offset is longer than");
     test::require_child_stops("child_physics_destroys_twice", "does not exist");
     test::require_child_stops("child_physics_moves_a_fixed_body", "cannot have a velocity");
 }
@@ -952,6 +999,42 @@ TEST_CASE(physics_same_contacts_when_the_new_pair_list_overflows) {
             expected = hash;
         }
         REQUIRE_EQ(hash, expected);
+    }
+}
+
+// 92 cismin 4.186 çifti 66 öbeklik listeye tek worker'da sığar. Son arama parçası tek başına bir worker'a düşünce 67
+// öbek gerekir ve liste taşar: bekleyenler yine aynı olmalı.
+TEST_CASE(physics_same_steps_when_only_many_workers_overflow) {
+    // Parçaların dağılımı zamanlamaya bağlı, birkaç kez denenir.
+    constexpr u32 rounds = test::slow_divisor == 1 ? 4 : 2;
+    WorldDesc desc = weightless_world();
+    desc.max_pairs = 100;
+    std::vector<u64> expected;
+    for (const u32 worker_count : {1u, 2u, 7u, 32u}) {
+        test::JobScope jobs(JobSystemDesc{.worker_count = worker_count});
+        for (u32 round = 0; round < (worker_count == 1 ? 1u : rounds); ++round) {
+            World world;
+            world.init(desc);
+            for (u32 i = 0; i < 92; ++i) {
+                test::add_round(world, 0.5f, 0.0f, BodyType::dynamic, {i * 0.001, 0.0, 0.0});
+            }
+            usize place = 0;
+            for (u32 step = 0; step < 6; ++step) {
+                if (step == 2) {
+                    world.destroy_body({40, 1});
+                }
+                world.step(*jobs);
+                const u64 seen[3] = {world.state_hash(), contact_hash(world.contacts()), world.stats().dropped_pairs};
+                for (const u64 value : seen) {
+                    if (worker_count == 1) {
+                        expected.push_back(value);
+                    }
+                    REQUIRE_EQ(value, expected[place]);
+                    ++place;
+                }
+            }
+        }
+        test::progress();
     }
 }
 

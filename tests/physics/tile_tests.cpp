@@ -267,13 +267,126 @@ TEST_CASE(terrain_hole_is_open) {
     World world;
     world.init(tile_world());
     REQUIRE(world.set_tile(0, 0, tile));
-    const BodyId falling = test::add_round(world, 0.5f, 0.0f, BodyType::dynamic, {12.0, 1.0, 12.0});
+    const BodyId falling = test::add_round(world, 0.5f, 0.0f, BodyType::dynamic, {12.0, 1.0, 12.7});
+    // Delikten girip arazinin altına geçen, yüzeye geri alınmaz.
+    const BodyId entering = test::add_round(world, 0.5f, 0.0f, BodyType::dynamic, {12.0, 1.0, 11.3}, test::no_rotation,
+                                            {2.0f, 0.0f, 0.0f});
     const BodyId resting = test::add_round(world, 0.5f, 0.0f, BodyType::dynamic, {16.0, 1.0, 12.0});
     run(world, *jobs, 90);
     REQUIRE_LT(world.state(falling).position.y, -5.0);
+    REQUIRE_GT(world.state(entering).position.x, 14.5);
+    REQUIRE_LT(world.state(entering).position.y, -5.0);
     REQUIRE_LT(std::abs(world.state(resting).position.y - 0.5), 0.02);
     REQUIRE_EQ(world.terrain_height(12.0, 12.0), -std::numeric_limits<f32>::infinity());
     REQUIRE_EQ(world.terrain_height(16.0, 12.0), 0.0f);
+}
+
+// Halkanın merkezi tepenin içinden geçer, ama orada cismi yoktur: yukarı alınmadan yere iner ve uyur.
+TEST_CASE(ring_falls_around_a_hill) {
+    CookArena scope;
+    const Tile* hill = cook_at(scope.arena, 0, 0, [](i32 x, i32 z) { return x == 20 && z == 20 ? 1.0f : 0.0f; });
+    const Hull bar = make_box({0.2f, 0.2f, 0.75f});
+    ShapeDesc bars[8];
+    for (u32 i = 0; i < 8; ++i) {
+        const f32 angle = static_cast<f32>(i) * 0.785398163f;
+        bars[i].hull = &bar;
+        bars[i].rotation = test::rotation_about({0.0f, 1.0f, 0.0f}, -angle);
+        bars[i].offset = rotate(bars[i].rotation, {1.8f, 0.0f, 0.0f});
+    }
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    WorldDesc desc = tile_world();
+    desc.allow_sleep = true;
+    World world;
+    world.init(desc);
+    REQUIRE(world.set_tile(0, 0, hill));
+    BodyDesc body;
+    body.shapes = bars;
+    body.shape_count = 8;
+    body.position = {20.0, 1.6, 20.0};
+    const BodyId ring = world.create_body(body);
+    for (u32 i = 0; i < 300 && world.awake_count() != 0; ++i) {
+        world.step(*jobs);
+        REQUIRE_EQ(world.stats().lifted_bodies, 0u);
+    }
+    REQUIRE_EQ(world.awake_count(), 0u);
+    REQUIRE_LT(std::abs(world.state(ring).position.y - 0.2), 0.02);
+}
+
+// Sınırdaki hücreler iki karonun haritasında da vardır, teması yalnızca sahibi kurar.
+TEST_CASE(tile_border_contact_is_made_once) {
+    CookArena scope;
+    const Tile* flat = cook_flat(scope.arena);
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    World world;
+    world.init(tile_world());
+    REQUIRE(world.set_tile(0, 0, flat));
+    REQUIRE(world.set_tile(1, 0, flat));
+    REQUIRE(world.set_tile(0, 1, flat));
+    run(world, *jobs, 2);
+    const f64 places[4][2] = {{256.5, 8.2}, {255.5, 20.2}, {8.2, 256.5}, {20.2, 255.5}};
+    for (const f64(&place)[2] : places) {
+        test::add_round(world, 0.5f, 0.0f, BodyType::dynamic, {place[0], 0.5, place[1]});
+    }
+    for (u32 i = 0; i < 5; ++i) {
+        world.step(*jobs);
+        REQUIRE_EQ(world.stats().manifolds, 4u);
+        REQUIRE_EQ(world.stats().points, 4u);
+    }
+}
+
+// Basamağın yarısından çok yanılmaz. Hücreler düzlemsel değildir: yanlış üçgen başka bir yükseklik verirdi.
+TEST_CASE(terrain_height_is_the_nearest_step) {
+    CookArena scope;
+    const auto height = [](i32 x, i32 z) {
+        return 2.0f * std::sin(static_cast<f32>(x) * 0.9f + static_cast<f32>(z) * 1.7f);
+    };
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    World world;
+    world.init(tile_world());
+    REQUIRE(world.set_tile(0, 0, cook_at(scope.arena, 0, 0, height)));
+    world.step(*jobs);
+    const auto error_at = [&world](f64 x, f64 z, f64 expected) {
+        return std::abs(static_cast<f64>(world.terrain_height(x, z)) - expected);
+    };
+    const f64 most = 0.5 * static_cast<f64>(terrain_step) + 1e-5;
+    for (i32 z = 0; z < 40; ++z) {
+        for (i32 x = 0; x < 40; ++x) {
+            const f64 start = static_cast<f64>(height(x, z));
+            const f64 along_x = static_cast<f64>(height(x + 1, z));
+            const f64 along_z = static_cast<f64>(height(x, z + 1));
+            const f64 end = static_cast<f64>(height(x + 1, z + 1));
+            REQUIRE_LE(error_at(x, z, start), most);
+            REQUIRE_LE(error_at(x + 0.25, z + 0.75, 0.25 * start + 0.5 * along_z + 0.25 * end), most);
+            REQUIRE_LE(error_at(x + 0.75, z + 0.25, 0.25 * start + 0.5 * along_x + 0.25 * end), most);
+        }
+    }
+}
+
+// Adımda iki karo uygulanır: üçüncünün belleği bir adım daha gerekir.
+TEST_CASE(removed_tile_is_used_until_its_step) {
+    CookArena scope;
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    World world;
+    world.init(tile_world());
+    const Tile* tiles[3] = {};
+    for (i32 x = 0; x < 3; ++x) {
+        tiles[x] = cook_tile(scope.arena, TileDesc{});
+        REQUIRE(tiles[x] != nullptr);
+        REQUIRE(!world.is_tile_used(tiles[x]));
+        REQUIRE(world.set_tile(x, 0, tiles[x]));
+        REQUIRE(world.is_tile_used(tiles[x])); // daha konmadı ama bekliyor
+    }
+    run(world, *jobs, 2);
+    for (i32 x = 0; x < 3; ++x) {
+        REQUIRE(world.set_tile(x, 0, nullptr));
+        REQUIRE(world.is_tile_used(tiles[x]));
+    }
+    world.step(*jobs);
+    REQUIRE(!world.is_tile_used(tiles[0]));
+    REQUIRE(!world.is_tile_used(tiles[1]));
+    REQUIRE(world.is_tile_used(tiles[2]));
+    world.step(*jobs);
+    REQUIRE(!world.is_tile_used(tiles[2]));
 }
 
 // Sabit parça taşıyıcıdır. Karosundan taşanı, arazisi olmayan komşu karodaki cisim de bulur.

@@ -94,11 +94,16 @@ TEST_CASE(colliding_boxes_glow) {
         }
         return best;
     };
-    (void)scene.advance(PhysicsScene::throw_step, 1.0f);
+    // Yavaş derlemelerde atılan kutular beklenmez, son piramidin tepesindeki kutu altındakilere vurur.
+    constexpr bool waits_for_throw = test::slow_divisor == 1;
+    (void)scene.advance(waits_for_throw ? PhysicsScene::throw_step : 10, 1.0f);
     REQUIRE_EQ(draw_and_read(*device, scene, target, 0).color >> 24, 0u);
     REQUIRE_LT(scene.glow(brightest(pyramid_boxes)), 0.01f);
 
-    constexpr u32 boxes = pyramid_boxes + samples::physics::thrown_box_count;
+    constexpr u32 boxes = pyramid_boxes + (waits_for_throw ? samples::physics::thrown_box_count : 0);
+    if constexpr (!waits_for_throw) {
+        scene.world().set_velocity({pyramid_boxes, 1}, {0.0f, -10.0f, 0.0f}, {});
+    }
     u32 hit = 0;
     for (u32 i = 0; i < 90 && scene.glow(hit) < 0.5f; ++i) {
         (void)scene.advance(1, 1.0f);

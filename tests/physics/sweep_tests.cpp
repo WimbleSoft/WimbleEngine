@@ -153,7 +153,8 @@ TEST_CASE(no_tunneling_through_terrain) {
     require_no_crossing(Target::terrain);
 }
 
-TEST_CASE(below_terrain_is_lifted) {
+// Süpürülmeyen cisim yüzeyi tek adımda geçer, son çare onu geri alır. Altta doğan ise mağaradadır, yoluna gider.
+TEST_CASE(only_crossing_the_terrain_is_undone) {
     Arena arena;
     REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 16 * mib}));
     const std::vector<f32> flat(static_cast<usize>(tile_samples) * tile_samples, 3.0f);
@@ -165,17 +166,66 @@ TEST_CASE(below_terrain_is_lifted) {
     World world;
     world.init(desc);
     REQUIRE(world.set_tile(0, 0, cook_tile(arena, tile)));
-    const BodyId id =
-        test::add_round(world, 0.5f, 0.0f, BodyType::dynamic, {20.0, -2.0, 20.0}, test::no_rotation, {0.0f, -4.0f, 0.0f});
+    ShapeDesc shape;
+    shape.type = ShapeType::sphere;
+    shape.radius = 0.5f;
+    BodyDesc body;
+    body.shapes = &shape;
+    body.shape_count = 1;
+    body.sweeps = false;
+    body.position = {20.0, 4.0, 20.0};
+    body.velocity = {0.0f, -100.0f, 0.0f};
+    const BodyId crossing = world.create_body(body);
+    const BodyId below =
+        test::add_round(world, 0.5f, 0.0f, BodyType::dynamic, {40.0, -2.0, 40.0}, test::no_rotation, {0.0f, -4.0f, 0.0f});
     world.step(*jobs);
     REQUIRE_EQ(world.stats().lifted_bodies, 1u);
-    REQUIRE_LT(std::abs(world.state(id).position.y - 3.5), 0.001);
-    REQUIRE_EQ(world.state(id).velocity.y, 0.0f);
+    REQUIRE_LT(std::abs(world.state(crossing).position.y - 3.5), 0.001);
+    REQUIRE_EQ(world.state(crossing).velocity.y, 0.0f);
     for (u32 i = 0; i < 60; ++i) {
         world.step(*jobs);
         REQUIRE_EQ(world.stats().lifted_bodies, 0u);
     }
-    REQUIRE_LT(std::abs(world.state(id).position.y - 3.5), 0.01);
+    REQUIRE_LT(std::abs(world.state(crossing).position.y - 3.5), 0.01);
+    REQUIRE_LT(world.state(below).position.y, -6.0);
+}
+
+// Merkezi duran halterin ucu, yolundaki 4 cm'lik levhanın öbür yanına geçemez. Hızlı olanı adımda yarım tura yakın
+// döner: levha yayın üstündedir, iki ucunu birleştiren doğrunun değil.
+TEST_CASE(spinning_arm_stops_at_a_plate) {
+    const Hull plate = make_box({0.3f, 0.3f, 0.02f});
+    const Quat turn = test::rotation_about({0.0f, 1.0f, 0.0f}, 0.5f);
+    const DVec3 place = DVec3{} + rotate(turn, {2.0f, 0.0f, 0.0f});
+    const Vec3 ahead = rotate(turn, {0.0f, 0.0f, -1.0f}); // ucun levhadaki yönü
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    for (const f32 speed : {60.0f, 180.0f}) {
+        World world;
+        WorldDesc desc = test::small_world();
+        desc.gravity = 0.0f;
+        world.init(desc);
+        test::add_body(world, plate, BodyType::fixed, place, turn);
+        ShapeDesc ends[2];
+        for (ShapeDesc& end : ends) {
+            end.type = ShapeType::sphere;
+            end.radius = 0.1f;
+        }
+        ends[0].offset = {2.0f, 0.0f, 0.0f};
+        ends[1].offset = {-2.0f, 0.0f, 0.0f};
+        BodyDesc body;
+        body.shapes = ends;
+        body.shape_count = 2;
+        body.angular_velocity = {0.0f, speed, 0.0f};
+        const BodyId id = world.create_body(body);
+        for (u32 i = 0; i < 10; ++i) {
+            world.step(*jobs);
+            const BodyState state = world.state(id);
+            const DVec3 end = state.position + rotate(state.rotation, ends[0].offset);
+            REQUIRE_LT(dot(to_vec3(end - place), ahead), 0.0f);
+            if (i == 0) {
+                REQUIRE_EQ(world.stats().swept_bodies, 1u);
+            }
+        }
+    }
 }
 
 TEST_CASE(only_fast_bodies_are_swept) {

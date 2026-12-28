@@ -61,11 +61,12 @@ TEST_CASE(pyramid_55) {
 
 TEST_CASE(thrown_boxes_break_the_pyramids) {
     // Yavaş derlemelerde yan yana iki piramit, z = -1,5'te: dört kutunun ikisi onlara çarpar, ikisi boşluğa gider.
-    constexpr f64 front_z = test::slow_divisor == 1 ? 8.0 : -1.0;
+    // Kutular ön yüze 5 m daha yakından atılır, 15. adımda varırlar.
+    constexpr f64 front_z = test::slow_divisor == 1 ? 8.0 : -6.0;
     constexpr u32 pyramids = test::slow_divisor == 1 ? 36 : 2;
     constexpr u32 columns = test::slow_divisor == 1 ? 6 : 2;
     constexpr u32 hits = test::slow_divisor == 1 ? 4 : 2;
-    constexpr u32 steps = test::slow_divisor == 1 ? 150 : 120;
+    constexpr u32 steps = test::slow_divisor == 1 ? 150 : 60;
     constexpr u32 boxes = pyramids * 55;
     test::JobScope jobs(JobSystemDesc{.worker_count = 4});
     World world;

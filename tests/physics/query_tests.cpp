@@ -538,6 +538,41 @@ TEST_CASE(rays_on_tile_borders_and_holes) {
     }
 }
 
+// Her hücrenin malzemesi komşularınınkinden başka, iki üçgeni aynı.
+TEST_CASE(ray_finds_the_material_of_its_cell) {
+    Arena arena;
+    REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 16 * mib}));
+    const std::vector<f32> heights(static_cast<usize>(tile_samples) * tile_samples, 0.0f);
+    const auto material_at = [](i32 x, i32 z) { return static_cast<u8>((x * 7 + z * 13 + 20) % 200); };
+    std::vector<u8> materials;
+    for (i32 z = -1; z <= tile_size; ++z) {
+        for (i32 x = -1; x <= tile_size; ++x) {
+            materials.push_back(material_at(x, z));
+        }
+    }
+    TileDesc desc;
+    desc.heights = heights.data();
+    desc.materials = materials.data();
+    const Tile* tile = cook_tile(arena, desc);
+    REQUIRE(tile != nullptr);
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    WorldDesc world_desc = test::small_world();
+    world_desc.has_tiles = true;
+    World world;
+    world.init(world_desc);
+    REQUIRE(world.set_tile(0, 0, tile));
+    world.step(*jobs);
+    for (i32 z = 0; z < tile_size; z += 17) {
+        for (i32 x = 0; x < tile_size; x += 17) {
+            for (const f64 along : {0.25, 0.75}) {
+                const Hit hit = cast_one(world, make_ray({x + along, 5.0, z + 1.0 - along}, {0.0f, -1.0f, 0.0f}));
+                REQUIRE(hit.hit);
+                REQUIRE_EQ(hit.material, material_at(x, z));
+            }
+        }
+    }
+}
+
 TEST_CASE(overlap_counts_bodies_once) {
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});

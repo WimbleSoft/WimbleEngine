@@ -16,6 +16,8 @@ inline constexpr f32 step_dt = 1.0f / 60.0f;
 // Temas bu uzaklıkta kurulur, dinlenme mesafesi 0'dır.
 inline constexpr f32 contact_margin = 0.02f;
 inline constexpr u32 max_shapes_per_body = 32;
+inline constexpr f64 max_body_position = 1e7; // m, her eksende
+inline constexpr f32 max_shape_size = 1000.0f; // m, şeklin kökünden en uzak noktasına ve gövdenin kökünden şekle
 inline constexpr u32 no_index = 0xFFFFFFFF;
 
 // generation 0 geçersiz.
@@ -56,8 +58,8 @@ struct BodyDesc {
     u32 shape_count = 0;
     u64 user = 0; // kayıtlarda aynen döner. Köprü buraya entity'yi yazar
     bool debris = false; // moloz: hareketli sayısı 2.000'i aşınca daha kolay uyur
-    // Bir adımda iç yarıçapının yarısından ya da 10 cm'den çok giden hareketli gövde sabit cisimlerin ve karoların
-    // içinden geçemez. Ragdoll'un kolu gibi, gövdesine bağlı olduğu için gerekmeyen parçada kapatılır.
+    // Bir adımda kendisi ya da dönüşüyle bir şekli, iç yarıçapının yarısından ya da 10 cm'den çok giden hareketli gövde
+    // sabit cisimlerin ve karoların içinden geçemez. Ragdoll'un kolu gibi, gövdesine bağlı olduğu için gerekmeyen parçada kapatılır.
     bool sweeps = true;
 };
 
@@ -151,7 +153,7 @@ struct StepStats {
     u32 reused_manifolds;
     u32 points;
     u32 swept_bodies; // hızlı olduğu için süpürülenler
-    u32 lifted_bodies; // merkezi arazinin altına inip yukarı alınanlar
+    u32 lifted_bodies; // merkezi bu adımda araziyi yukarıdan aşağı geçip geri alınanlar
 };
 
 } // namespace wimble::physics

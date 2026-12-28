@@ -64,11 +64,13 @@ public:
 
     // Köşesi (256 x, 256 z) olan karoyu koyar, değiştirir ya da tile null ise kaldırır; WorldDesc::has_tiles ister.
     // Sonraki adımların başında, istek sırasıyla, adımda en çok iki karo uygulanır. Karonun belleği, kaldırıldığı ya da
-    // değiştirildiği adım bitene kadar yaşamalı. x ve z'si 16'nın katı kadar uzak iki karo birlikte duramaz: yeri
-    // başkası tutuyorsa false döner, önce o kaldırılmalı.
+    // değiştirildiği adım bitene kadar yaşamalı, bittiğini is_tile_used söyler. x ve z'si 16'nın katı kadar uzak iki
+    // karo birlikte duramaz: yeri başkası tutuyorsa false döner, önce o kaldırılmalı.
     //
     // Karo gelince üstündeki uyuyanlar uyanır. Kaldırılınca üstündekiler yerinde bekler, hızları saklanır.
     bool set_tile(i32 x, i32 z, const Tile* tile);
+    // Karo bir yerde duruyor ya da konmayı bekliyor mu. Değilse belleği bırakılabilir.
+    [[nodiscard]] bool is_tile_used(const Tile* tile) const;
     // Uygulanmış karolardan, temasın gördüğü yüzeyin yüksekliği. Karosu ya da arazisi olmayan yerde ve delikte eksi
     // sonsuz.
     [[nodiscard]] f32 terrain_height(f64 x, f64 z) const;
@@ -265,9 +267,9 @@ private:
     template <class Query>
     void cast_all(const Query* queries, Hit* hits, u32 count) const;
     [[nodiscard]] f32 smallest_inner_radius(u32 body) const;
-    [[nodiscard]] bool is_fast(u32 body, const Vec3& motion) const;
-    void stop_at_surface(u32 body, const BodyRecord& from, BodyRecord& to) const;
-    [[nodiscard]] bool lift_above_terrain(u32 body, BodyRecord& record) const;
+    [[nodiscard]] bool is_fast(u32 body, const SolverBody& moved) const;
+    void stop_at_surface(u32 body, f32 angle, const BodyRecord& from, BodyRecord& to) const;
+    [[nodiscard]] bool lift_above_terrain(u32 body, const BodyRecord& from, BodyRecord& record) const;
 
     void collect_moved_shapes();
     void push_new_pair(WorkerData& data, u64 key);

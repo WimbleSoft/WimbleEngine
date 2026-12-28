@@ -44,7 +44,17 @@ bool is_unit(const Quat& q) {
     return std::abs(length(q) - 1.0f) <= 0.01f; // NaN'da yanlış
 }
 
+// f32'ye sığmayan konum ağaca NaN sokar, ilgisiz cisimler de aramada görünmez olurdu.
+void check_position(const DVec3& position) {
+    WIMBLE_CHECK(std::isfinite(position.x) && std::isfinite(position.y) && std::isfinite(position.z),
+                 "body position is not finite");
+    WIMBLE_CHECK(std::abs(position.x) <= max_body_position && std::abs(position.y) <= max_body_position &&
+                     std::abs(position.z) <= max_body_position,
+                 "body position is farther than %g m from the origin", max_body_position);
+}
+
 void check_shape(const ShapeDesc& shape) {
+    f32 size = 0.0f;
     if (shape.type == ShapeType::hull) {
         WIMBLE_CHECK(shape.hull != nullptr, "shape has no hull");
         const Hull& hull = *shape.hull;
@@ -52,16 +62,24 @@ void check_shape(const ShapeDesc& shape) {
                          std::isfinite(hull.radius),
                      "hull has no volume: inner radius %g, volume %g", static_cast<f64>(hull.inner_radius),
                      static_cast<f64>(hull.volume));
+        size = hull.radius;
     } else if (shape.type == ShapeType::mesh) {
         WIMBLE_CHECK(shape.mesh != nullptr && shape.mesh->triangle_count != 0, "shape has no triangle mesh");
+        size = shape.mesh->radius;
     } else {
         WIMBLE_CHECK(shape.type != ShapeType::terrain, "terrain comes from a tile, not from a body");
         WIMBLE_CHECK(shape.radius > 0.0f && std::isfinite(shape.radius), "shape radius must be positive: %g",
                      static_cast<f64>(shape.radius));
         WIMBLE_CHECK(shape.type == ShapeType::sphere || (shape.half_height >= 0.0f && std::isfinite(shape.half_height)),
                      "capsule half height must be finite and not negative: %g", static_cast<f64>(shape.half_height));
+        size = shape.type == ShapeType::sphere ? shape.radius : shape.radius + shape.half_height;
     }
+    // Dev şekil çift aramada binlerce karo yerine baktırırdı.
+    WIMBLE_CHECK(size <= max_shape_size, "shape is larger than %g m: %g", static_cast<f64>(max_shape_size),
+                 static_cast<f64>(size));
     WIMBLE_CHECK(is_finite(shape.offset), "shape offset is not finite");
+    WIMBLE_CHECK(length(shape.offset) <= max_shape_size, "shape offset is longer than %g m",
+                 static_cast<f64>(max_shape_size));
     WIMBLE_CHECK(is_unit(shape.rotation), "shape rotation is not a unit quaternion");
     WIMBLE_CHECK(shape.density > 0.0f && std::isfinite(shape.density), "shape density must be positive: %g",
                  static_cast<f64>(shape.density));
@@ -73,8 +91,7 @@ void check_shape(const ShapeDesc& shape) {
 }
 
 void check_body(const BodyDesc& desc) {
-    WIMBLE_CHECK(std::isfinite(desc.position.x) && std::isfinite(desc.position.y) && std::isfinite(desc.position.z),
-                 "body position is not finite");
+    check_position(desc.position);
     WIMBLE_CHECK(is_unit(desc.rotation), "body rotation is not a unit quaternion");
     WIMBLE_CHECK(is_finite(desc.velocity) && is_finite(desc.angular_velocity), "body velocity is not finite");
     WIMBLE_CHECK(desc.shapes != nullptr && desc.shape_count >= 1 && desc.shape_count <= max_shapes_per_body,
@@ -170,6 +187,32 @@ bool has_gyroscopic_torque(const Mat3& inertia) {
     const Vec3 off{inertia.cy.x, inertia.cz.x, inertia.cz.y};
     const f32 norm_square = dot(diagonal, diagonal) + 2.0f * dot(off, off);
     return 2.0f * norm_square > 0.04f * mean * mean;
+}
+
+// Şeklin süpürülen noktası, gövdenin kaydına göre ve onun eksenlerinde.
+Vec3 middle_of(const Shape& shape) {
+    return shape.type == ShapeType::hull ? shape.offset + rotate(shape.rotation, shape.hull->center) : shape.offset;
+}
+
+// Gövdenin ağırlık merkezi şeklin içinde mi. İki şeklin ortak yüzündeki merkez de sayılsın diye 1 mm payla.
+bool covers_center(const Shape& shape) {
+    constexpr f32 slack = 0.001f;
+    const Vec3 center = rotate(conjugate(shape.rotation), -shape.offset);
+    if (shape.type == ShapeType::hull) {
+        for (u32 i = 0; i < shape.hull->face_count; ++i) {
+            if (dot(get_lane(shape.hull->normals, i), center) > shape.hull->offsets[i] + slack) {
+                return false;
+            }
+        }
+        return true;
+    }
+    const f32 half = shape.round.half_height;
+    const f32 along = center.y > half ? half : (center.y < -half ? -half : center.y);
+    return length(Vec3{center.x, center.y - along, center.z}) <= shape.round.radius + slack;
+}
+
+f32 angle_of(const Quat& turn) {
+    return 2.0f * atan2_approx(length(Vec3{turn.x, turn.y, turn.z}), turn.w);
 }
 
 constexpr i32 max_tile = 1 << 20;
@@ -582,8 +625,7 @@ void World::set_velocity(BodyId id, Vec3 linear, Vec3 angular) {
 }
 
 void World::move_body(u32 index, const DVec3& position, const Quat& rotation) {
-    WIMBLE_CHECK(std::isfinite(position.x) && std::isfinite(position.y) && std::isfinite(position.z),
-                 "body position is not finite");
+    check_position(position);
     WIMBLE_CHECK(is_unit(rotation), "body rotation is not a unit quaternion");
     const Body& body = bodies_[index];
     const bool moves = body.type != BodyType::fixed;
@@ -813,6 +855,23 @@ bool World::set_tile(i32 x, i32 z, const Tile* tile) {
     tile_changes_[waiting] = {{x, z}, tile};
     tile_change_count_ += is_waiting ? 0u : 1u;
     return true;
+}
+
+bool World::is_tile_used(const Tile* tile) const {
+    if (tile == nullptr) {
+        return false;
+    }
+    for (const Tile* const placed : tiles_) {
+        if (placed == tile) {
+            return true;
+        }
+    }
+    for (u32 i = 0; i < tile_change_count_; ++i) {
+        if (tile_changes_[i].tile == tile) {
+            return true;
+        }
+    }
+    return false;
 }
 
 f32 World::terrain_height(f64 x, f64 z) const {
@@ -1094,9 +1153,11 @@ void World::update_pairs(u32, u32, u32) {
             workers_[i].new_pair_end = 0;
         }
         new_pair_cursor_.store(0, std::memory_order_relaxed);
+        new_pair_overflow_.store(0, std::memory_order_relaxed);
         find_pairs(0, searched_count_, 0);
-        // Listeye sığmayan çift hangi şeklinse o yeniden aranmalı.
-        for (u32 i = 0; i < searched_count_; ++i) {
+        // Listeye sığmayan çift hangi şeklinse o yeniden aranmalı. İlk taşma yalnızca worker'ların yarım bıraktığı
+        // parçalardan geldiyse şimdi hepsi sığmıştır: beklemeye yazılan, worker sayısına bağlı olmamalı.
+        for (u32 i = 0; i < searched_count_ && new_pair_overflow_.load(std::memory_order_relaxed) != 0; ++i) {
             search_later(shape_list_[i]);
         }
     }
@@ -1427,59 +1488,100 @@ f32 World::smallest_inner_radius(u32 body) const {
     return smallest;
 }
 
-bool World::is_fast(u32 body, const Vec3& motion) const {
-    const f32 square = dot(motion, motion);
+bool World::is_fast(u32 body, const SolverBody& moved) const {
+    const f32 straight = length(moved.delta_position);
+    // Birden çok şekilli gövde dönerken, merkezi dursa da şekilleri yol alır. Tek şeklin ortası ağırlık merkezidir.
+    const u32 first = bodies_[body].first_shape;
+    const f32 angle = shapes_[first].next != no_index ? angle_of(moved.delta_rotation) : 0.0f;
     // Durulmuş sahnede şekillere bakılmaz: milimetreden kısa yol, temas payını geçemez.
-    if (square <= 1e-6f) {
+    if (straight + angle * bodies_[body].radius <= 1e-3f) {
         return false;
+    }
+    f32 arm = 0.0f;
+    for (u32 number = angle > 0.0f ? first : no_index; number != no_index; number = shapes_[number].next) {
+        const f32 distance = length(middle_of(shapes_[number]));
+        arm = distance > arm ? distance : arm;
     }
     const f32 half = 0.5f * smallest_inner_radius(body);
     const f32 limit = half < 0.10f ? half : 0.10f;
-    return square > limit * limit;
+    return straight + angle * arm > limit;
 }
 
 // Her şeklin ortasındaki, iç yarıçapının yarısı kadar küre eski yerinden yenisine süpürülür. Cismin kendisi değil:
 // yerde kayan cisim zemine takılırdı. Cisim yüzeye biraz girmiş durur, hızını sonraki adımın teması alır.
-void World::stop_at_surface(u32 body, const BodyRecord& from, BodyRecord& to) const {
+// angle, adımdaki dönüş.
+void World::stop_at_surface(u32 body, f32 angle, const BodyRecord& from, BodyRecord& to) const {
+    constexpr u32 most_parts = 16;
+    const auto place_at = [&from, &to](f64 fraction) {
+        const f32 after = static_cast<f32>(fraction);
+        const f32 before = 1.0f - after;
+        const Quat& a = from.rotation;
+        const Quat& b = to.rotation;
+        BodyRecord place{};
+        place.position = from.position + (to.position - from.position) * fraction;
+        place.rotation = normalize(Quat{a.x * before + b.x * after, a.y * before + b.y * after,
+                                        a.z * before + b.z * after, a.w * before + b.w * after});
+        return place;
+    };
     // Eklemli cisim durunca bağlı oldukları yoluna devam eder ve eklem o kadar açılır: yalnızca merkezi geçecekse durur.
     const bool has_joints = bodies_[body].first_joint != no_index;
     const f64 core = has_joints ? 0.05 : 0.5;
     f64 fraction = 1.0;
     for (u32 number = bodies_[body].first_shape; number != no_index; number = shapes_[number].next) {
         const Shape& shape = shapes_[number];
-        const Vec3 middle = shape.type == ShapeType::hull
-                                ? shape.offset + rotate(shape.rotation, shape.hull->center)
-                                : shape.offset;
-        const DVec3 start = from.position + rotate(from.rotation, middle);
-        const DVec3 path = to.position + rotate(to.rotation, middle) - start;
-        const f64 distance = length(path);
-        if (!(distance > 1e-6)) {
-            continue;
-        }
-        Caster caster = cast_sphere(start, path * (1.0 / distance), distance,
-                                    core * static_cast<f64>(inner_radius(shape)));
-        caster.shrinks = true;
-        CastResult result;
-        cast_group(&caster, &query_fixed, 1, &result, has_joints ? body : no_index);
-        if (result.body != no_index && result.surface.distance < fraction * distance) {
-            fraction = result.surface.distance / distance;
+        const Vec3 middle = middle_of(shape);
+        const f64 radius = core * static_cast<f64>(inner_radius(shape));
+        // Merkezden uzaktaki şekil yay çizer, süpürme ise düz gider. Yol, yay ile kirişinin arası radius'un dörtte
+        // birini aşmayacak kadar bölünür. Tek şekilli gövdede hep tek parçadır.
+        const f64 wanted = static_cast<f64>(angle) * std::sqrt(static_cast<f64>(length(middle)) / (2.0 * radius));
+        const u32 parts = wanted < most_parts - 1 ? 1 + static_cast<u32>(wanted) : most_parts;
+        const f64 part_size = 1.0 / static_cast<f64>(parts);
+        DVec3 start = from.position + rotate(from.rotation, middle);
+        for (u32 part = 0; part < parts && static_cast<f64>(part) * part_size < fraction; ++part) {
+            const BodyRecord place = part + 1 == parts ? to : place_at(static_cast<f64>(part + 1) * part_size);
+            const DVec3 end = place.position + rotate(place.rotation, middle);
+            const DVec3 path = end - start;
+            const f64 distance = length(path);
+            if (distance > 1e-6) {
+                Caster caster = cast_sphere(start, path * (1.0 / distance), distance, radius);
+                caster.shrinks = true;
+                CastResult result;
+                cast_group(&caster, &query_fixed, 1, &result, has_joints ? body : no_index);
+                if (result.body != no_index) {
+                    const f64 found = (static_cast<f64>(part) + result.surface.distance / distance) * part_size;
+                    fraction = found < fraction ? found : fraction;
+                    break;
+                }
+            }
+            start = end;
         }
     }
     if (fraction < 1.0) {
-        to.position = from.position + (to.position - from.position) * fraction;
-        const f32 after = static_cast<f32>(fraction);
-        const f32 before = 1.0f - after;
-        const Quat& a = from.rotation;
-        const Quat& b = to.rotation;
-        to.rotation = normalize(Quat{a.x * before + b.x * after, a.y * before + b.y * after,
-                                     a.z * before + b.z * after, a.w * before + b.w * after});
+        const BodyRecord stopped = place_at(fraction);
+        to.position = stopped.position;
+        to.rotation = stopped.rotation;
     }
 }
 
-// Arazi tek yüzlüdür: merkezi altına geçen cisim ona bir daha değmez, sonsuza kadar düşerdi.
-bool World::lift_above_terrain(u32 body, BodyRecord& record) const {
+// Son çare, hızlı cismi süpürme zaten durdurur. Arazi tek yüzlüdür: merkezi altına geçen cisim ona bir daha değmez,
+// sonsuza kadar düşerdi. Yalnızca bu adımda yüzeyi yukarıdan geçen alınır: delikten giren ya da altta doğan cisim
+// mağaradadır.
+bool World::lift_above_terrain(u32 body, const BodyRecord& from, BodyRecord& record) const {
     const f64 height = static_cast<f64>(terrain_height(record.position.x, record.position.z));
     if (record.position.y >= height) {
+        return false;
+    }
+    // Deliğin üstünden gelen, yüzeyi değil deliği geçmiştir.
+    const f64 height_before = static_cast<f64>(terrain_height(from.position.x, from.position.z));
+    if (!std::isfinite(height_before) || from.position.y < height_before) {
+        return false;
+    }
+    // Merkezi boşlukta olan halka, ortasından geçen tepenin çevresinde yatabilir.
+    bool is_solid = false;
+    for (u32 number = bodies_[body].first_shape; number != no_index && !is_solid; number = shapes_[number].next) {
+        is_solid = covers_center(shapes_[number]);
+    }
+    if (!is_solid) {
         return false;
     }
     record.position.y = height + static_cast<f64>(smallest_inner_radius(body));
@@ -1516,11 +1618,11 @@ void World::finish_bodies(u32 begin, u32 end, u32 worker) {
         record.velocity = body.velocity;
         record.angular_velocity = body.angular_velocity;
         if (is_dynamic(index)) {
-            if (bodies_[index].sweeps && is_fast(index, body.delta_position)) {
-                stop_at_surface(index, from[index], record);
+            if (bodies_[index].sweeps && is_fast(index, body)) {
+                stop_at_surface(index, angle_of(body.delta_rotation), from[index], record);
                 ++swept;
             }
-            if (tile_count_ != 0 && lift_above_terrain(index, record)) {
+            if (tile_count_ != 0 && lift_above_terrain(index, from[index], record)) {
                 ++lifted;
             }
         }

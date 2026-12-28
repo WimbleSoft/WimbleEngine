@@ -44,7 +44,7 @@ Adım, kendisine verilen `JobSystem` üzerinde çalışır ve bütün worker'lar
 - Temas 20 mm kala kurulur, dinlenme mesafesi her çiftte 0'dır.
 - Yeniden kullanma: göreli hareket `min(20 mm, 0,25 * küçük iç yarıçap)` altındaysa yüzey yeniden hesaplanmaz, yalnızca uzaklığı güncellenir. Temas noktası olmayan çift, göreli hareketi `kayıtlı uzaklık - 20 mm` değerini aşınca yeniden hesaplanır.
 - İç kenar: hazırlama her üçgen kenarı için düz, içbükey, dışbükey ya da açık bilgisini yazar (5 derecenin altı düz). Düz ve içbükey kenarda üçgenin kendi normali kullanılır.
-- Hızlı cisim: adımdaki hareketi `min(0,5 * iç yarıçap, 0,10 m)` değerini aşan, sabit dünyaya karşı süpürülür. Ragdoll'da yalnızca kalça, göğüs ve baş. Merkezi arazinin altında kalan cisim yukarı alınır.
+- Hızlı cisim: adımdaki hareketi, dönüşle en uzak şeklinin aldığı yol dahil, `min(0,5 * iç yarıçap, 0,10 m)` değerini aşan, sabit dünyaya karşı süpürülür. Ragdoll'da yalnızca kalça, göğüs ve baş. Hızlı cisim araziden geçemediği için yukarı alma yalnızca son çaredir: o adımda merkezi araziyi yukarıdan aşağı geçen ve merkezi bir şeklinin içinde olan cisim yüzeye geri konur. Delikten giren ya da arazinin altında doğan cisme dokunulmaz.
 - Araçların birbirine kapanma hızı yaklaşık 50 m/s'yi aşarsa geçiş olabilir, bilinen sınırdır.
 
 ## Dünya

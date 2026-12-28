@@ -204,6 +204,28 @@ TEST_CASE(hull_cook_mass_matches_samples) {
     }
 }
 
+// Eğik kutunun eylemsizliği R I R^T: çarpım terimleri de doğru işaretli olmalı.
+TEST_CASE(hull_cook_tilted_box_has_products_of_inertia) {
+    CookArena scope;
+    const Vec3 half{0.9f, 0.3f, 0.5f};
+    const Mat3 turn = mat3_from_quat(normalize(Quat{0.3f, 0.5f, -0.2f, 0.8f}));
+    std::vector<Vec3> points;
+    for (u32 i = 0; i < 8; ++i) {
+        points.push_back(turn * Vec3{(i & 1) != 0 ? half.x : -half.x, (i & 2) != 0 ? half.y : -half.y,
+                                     (i & 4) != 0 ? half.z : -half.z});
+    }
+    const Hull* hull = cook(scope.arena, points);
+    REQUIRE(hull != nullptr);
+    const Hull box = make_box(half);
+    const Mat3 expected = turn * box.inertia * transpose(turn);
+    REQUIRE_GT(std::abs(expected.cy.x), 0.005f);
+    REQUIRE_GT(std::abs(expected.cz.x), 0.005f);
+    REQUIRE_GT(std::abs(expected.cz.y), 0.005f);
+    REQUIRE_LT(length(hull->inertia.cx - expected.cx), 1e-4f);
+    REQUIRE_LT(length(hull->inertia.cy - expected.cy), 1e-4f);
+    REQUIRE_LT(length(hull->inertia.cz - expected.cz), 1e-4f);
+}
+
 TEST_CASE(hull_cook_rejects_bad_input) {
     CookArena scope;
     Arena& arena = scope.arena;
