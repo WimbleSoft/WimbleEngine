@@ -88,7 +88,7 @@ template <class W> struct Vec3W { W x, y, z; };   // çözücü çekirdekleri W 
 - [x] `simd_transpose_round_trip`; `fma` tek yuvarlamalı (skaler karşılığı `std::fma`).
 - [x] `sin_cos_accuracy`: [-2π, 2π] içinde hata en çok 1e-6. `atan2_approx`: en çok 1e-5 radyan.
 - [x] `quat_integrate_stays_unit`: 10.000 döndürmeden sonra uzunluk 1 ± 1e-5. `mat3_from_quat` ortonormal, 1e-6.
-- [ ] Bütün preset'ler derlenir, var olan testler ve kalabalık özetleri değişmeden geçer.
+- [x] Bütün preset'ler derlenir, var olan testler ve kalabalık özetleri değişmeden geçer.
 
 ### Görev 2: Cisimler, kutular, çift arama, temas (adım 2'nin ilk yarısı)
 
@@ -125,12 +125,12 @@ Hull make_box(Vec3 half_extents);
 
 `step` bu görevde yalnızca hız ilerletme, çift arama, temas ve konum ilerletme yapar; aşamalar henüz `parallel_for` ile yürür.
 
-- [ ] `box_box_faces`: üst üste, 1 mm iç içe iki kutu: 4 nokta, normal ±Y, derinlik 1 mm ± 0,01 mm.
-- [ ] `box_box_edges`: çapraz iki kutu: 1 nokta, kenar normali. `box_box_separated`: 21 mm arayla 0 nokta, 19 mm arayla nokta var.
-- [ ] `sat_matches_brute_force`: 10.000 rastgele kutu çiftinde ayrılma, bütün eksenleri deneyen yavaş sürümle 1e-4 m içinde aynı.
-- [ ] `tree_matches_brute_force`: 2.000 kutu, 100 adım rastgele hareket, çift kümesi kaba kuvvetle aynı.
-- [ ] `capacity_full_returns_invalid`, `bad_shape_checks` (child: sıfır yarı kenar, NaN konum, sıfır quaternion), `stale_id_is_invalid`.
-- [ ] `free_fall`: 2 saniye, alt adımlı formülden en çok 1 mm. `far_from_origin`: 100 km'de aynı düşüş.
+- [x] `box_box_faces`: üst üste, 1 mm iç içe iki kutu: 4 nokta, normal ±Y, derinlik 1 mm ± 0,01 mm.
+- [x] `box_box_edges`: çapraz iki kutu: 1 nokta, kenar normali. `box_box_separated`: 21 mm arayla 0 nokta, 19 mm arayla nokta var.
+- [x] `sat_matches_brute_force`: 10.000 rastgele kutu çiftinde ayrılma, bütün eksenleri deneyen yavaş sürümle 1e-4 m içinde aynı.
+- [x] `tree_matches_brute_force`: 2.000 kutu, 100 adım rastgele hareket, çift kümesi kaba kuvvetle aynı.
+- [x] `capacity_full_returns_invalid`, `bad_shape_checks` (child: sıfır yarı kenar, NaN konum, sıfır quaternion), `stale_id_is_invalid`.
+- [x] `free_fall`: 2 saniye, alt adımlı formülden en çok 1 mm. `far_from_origin`: 100 km'de aynı düşüş.
 
 ### Görev 3: Çözücü, renkler, aşama dağıtıcısı, S1 (adım 2'nin ikinci yarısı)
 

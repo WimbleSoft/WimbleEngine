@@ -5,6 +5,7 @@
 #include "shaders/triangle.vs.dxil.h"
 #include "shaders/triangle.vs.spv.h"
 
+#include <algorithm>
 #include <cstring>
 
 using namespace wimble;
@@ -15,8 +16,8 @@ void require_dxil(const unsigned char* bytes, usize size) {
     REQUIRE_GT(size, 32);
     REQUIRE(std::memcmp(bytes, "DXBC", 4) == 0);
     // İmzasız kapsayıcının özeti sıfırdır, sürücü onu reddeder.
-    const unsigned char no_digest[16] = {};
-    REQUIRE(std::memcmp(bytes + 4, no_digest, sizeof(no_digest)) != 0);
+    // memcmp değil: MSVC 14.52, /arch:AVX2 ile sıfır dizisine karşı memcmp'te hizasız adresi vmovaps ile okuyor.
+    REQUIRE(std::any_of(bytes + 4, bytes + 20, [](unsigned char byte) { return byte != 0; }));
 }
 
 void require_spirv(const unsigned char* bytes, usize size) {

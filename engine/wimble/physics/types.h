@@ -1,0 +1,95 @@
+#pragma once
+
+#include "wimble/core/types.h"
+#include "wimble/math/quat.h"
+#include "wimble/math/vec.h"
+
+// Birimler metre, kilogram, saniye, radyan. Y yukarı.
+namespace wimble::physics {
+
+struct Hull;
+
+inline constexpr f32 step_dt = 1.0f / 60.0f;
+// Temas bu uzaklıkta kurulur, dinlenme mesafesi 0'dır.
+inline constexpr f32 contact_margin = 0.02f;
+inline constexpr u32 max_shapes_per_body = 32;
+inline constexpr u32 no_index = 0xFFFFFFFF;
+
+// generation 0 geçersiz.
+struct BodyId {
+    u32 index = 0;
+    u32 generation = 0;
+};
+
+enum class BodyType : u8 { fixed, kinematic, dynamic };
+enum class ShapeType : u8 { sphere, capsule, hull };
+
+struct Material {
+    f32 friction = 0.6f;
+    f32 restitution = 0.0f;
+    u8 id = 0;
+};
+
+struct ShapeDesc {
+    ShapeType type = ShapeType::hull;
+    Vec3 offset{};
+    Quat rotation{0.0f, 0.0f, 0.0f, 1.0f};
+    f32 radius = 0.0f; // küre ve kapsül
+    f32 half_height = 0.0f; // kapsülün silindir kısmının yarısı, kendi Y ekseninde
+    const Hull* hull = nullptr; // kopyalanmaz, gövde silinene kadar yaşamalı
+    f32 density = 1000.0f;
+    Material material;
+};
+
+struct BodyDesc {
+    BodyType type = BodyType::dynamic;
+    DVec3 position{};
+    Quat rotation{0.0f, 0.0f, 0.0f, 1.0f};
+    // Hareketli gövdede ağırlık merkezinin, kinematik gövdede kökün hızı.
+    Vec3 velocity{};
+    Vec3 angular_velocity{};
+    const ShapeDesc* shapes = nullptr;
+    u32 shape_count = 0;
+    u64 user = 0; // kayıtlarla birlikte okunacak
+    bool debris = false; // uykuyla birlikte okunacak
+};
+
+struct WorldDesc {
+    u32 max_bodies = 32768;
+    u32 max_awake = 4096; // kinematikler dahil
+    u32 max_shapes = 65536;
+    u32 max_pairs = 65536;
+    u32 max_manifolds = 98304;
+    u32 max_joints = 8192; // eklemlerle birlikte okunacak
+    u32 substeps = 4;
+    f32 gravity = 9.81f;
+    bool allow_sleep = true; // uykuyla birlikte okunacak
+};
+
+struct BodyState {
+    DVec3 position; // gövdenin kökü
+    Quat rotation;
+    Vec3 velocity;
+    Vec3 angular_velocity;
+};
+
+// Son adımın ölçümü.
+struct StepStats {
+    u64 total_ns;
+    u64 pairs_ns; // çift arama ve yeni çiftlerin kaydı
+    u64 contacts_ns;
+    u64 motion_ns;
+    u64 tree_ns;
+    u64 serial_ns; // toplamın tek çekirdekte geçen kısmı
+    u32 awake_bodies;
+    u32 moved_shapes; // büyütülmüş kutusundan çıkanlar
+    u32 pairs;
+    u32 new_pairs;
+    u32 ended_pairs;
+    u32 dropped_pairs; // yer olmadığı için, sonraki adımda yeniden aranır
+    u32 manifolds; // temas noktası olan yüzeyler
+    u32 reused_manifolds;
+    u32 points;
+};
+
+} // namespace wimble::physics

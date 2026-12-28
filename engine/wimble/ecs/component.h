@@ -92,7 +92,15 @@ public:
         return value;
     }
 
-    bool operator==(const ComponentMask&) const = default;
+    // default değil: MSVC 14.52, /arch:AVX2 ile boş maskeyle karşılaştırmada hizasız adresi vmovaps ile okuyabilir.
+    [[nodiscard]] bool operator==(const ComponentMask& other) const {
+        for (u32 i = 0; i < word_count; ++i) {
+            if (words_[i] != other.words_[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
 
 private:
     static constexpr u32 word_count = max_components / 64;

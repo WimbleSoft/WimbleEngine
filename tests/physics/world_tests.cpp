@@ -1,0 +1,643 @@
+#include "memory/budget_scope.h"
+#include "memory/no_heap.h"
+#include "physics/physics_support.h"
+#include "support/job_scope.h"
+#include "support/test.h"
+#include "wimble/core/platform.h"
+#include "wimble/physics/mass.h"
+#include "wimble/physics/world.h"
+
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <random>
+#include <vector>
+
+using namespace wimble;
+using namespace wimble::physics;
+
+// --- Kimlikler ve sınırlar ---
+
+TEST_CASE(physics_body_keeps_its_state) {
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    World world;
+    world.init(test::small_world());
+    const Quat rotation = test::rotation_about({0.0f, 1.0f, 0.0f}, 0.5f);
+    const BodyId id = test::add_body(world, box, BodyType::dynamic, {1.0, 2.0, 3.0}, rotation, {4.0f, 5.0f, 6.0f},
+                                     {0.1f, 0.2f, 0.3f});
+    REQUIRE(world.is_valid(id));
+    BodyState state = world.state(id);
+    REQUIRE_EQ(state.position.x, 1.0);
+    REQUIRE_EQ(state.position.y, 2.0);
+    REQUIRE_EQ(state.position.z, 3.0);
+    REQUIRE_LE(std::abs(state.rotation.y - rotation.y), 1e-6f);
+    REQUIRE_EQ(state.velocity.y, 5.0f);
+    REQUIRE_EQ(state.angular_velocity.z, 0.3f);
+    world.set_velocity(id, {-1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 2.0f});
+    state = world.state(id);
+    REQUIRE_EQ(state.velocity.x, -1.0f);
+    REQUIRE_EQ(state.angular_velocity.z, 2.0f);
+}
+
+TEST_CASE(stale_id_is_invalid) {
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    World world;
+    REQUIRE(!world.is_valid({0, 1}));
+    world.init(test::small_world());
+    REQUIRE(!world.is_valid({}));
+    REQUIRE(!world.is_valid({5, 0}));
+    REQUIRE(!world.is_valid({5, 1}));
+    REQUIRE(!world.is_valid({no_index, 1}));
+    const BodyId first = test::add_body(world, box, BodyType::dynamic, {0.0, 0.0, 0.0});
+    REQUIRE(world.is_valid(first));
+    world.destroy_body(first);
+    REQUIRE(!world.is_valid(first));
+    REQUIRE(!world.is_valid({first.index, first.generation + 1}));
+    const BodyId second = test::add_body(world, box, BodyType::fixed, {0.0, 0.0, 0.0});
+    REQUIRE_EQ(second.index, first.index);
+    REQUIRE(world.is_valid(second));
+    REQUIRE(!world.is_valid(first));
+}
+
+TEST_CASE(capacity_full_returns_invalid) {
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 2});
+    const auto fill = [&](const WorldDesc& desc, u32 expected) {
+        World world;
+        world.init(desc);
+        std::vector<BodyId> bodies;
+        for (u32 i = 0; i < expected; ++i) {
+            bodies.push_back(test::add_body(world, box, BodyType::dynamic, {i * 3.0, 0.0, 0.0}));
+            REQUIRE(world.is_valid(bodies.back()));
+        }
+        const u64 before = world.state_hash();
+        const BodyId rejected = test::add_body(world, box, BodyType::dynamic, {0.0, 9.0, 0.0});
+        REQUIRE_EQ(rejected.generation, 0u);
+        REQUIRE(!world.is_valid(rejected));
+        REQUIRE_EQ(world.state_hash(), before);
+        world.step(*jobs);
+        REQUIRE_LT(world.state(bodies[0]).position.y, 0.0);
+
+        world.destroy_body(bodies[1]);
+        const BodyId replacement = test::add_body(world, box, BodyType::dynamic, {0.0, 9.0, 0.0});
+        REQUIRE(world.is_valid(replacement));
+        world.step(*jobs);
+        REQUIRE_EQ(world.stats().awake_bodies, expected);
+        REQUIRE_LT(world.state(replacement).position.y, 9.0);
+    };
+    WorldDesc desc = test::small_world();
+    desc.max_bodies = 4;
+    fill(desc, 4);
+    desc = test::small_world();
+    desc.max_awake = 3;
+    fill(desc, 3);
+    desc = test::small_world();
+    desc.max_shapes = 5;
+    fill(desc, 5);
+}
+
+TEST_CASE(default_world_fits_the_budget) {
+    const test::BudgetScope budget(MemoryTag::physics, 64 * mib);
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 2});
+    World world;
+    world.init({});
+    test::add_body(world, box, BodyType::dynamic, {0.0, 0.0, 0.0});
+    world.step(*jobs);
+    REQUIRE_LE(memory_usage(MemoryTag::physics).peak, 64 * mib);
+    // Aynı nesne yeniden kurulabilir.
+    world.destroy();
+    REQUIRE_EQ(memory_usage(MemoryTag::physics).current, 0u);
+    world.init(test::small_world());
+    REQUIRE(!world.is_valid({0, 1}));
+}
+
+// --- Bozuk tanımlar ---
+
+namespace {
+
+void create_with(const Hull& hull, const DVec3& position, const Quat& rotation) {
+    World world;
+    world.init(test::small_world());
+    test::add_body(world, hull, BodyType::dynamic, position, rotation);
+}
+
+void create_shape(const ShapeDesc& shape, u32 count = 1) {
+    World world;
+    world.init(test::small_world());
+    BodyDesc body;
+    body.shapes = &shape;
+    body.shape_count = count;
+    world.create_body(body);
+}
+
+} // namespace
+
+CHILD_CASE(child_physics_flat_box) {
+    create_with(make_box({1.0f, test::opaque(0.0f), 1.0f}), {}, test::no_rotation);
+}
+
+CHILD_CASE(child_physics_nan_position) {
+    create_with(make_box({1.0f, 1.0f, 1.0f}), {0.0, test::opaque(std::numeric_limits<f64>::quiet_NaN()), 0.0},
+                test::no_rotation);
+}
+
+CHILD_CASE(child_physics_zero_rotation) {
+    create_with(make_box({1.0f, 1.0f, 1.0f}), {}, {0.0f, 0.0f, 0.0f, test::opaque(0.0f)});
+}
+
+CHILD_CASE(child_physics_zero_density) {
+    const Hull box = make_box({1.0f, 1.0f, 1.0f});
+    ShapeDesc shape;
+    shape.hull = &box;
+    shape.density = test::opaque(0.0f);
+    create_shape(shape);
+}
+
+CHILD_CASE(child_physics_no_shapes) {
+    create_shape({}, test::opaque(0u));
+}
+
+CHILD_CASE(child_physics_sphere) {
+    ShapeDesc shape;
+    shape.type = ShapeType::sphere;
+    shape.radius = test::opaque(1.0f);
+    create_shape(shape);
+}
+
+CHILD_CASE(child_physics_destroys_twice) {
+    const Hull box = make_box({1.0f, 1.0f, 1.0f});
+    World world;
+    world.init(test::small_world());
+    const BodyId id = test::add_body(world, box, BodyType::dynamic, {});
+    world.destroy_body(id);
+    world.destroy_body(id);
+}
+
+CHILD_CASE(child_physics_moves_a_fixed_body) {
+    const Hull box = make_box({1.0f, 1.0f, 1.0f});
+    World world;
+    world.init(test::small_world());
+    world.set_velocity(test::add_body(world, box, BodyType::fixed, {}), {1.0f, 0.0f, 0.0f}, {});
+}
+
+TEST_CASE(bad_shape_checks) {
+    test::require_child_stops("child_physics_flat_box", "hull has no volume");
+    test::require_child_stops("child_physics_nan_position", "body position is not finite");
+    test::require_child_stops("child_physics_zero_rotation", "body rotation is not a unit quaternion");
+    test::require_child_stops("child_physics_zero_density", "shape density must be positive");
+    test::require_child_stops("child_physics_no_shapes", "body needs 1 to 32 shapes, got 0");
+    test::require_child_stops("child_physics_sphere", "sphere and capsule bodies are not supported yet");
+    test::require_child_stops("child_physics_destroys_twice", "does not exist");
+    test::require_child_stops("child_physics_moves_a_fixed_body", "cannot have a velocity");
+}
+
+// --- Kütle ---
+
+namespace {
+
+void require_close(f64 value, f64 expected, f64 relative) {
+    REQUIRE_LE(std::abs(value - expected), std::abs(expected) * relative);
+}
+
+} // namespace
+
+TEST_CASE(mass_of_round_shapes) {
+    ShapeDesc sphere;
+    sphere.type = ShapeType::sphere;
+    sphere.radius = 0.5f;
+    const MassProperties ball = shape_mass(sphere);
+    require_close(ball.mass, 523.598776, 1e-5);
+    require_close(ball.inertia.cx.x, 52.3598776, 1e-5);
+
+    // Kapsül, ince dilimlerin toplamıyla karşılaştırılır.
+    ShapeDesc capsule;
+    capsule.type = ShapeType::capsule;
+    capsule.radius = 0.3f;
+    capsule.half_height = 0.6f;
+    f64 mass = 0.0;
+    f64 along = 0.0;
+    f64 across = 0.0;
+    constexpr u32 slices = 20'000;
+    const f64 radius = 0.3;
+    const f64 half = 0.6;
+    const f64 thickness = 2.0 * (half + radius) / slices;
+    for (u32 i = 0; i < slices; ++i) {
+        const f64 y = -(half + radius) + (i + 0.5) * thickness;
+        const f64 past = std::fmax(std::abs(y) - half, 0.0);
+        const f64 square = radius * radius - past * past;
+        const f64 slice = 1000.0 * 3.14159265358979 * square * thickness;
+        mass += slice;
+        along += 0.5 * slice * square;
+        across += slice * (0.25 * square + y * y);
+    }
+    const MassProperties pill = shape_mass(capsule);
+    require_close(pill.mass, mass, 1e-5);
+    require_close(pill.inertia.cy.y, along, 1e-5);
+    require_close(pill.inertia.cx.x, across, 1e-5);
+    require_close(pill.inertia.cz.z, across, 1e-5);
+}
+
+TEST_CASE(mass_of_compound_body) {
+    // Uç uca iki küp, tek uzun kutuyla aynıdır. İkinci küp 90 derece dönük.
+    const Hull cube = make_box({0.5f, 0.5f, 0.5f});
+    const Hull bar = make_box({1.0f, 0.5f, 0.5f});
+    ShapeDesc cubes[2];
+    cubes[0].hull = &cube;
+    cubes[0].offset = {1.0f, 2.0f, 3.0f};
+    cubes[1].hull = &cube;
+    cubes[1].offset = {2.0f, 2.0f, 3.0f};
+    cubes[1].rotation = test::rotation_about({0.0f, 0.0f, 1.0f}, 1.57079633f);
+    ShapeDesc single;
+    single.hull = &bar;
+    single.offset = {1.5f, 2.0f, 3.0f};
+
+    const MassProperties both = body_mass(cubes, 2);
+    const MassProperties whole = body_mass(&single, 1);
+    require_close(both.mass, whole.mass, 1e-6);
+    REQUIRE_LE(length(both.center - Vec3{1.5f, 2.0f, 3.0f}), 1e-5f);
+    require_close(both.inertia.cx.x, whole.inertia.cx.x, 1e-5);
+    require_close(both.inertia.cy.y, whole.inertia.cy.y, 1e-5);
+    require_close(both.inertia.cz.z, whole.inertia.cz.z, 1e-5);
+    REQUIRE_LE(std::abs(both.inertia.cy.x), 0.05f);
+    REQUIRE_LE(std::abs(both.inertia.cz.x), 0.05f);
+    REQUIRE_LE(std::abs(both.inertia.cz.y), 0.05f);
+}
+
+TEST_CASE(dynamic_body_turns_about_its_center_of_mass) {
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    ShapeDesc shapes[2];
+    shapes[0].hull = &box;
+    shapes[1].hull = &box;
+    shapes[1].offset = {2.0f, 0.0f, 0.0f};
+    BodyDesc desc;
+    desc.shapes = shapes;
+    desc.shape_count = 2;
+    desc.angular_velocity = {0.0f, 0.0f, 3.0f};
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    World world;
+    WorldDesc world_desc = test::small_world();
+    world_desc.gravity = 0.0f;
+    world.init(world_desc);
+    const BodyId turning = world.create_body(desc);
+    desc.type = BodyType::kinematic;
+    desc.position = {0.0, 10.0, 0.0};
+    const BodyId driven = world.create_body(desc);
+    for (u32 i = 0; i < 30; ++i) {
+        world.step(*jobs);
+    }
+    // Ağırlık merkezi (1, 0, 0) yerinde kalır, kök onun çevresinde döner.
+    const BodyState state = world.state(turning);
+    const DVec3 center = state.position + rotate(state.rotation, {1.0f, 0.0f, 0.0f});
+    REQUIRE_LE(std::abs(center.x - 1.0), 1e-5);
+    REQUIRE_LE(std::abs(center.y), 1e-5);
+    REQUIRE_GT(std::abs(state.position.y), 0.5);
+    // Kinematik gövde köküne göre döner. Kendi şekilleri birbirine değmez.
+    REQUIRE_EQ(world.state(driven).position.x, 0.0);
+    REQUIRE_EQ(world.state(driven).position.y, 10.0);
+    REQUIRE_EQ(world.stats().pairs, 0u);
+}
+
+// --- Hareket ---
+
+namespace {
+
+void require_free_fall(const DVec3& start) {
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 2});
+    World world;
+    world.init(test::small_world());
+    const BodyId falling = test::add_body(world, box, BodyType::dynamic, start, test::no_rotation, {3.0f, 0.0f, 0.0f});
+    const BodyId driven = test::add_body(world, box, BodyType::kinematic, start + Vec3{0.0f, 0.0f, 50.0f},
+                                         test::no_rotation, {0.0f, 1.0f, 0.0f});
+    const BodyId ground = test::add_body(world, box, BodyType::fixed, start + Vec3{0.0f, 0.0f, -50.0f});
+    for (u32 i = 0; i < 120; ++i) {
+        world.step(*jobs);
+    }
+    // Hız önce, konum sonra ilerler: n alt adımda g h^2 n (n + 1) / 2.
+    const f64 h = 1.0 / 240.0;
+    const f64 fallen = 9.81 * h * h * 480.0 * 481.0 / 2.0;
+    const BodyState state = world.state(falling);
+    REQUIRE_LE(std::abs(state.position.y - (start.y - fallen)), 1e-3);
+    REQUIRE_LE(std::abs(state.position.x - (start.x + 6.0)), 1e-3);
+    REQUIRE_LE(std::abs(state.velocity.y + 19.62f), 1e-3f);
+    REQUIRE_LE(std::abs(world.state(driven).position.y - (start.y + 2.0)), 1e-3);
+    REQUIRE_EQ(world.state(ground).position.y, start.y);
+}
+
+} // namespace
+
+TEST_CASE(free_fall) {
+    require_free_fall({0.0, 100.0, 0.0});
+}
+
+TEST_CASE(far_from_origin) {
+    require_free_fall({100'000.0, 100.0, -100'000.0});
+}
+
+TEST_CASE(physics_speed_is_limited) {
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    World world;
+    world.init(test::small_world());
+    const BodyId id = test::add_body(world, box, BodyType::dynamic, {}, test::no_rotation, {3000.0f, 0.0f, 0.0f},
+                                     {0.0f, 5000.0f, 0.0f});
+    world.step(*jobs);
+    REQUIRE_LE(length(world.state(id).velocity), 400.1f);
+    REQUIRE_LE(length(world.state(id).angular_velocity), 189.0f);
+    REQUIRE_LE(std::abs(length(world.state(id).rotation) - 1.0f), 1e-5f);
+}
+
+// --- Çiftler ve temas ---
+
+namespace {
+
+WorldDesc weightless_world() {
+    WorldDesc desc = test::small_world();
+    desc.gravity = 0.0f;
+    return desc;
+}
+
+} // namespace
+
+TEST_CASE(world_finds_and_drops_contacts) {
+    const Hull ground = make_box({10.0f, 0.5f, 10.0f});
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 2});
+    // Uzakta da aynı: kutular dışarı yuvarlanır, temas 32 bitlik farkla hesaplanır.
+    for (const f64 far_x : {0.0, 100'000.0}) {
+        World world;
+        world.init(weightless_world());
+        // İki sabit gövde birbiriyle eşleşmez.
+        test::add_body(world, ground, BodyType::fixed, {far_x, 0.0, 0.0});
+        test::add_body(world, ground, BodyType::fixed, {far_x, -0.5, 0.0});
+        const BodyId id = test::add_body(world, box, BodyType::dynamic, {far_x, 1.015, 0.0});
+        world.step(*jobs);
+        REQUIRE_EQ(world.stats().pairs, 1u);
+        REQUIRE_EQ(world.stats().new_pairs, 1u);
+        REQUIRE_EQ(world.stats().manifolds, 1u);
+        REQUIRE_EQ(world.stats().points, 4u);
+        REQUIRE_EQ(world.stats().reused_manifolds, 0u);
+        world.step(*jobs);
+        REQUIRE_EQ(world.stats().new_pairs, 0u);
+        REQUIRE_EQ(world.stats().reused_manifolds, 1u);
+
+        // Uzaklaşınca çift silinir, dönünce yeniden kurulur.
+        world.set_velocity(id, {0.0f, 6.0f, 0.0f}, {});
+        u32 ended = 0;
+        for (u32 i = 0; i < 20; ++i) {
+            world.step(*jobs);
+            ended += world.stats().ended_pairs;
+        }
+        REQUIRE_EQ(ended, 1u);
+        REQUIRE_EQ(world.stats().pairs, 0u);
+        world.set_velocity(id, {0.0f, -6.0f, 0.0f}, {});
+        for (u32 i = 0; i < 20; ++i) {
+            world.step(*jobs);
+        }
+        world.set_velocity(id, {}, {});
+        world.step(*jobs);
+        REQUIRE_EQ(world.stats().pairs, 1u);
+        REQUIRE_EQ(world.stats().manifolds, 1u);
+
+        world.destroy_body(id);
+        REQUIRE_EQ(world.contacts().count(), 0u);
+        world.step(*jobs);
+        REQUIRE_EQ(world.stats().pairs, 0u);
+    }
+}
+
+TEST_CASE(late_fixed_body_meets_resting_body) {
+    // Yeni sabit gövde, kutusundan çıkmayan cisimle de eşleşmeli.
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    World world;
+    world.init(weightless_world());
+    test::add_body(world, box, BodyType::dynamic, {0.0, 1.0, 0.0});
+    test::add_body(world, box, BodyType::kinematic, {1.0, 0.0, 0.0});
+    world.step(*jobs);
+    world.step(*jobs);
+    const u32 before = world.stats().pairs;
+    test::add_body(world, box, BodyType::fixed, {0.0, 0.0, 0.0});
+    world.step(*jobs);
+    REQUIRE_EQ(world.stats().pairs, before + 1);
+    REQUIRE_GE(world.stats().manifolds, 1u);
+}
+
+TEST_CASE(dropped_pairs_come_back) {
+    // Birbirine giren dört cisim altı çift ister, dört yer var.
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 2});
+    WorldDesc desc = weightless_world();
+    desc.max_pairs = 4;
+    World world;
+    world.init(desc);
+    BodyId bodies[4];
+    for (u32 i = 0; i < 4; ++i) {
+        bodies[i] = test::add_body(world, box, BodyType::dynamic, {i * 0.1, 0.0, 0.0});
+    }
+    for (u32 i = 0; i < 3; ++i) {
+        world.step(*jobs);
+        REQUIRE_EQ(world.stats().pairs, 4u);
+        REQUIRE_EQ(world.stats().dropped_pairs, 2u);
+    }
+    world.destroy_body(bodies[0]);
+    world.step(*jobs);
+    REQUIRE_EQ(world.stats().pairs, 3u);
+    REQUIRE_EQ(world.stats().dropped_pairs, 0u);
+}
+
+TEST_CASE(fixed_pairs_come_first_when_full) {
+    const Hull ground = make_box({10.0f, 0.5f, 10.0f});
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 2});
+    WorldDesc desc = weightless_world();
+    desc.max_pairs = 4;
+    World world;
+    world.init(desc);
+    for (u32 i = 0; i < 4; ++i) {
+        test::add_body(world, box, BodyType::dynamic, {i * 0.1, 1.0, 0.0});
+    }
+    const BodyId floor = test::add_body(world, ground, BodyType::fixed, {});
+    world.step(*jobs);
+    REQUIRE_EQ(world.stats().dropped_pairs, 6u);
+    for (u32 i = 0; i < world.contacts().end(); ++i) {
+        const ContactPair& pair = world.contacts().pair(i);
+        REQUIRE(pair.body_a == floor.index || pair.body_b == floor.index);
+    }
+}
+
+// --- Aynılık ve bellek ---
+
+namespace {
+
+u64 mix_bytes(u64 hash, const void* data, usize bytes) {
+    const u8* const source = static_cast<const u8*>(data);
+    for (usize i = 0; i < bytes; ++i) {
+        hash = (hash ^ source[i]) * 0x100000001B3;
+    }
+    return hash;
+}
+
+// Çözücü gelene kadar temas harekete karışmaz, numaraları ve noktaları bu yüzden ayrıca özetlenir.
+u64 contact_hash(const ContactSet& contacts) {
+    u64 hash = 0xCBF29CE484222325;
+    for (u32 i = 0; i < contacts.end(); ++i) {
+        const ContactPair& pair = contacts.pair(i);
+        if (pair.shape_a == no_index) {
+            continue;
+        }
+        const Manifold& manifold = contacts.manifold(pair.manifold);
+        hash = mix_bytes(hash, &i, sizeof(i));
+        hash = mix_bytes(hash, &pair, sizeof(pair));
+        hash = mix_bytes(hash, manifold.points, pair.point_count * sizeof(ManifoldPoint));
+        if (pair.point_count != 0) {
+            hash = mix_bytes(hash, &manifold.normal, sizeof(manifold.normal));
+        }
+    }
+    return hash;
+}
+
+// Yavaş derlemelerde daha az cisim, aynı sıklıkta.
+constexpr u32 swarm_size = test::slow_divisor == 1 ? 300 : 90;
+constexpr f32 swarm_spread = test::slow_divisor == 1 ? 4.0f : 2.7f;
+
+// Havada dönen, birbirinin içinden geçen kutular ve bir zemin.
+struct Swarm {
+    Swarm() {
+        std::mt19937 random(41);
+        for (Hull& hull : hulls) {
+            const f32 x = test::random_between(random, 0.2f, 0.6f);
+            const f32 y = test::random_between(random, 0.2f, 0.6f);
+            const f32 z = test::random_between(random, 0.2f, 0.6f);
+            hull = make_box({x, y, z});
+        }
+        ground = make_box({20.0f, 0.5f, 20.0f});
+    }
+
+    void fill(World& world, u32 count) const {
+        std::mt19937 random(42);
+        test::add_body(world, ground, BodyType::fixed, {0.0, -4.0, 0.0});
+        for (u32 i = 0; i < count; ++i) {
+            const Vec3 place = test::random_vec3(random) * swarm_spread;
+            const Quat rotation = test::random_rotation(random);
+            const Vec3 velocity = test::random_vec3(random) * 4.0f;
+            const Vec3 spin = test::random_vec3(random) * 5.0f;
+            test::add_body(world, hulls[i % 8], i % 20 == 0 ? BodyType::kinematic : BodyType::dynamic,
+                           DVec3{} + place, rotation, velocity, spin);
+        }
+    }
+
+    Hull hulls[8];
+    Hull ground;
+};
+
+struct SwarmResult {
+    u64 state;
+    u64 contacts;
+    u32 most_manifolds;
+    u32 ended;
+    u32 dropped;
+};
+
+SwarmResult run_swarm(const Swarm& swarm, u32 worker_count, const WorldDesc& desc) {
+    test::JobScope jobs(JobSystemDesc{.worker_count = worker_count});
+    World world;
+    world.init(desc);
+    swarm.fill(world, swarm_size);
+    SwarmResult result{0, 0, 0, 0, 0};
+    for (u32 i = 0; i < 40; ++i) {
+        if (i == 20) {
+            // Aradan silinen ve eklenen cisimler numaraları karıştırır.
+            for (u32 index = 10; index < 40; ++index) {
+                world.destroy_body({index, 1});
+            }
+            for (u32 j = 0; j < 20; ++j) {
+                test::add_body(world, swarm.hulls[j % 8], BodyType::dynamic, {j * 0.2, 0.0, 0.0});
+            }
+        }
+        world.step(*jobs);
+        result.contacts = (result.contacts ^ contact_hash(world.contacts())) * 0x100000001B3;
+        result.most_manifolds =
+            world.stats().manifolds > result.most_manifolds ? world.stats().manifolds : result.most_manifolds;
+        result.ended += world.stats().ended_pairs;
+        result.dropped += world.stats().dropped_pairs;
+    }
+    result.state = world.state_hash();
+    test::progress();
+    return result;
+}
+
+void require_same_for_any_workers(const WorldDesc& desc, bool drops) {
+    const Swarm swarm;
+    const SwarmResult expected = run_swarm(swarm, 1, desc);
+    REQUIRE_GT(expected.most_manifolds, drops ? 5u : 50u);
+    REQUIRE_EQ(expected.dropped != 0, drops);
+    if (!drops) {
+        REQUIRE_GT(expected.ended, 50u);
+    }
+    for (const u32 worker_count : {2u, 7u, 32u}) {
+        const SwarmResult result = run_swarm(swarm, worker_count, desc);
+        REQUIRE_EQ(result.state, expected.state);
+        REQUIRE_EQ(result.contacts, expected.contacts);
+        REQUIRE_EQ(result.dropped, expected.dropped);
+    }
+}
+
+} // namespace
+
+TEST_CASE(physics_same_hash_any_workers) {
+    require_same_for_any_workers(test::small_world(), false);
+}
+
+TEST_CASE(physics_same_hash_when_pairs_overflow) {
+    WorldDesc desc = test::small_world();
+    desc.max_pairs = 100;
+    require_same_for_any_workers(desc, true);
+}
+
+TEST_CASE(physics_same_contacts_when_the_new_pair_list_overflows) {
+    // 120 cismin 7.140 çifti, 100 çiftlik dünyanın 4.224 yerlik geçici listesine de sığmaz.
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    WorldDesc desc = weightless_world();
+    desc.max_pairs = 100;
+    u64 expected = 0;
+    for (const u32 worker_count : {1u, 2u, 7u, 32u}) {
+        test::JobScope jobs(JobSystemDesc{.worker_count = worker_count});
+        World world;
+        world.init(desc);
+        for (u32 i = 0; i < 120; ++i) {
+            test::add_body(world, box, BodyType::dynamic, {i * 0.001, 0.0, 0.0});
+        }
+        u64 hash = 0;
+        for (u32 i = 0; i < 3; ++i) {
+            world.step(*jobs);
+            REQUIRE_EQ(world.stats().pairs, 100u);
+            REQUIRE_GT(world.stats().dropped_pairs, 1000u);
+            hash = (hash ^ contact_hash(world.contacts())) * 0x100000001B3;
+        }
+        if (worker_count == 1) {
+            expected = hash;
+        }
+        REQUIRE_EQ(hash, expected);
+    }
+}
+
+TEST_CASE(physics_step_allocates_nothing) {
+    const Swarm swarm;
+    test::JobScope jobs(JobSystemDesc{.worker_count = 4});
+    World world;
+    world.init(test::small_world());
+    swarm.fill(world, 100);
+    for (u32 i = 0; i < 10; ++i) {
+        world.step(*jobs);
+    }
+    const u64 commits = platform::vm_commit_call_count();
+    test::require_no_heap([&] {
+        for (u32 i = 0; i < 300; ++i) {
+            world.step(*jobs);
+        }
+        return world.stats().awake_bodies == 100;
+    });
+    REQUIRE_EQ(platform::vm_commit_call_count(), commits);
+}
