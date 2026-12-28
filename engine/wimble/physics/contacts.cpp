@@ -2,13 +2,28 @@
 
 #include "wimble/math/mat3.h"
 #include "wimble/physics/hull.h"
+#include "wimble/physics/lanes.h"
 
 #include <bit>
+#include <cmath>
+#include <cstddef>
 
 namespace wimble::physics {
 
-void ContactSet::init(Arena& arena, u32 max_pairs, u32 max_manifolds, u32 max_bodies) {
+namespace {
+
+// Çözücünün belleği yüzey sınırının tamamına göre ayrılsaydı bütçenin üçte birini alırdı. Sıkışık bir yığında gövde
+// başına üç-beş yüzey düşer.
+constexpr u32 solved_manifolds_per_body = 8;
+
+// Yüzeyin normali bundan çok dönünce eski sürtünme impulsu yeni düzlemde anlamsızdır.
+constexpr f32 same_plane_cosine = 0.9f;
+
+} // namespace
+
+void ContactSet::init(Arena& arena, u32 max_pairs, u32 max_manifolds, u32 max_bodies, u32 max_awake) {
     WIMBLE_CHECK(max_pairs != 0 && max_pairs <= (1u << 28), "pair limit %u is out of range", max_pairs);
+    WIMBLE_CHECK(max_awake != 0 && max_awake <= (1u << 20), "awake body limit %u is out of range", max_awake);
     pairs_ = require_array<ContactPair>(arena, max_pairs);
     links_ = require_array<Links>(arena, max_pairs);
     manifolds_ = require_array<Manifold>(arena, max_manifolds);
@@ -28,6 +43,20 @@ void ContactSet::init(Arena& arena, u32 max_pairs, u32 max_manifolds, u32 max_bo
     }
     key_mask_ = slots - 1;
     key_shift_ = 64 - static_cast<u32>(std::countr_zero(slots));
+
+    body_colors_ = require_array<u32>(arena, max_bodies);
+    for (u32 i = 0; i < max_bodies; ++i) {
+        body_colors_[i] = 0;
+    }
+    const u32 solved = max_awake * solved_manifolds_per_body;
+    batch_capacity_ = ((solved < max_manifolds ? solved : max_manifolds) + 7) / 8 + color_count;
+    for (u32 color = 0; color < color_count; ++color) {
+        // Bir renkteki her yüzeyin en az bir hareketli gövdesi vardır ve o gövde bu renkte bir kez geçer.
+        color_lists_[color] = require_array<u32>(arena, color == overflow_color ? batch_capacity_ : max_awake);
+        color_sizes_[color] = 0;
+    }
+    batch_count_ = 0;
+    bouncy_count_ = 0;
 }
 
 u32 ContactSet::find_slot(u64 key) const {
@@ -96,6 +125,17 @@ u32 ContactSet::add(u64 key, const Shape* shapes) {
     pair.radius_b = shapes[b].radius;
     pair.manifold = manifold_pool_.take();
 
+    const Material& material_a = shapes[a].material;
+    const Material& material_b = shapes[b].material;
+    Manifold& manifold = manifolds_[pair.manifold];
+    manifold = {};
+    manifold.friction = std::sqrt(material_a.friction * material_b.friction);
+    manifold.restitution =
+        material_a.restitution > material_b.restitution ? material_a.restitution : material_b.restitution;
+    manifold.body_a = pair.body_a;
+    manifold.body_b = pair.body_b;
+    manifold.slot = no_index;
+
     keys_[slot] = key;
     values_[slot] = index;
     link(index, 0, pair.body_a);
@@ -108,6 +148,9 @@ void ContactSet::remove(u32 index) {
     WIMBLE_ASSERT(pair.shape_a != no_index);
     unlink(index, 0, pair.body_a);
     unlink(index, 1, pair.body_b);
+    if (manifolds_[pair.manifold].slot != no_index) {
+        stop_solving(pair.manifold);
+    }
     manifold_pool_.give_back(pair.manifold);
     pair_pool_.give_back(index);
 
@@ -130,6 +173,119 @@ void ContactSet::remove_all_of(u32 body) {
     while (body_links_[body] != no_index) {
         remove(body_links_[body] / 2);
     }
+}
+
+bool ContactSet::start_solving(u32 manifold, bool a_is_dynamic, bool b_is_dynamic) {
+    Manifold& target = manifolds_[manifold];
+    WIMBLE_ASSERT(target.slot == no_index && (a_is_dynamic || b_is_dynamic));
+    // Hareketli olmayan gövdenin maskesi hep 0'dır.
+    const u32 free_colors = ~(body_colors_[target.body_a] | body_colors_[target.body_b]);
+    // Sabit cisimle olanlar üstten doldurur: son çözülen, itilemeyen cismin teması olur.
+    u32 color = overflow_color;
+    if (free_colors != 0) {
+        color = a_is_dynamic && b_is_dynamic ? static_cast<u32>(std::countr_zero(free_colors)) + 1
+                                             : 32 - static_cast<u32>(std::countl_zero(free_colors));
+    }
+
+    const u32 place = color_sizes_[color];
+    if (color == overflow_color || place % 8 == 0) {
+        if (batch_count_ == batch_capacity_) {
+            return false;
+        }
+        ++batch_count_;
+    }
+    color_lists_[color][place] = manifold;
+    ++color_sizes_[color];
+    target.slot = (color << slot_shift) | place;
+    if (color != overflow_color) {
+        const u32 bit = 1u << (color - 1);
+        body_colors_[target.body_a] |= a_is_dynamic ? bit : 0u;
+        body_colors_[target.body_b] |= b_is_dynamic ? bit : 0u;
+    }
+    bouncy_count_ += target.restitution > 0.0f ? 1u : 0u;
+    return true;
+}
+
+void ContactSet::stop_solving(u32 manifold) {
+    Manifold& target = manifolds_[manifold];
+    WIMBLE_ASSERT(target.slot != no_index);
+    const u32 color = target.slot >> slot_shift;
+    const u32 place = target.slot & ((1u << slot_shift) - 1);
+
+    // Boşalan yere listenin sonuncusu gelir, öbür gruplar değişmez.
+    const u32 last = --color_sizes_[color];
+    const u32 moved = color_lists_[color][last];
+    color_lists_[color][place] = moved;
+    manifolds_[moved].slot = target.slot;
+    target.slot = no_index;
+    if (color == overflow_color || last % 8 == 0) {
+        --batch_count_;
+    }
+    if (color != overflow_color) {
+        const u32 bit = 1u << (color - 1);
+        body_colors_[target.body_a] &= ~bit;
+        body_colors_[target.body_b] &= ~bit;
+    }
+    bouncy_count_ -= target.restitution > 0.0f ? 1u : 0u;
+}
+
+u32 find_still_pairs(const ContactPair* pairs, u32 lanes, const BodyRecord* records) {
+    static_assert(offsetof(ContactPair, position) == 4 * sizeof(f32));
+    static_assert(offsetof(ContactPair, rotation) == 7 * sizeof(f32));
+    static_assert(offsetof(ContactPair, allowed_motion) == 11 * sizeof(f32));
+    static_assert(offsetof(ContactPair, radius_b) == 13 * sizeof(f32));
+    static_assert(offsetof(BodyRecord, rotation) == 6 * sizeof(f32));
+    static constexpr ContactPair no_pair{};
+
+    const ContactPair* sources[8];
+    const BodyRecord* a[8];
+    const BodyRecord* b[8];
+    alignas(simd_alignment) f32 offsets[3][8];
+    for (u32 lane = 0; lane < 8; ++lane) {
+        const ContactPair& pair = ((lanes >> lane) & 1) != 0 ? pairs[lane] : no_pair;
+        sources[lane] = &pair;
+        a[lane] = &records[pair.body_a];
+        b[lane] = &records[pair.body_b];
+        const Vec3 offset = to_vec3(b[lane]->position - a[lane]->position);
+        offsets[0][lane] = offset.x;
+        offsets[1][lane] = offset.y;
+        offsets[2][lane] = offset.z;
+    }
+
+    using W = f32x8;
+    W low[8];
+    load_rows(low, [&](u32 lane) { return as_floats(*sources[lane]); });
+    W high[8];
+    load_rows(high, [&](u32 lane) { return as_floats(*sources[lane]) + 8; });
+    W pose_a[8];
+    load_rows(pose_a, [&](u32 lane) { return as_floats(*a[lane]) + 4; });
+    W pose_b[8];
+    load_rows(pose_b, [&](u32 lane) { return as_floats(*b[lane]) + 4; });
+
+    // conjugate(p) * q
+    const auto relative = [](const QuatW<W>& p, const QuatW<W>& q) -> QuatW<W> {
+        return {fma(p.z, q.y, fnma(p.y, q.z, fnma(p.x, q.w, p.w * q.x))),
+                fnma(p.z, q.x, fnma(p.y, q.w, fma(p.x, q.z, p.w * q.y))),
+                fnma(p.z, q.w, fma(p.y, q.x, fnma(p.x, q.y, p.w * q.z))),
+                fma(p.z, q.z, fma(p.y, q.y, fma(p.x, q.x, p.w * q.w)))};
+    };
+    const QuatW<W> turn_a{pose_a[2], pose_a[3], pose_a[4], pose_a[5]};
+    const QuatW<W> rotation = relative(turn_a, {pose_b[2], pose_b[3], pose_b[4], pose_b[5]});
+
+    // rotate(conjugate(turn_a), offset)
+    const Vec3W<W> axis{turn_a.x, turn_a.y, turn_a.z};
+    const Vec3W<W> offset{load_aligned<W>(offsets[0]), load_aligned<W>(offsets[1]), load_aligned<W>(offsets[2])};
+    const Vec3W<W> half = cross(axis, offset);
+    const Vec3W<W> twice = half + half;
+    const Vec3W<W> position = subtract_scaled(offset, twice, turn_a.w) + cross(axis, twice);
+
+    // refresh_contact'teki ölçü.
+    const QuatW<W> change = relative({low[7], high[0], high[1], high[2]}, rotation);
+    const Vec3W<W> turned{change.x, change.y, change.z};
+    const Vec3W<W> moved = position - Vec3W<W>{low[4], low[5], low[6]};
+    const W spin = sqrt(dot(turned, turned));
+    const W motion = fma(spin + spin, high[5], sqrt(dot(moved, moved)));
+    return bits(less_equal(motion, high[3])) & lanes;
 }
 
 bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a, const BodyRecord& b,
@@ -172,11 +328,18 @@ bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a,
         old_impulses[i] = manifold.points[i].normal_impulse;
     }
     pair.point_count = static_cast<u8>(contact.point_count);
+    manifold.point_count = contact.point_count;
     if (contact.point_count == 0) {
         return false;
     }
 
-    manifold.normal = rotate(shape_a.rotation, contact.normal);
+    const Vec3 normal = rotate(shape_a.rotation, contact.normal);
+    if (old_count == 0 || dot(manifold.normal, normal) < same_plane_cosine) {
+        manifold.friction_impulse[0] = 0.0f;
+        manifold.friction_impulse[1] = 0.0f;
+        manifold.twist_impulse = 0.0f;
+    }
+    manifold.normal = normal;
     for (u32 i = 0; i < contact.point_count; ++i) {
         const HullContactPoint& from = contact.points[i];
         ManifoldPoint& to = manifold.points[i];
@@ -190,11 +353,6 @@ bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a,
                 to.normal_impulse = old_impulses[j];
             }
         }
-    }
-    if (old_count == 0) {
-        manifold.friction_impulse[0] = 0.0f;
-        manifold.friction_impulse[1] = 0.0f;
-        manifold.twist_impulse = 0.0f;
     }
     return false;
 }

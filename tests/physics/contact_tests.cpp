@@ -36,7 +36,7 @@ BodyRecord at(const DVec3& position, const Quat& rotation = test::no_rotation) {
 struct OnePair {
     OnePair(const Hull& a, const Hull& b) : shapes{make_shape(a, 0), make_shape(b, 1)} {
         REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 1 * mib}));
-        contacts.init(arena, 4, 4, 2);
+        contacts.init(arena, 4, 4, 2, 2);
         REQUIRE_EQ(contacts.add(pair_key(0, 1), shapes), 0u);
     }
     ContactPair& pair() { return contacts.pair(0); }
@@ -63,7 +63,7 @@ TEST_CASE(contact_set_matches_reference) {
     Arena arena;
     REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 1 * mib}));
     ContactSet contacts;
-    contacts.init(arena, capacity, capacity, shape_count / 2);
+    contacts.init(arena, capacity, capacity, shape_count / 2, shape_count / 2);
 
     std::mt19937 random(31);
     std::map<u64, u32> reference;

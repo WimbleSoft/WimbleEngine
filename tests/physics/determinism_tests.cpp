@@ -1,0 +1,73 @@
+#include "memory/no_heap.h"
+#include "physics/scenes.h"
+#include "support/job_scope.h"
+#include "support/test.h"
+#include "wimble/core/platform.h"
+#include "wimble/physics/testing.h"
+#include "wimble/physics/world.h"
+
+using namespace wimble;
+using namespace wimble::physics;
+
+namespace {
+
+// Yavaş derlemelerde S1'in dokuzda biri.
+constexpr u32 pyramid_count = test::slow_divisor == 1 ? 36 : 4;
+
+u64 run_pyramids(JobSystem& jobs, u32 steps, bool reference) {
+    World world;
+    world.init(samples::physics::pyramid_world());
+    if (reference) {
+        WorldTesting::use_reference_solver(world);
+    }
+    samples::physics::build_pyramids(world, pyramid_count, 10);
+    for (u32 i = 0; i < steps; ++i) {
+        world.step(jobs);
+        if (i % 10 == 0) {
+            test::progress();
+        }
+    }
+    REQUIRE_EQ(world.stats().awake_bodies, pyramid_count * 55);
+    REQUIRE_GT(world.stats().manifolds, pyramid_count * 55);
+    REQUIRE_EQ(world.stats().dropped_manifolds, 0u);
+    return world.state_hash();
+}
+
+} // namespace
+
+TEST_CASE(wide_matches_ref) {
+    constexpr u32 steps = 120 / test::slow_divisor;
+    test::JobScope jobs(JobSystemDesc{.worker_count = 8});
+    REQUIRE_EQ(run_pyramids(*jobs, steps, true), run_pyramids(*jobs, steps, false));
+}
+
+TEST_CASE(same_hash_any_workers) {
+    constexpr u32 steps = 600 / test::slow_divisor;
+    u64 expected = 0;
+    for (const u32 worker_count : {1u, 2u, 7u, 32u}) {
+        test::JobScope jobs(JobSystemDesc{.worker_count = worker_count});
+        const u64 hash = run_pyramids(*jobs, steps, false);
+        if (worker_count == 1) {
+            expected = hash;
+        }
+        REQUIRE_EQ(hash, expected);
+    }
+}
+
+TEST_CASE(pyramid_step_allocates_nothing) {
+    test::JobScope jobs(JobSystemDesc{.worker_count = 4});
+    World world;
+    world.init(samples::physics::pyramid_world());
+    samples::physics::build_pyramids(world, 4, 10);
+    for (u32 i = 0; i < 10; ++i) {
+        world.step(*jobs);
+    }
+    const u64 commits = platform::vm_commit_call_count();
+    test::require_no_heap([&] {
+        for (u32 i = 0; i < 300 / test::slow_divisor; ++i) {
+            world.step(*jobs);
+        }
+        return world.stats().manifolds != 0;
+    });
+    REQUIRE_EQ(platform::vm_commit_call_count(), commits);
+}

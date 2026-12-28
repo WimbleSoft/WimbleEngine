@@ -70,6 +70,14 @@ public:
             words_[i].store(0, std::memory_order_relaxed);
         }
     }
+    // [0, end) içindekileri target'a taşır, target'ın eskileri silinir. Yalnızca tek thread'den.
+    void move_to(AtomicBits& target, u32 end) {
+        for (usize i = 0; i < words_for(end); ++i) {
+            target.words_[i].store(words_[i].load(std::memory_order_relaxed), std::memory_order_relaxed);
+            words_[i].store(0, std::memory_order_relaxed);
+        }
+    }
+    // visit içinde yalnızca gezilen bit değiştirilebilir.
     template <class F>
     void for_each(u32 end, const F& visit) const {
         for (usize i = 0; i < words_for(end); ++i) {

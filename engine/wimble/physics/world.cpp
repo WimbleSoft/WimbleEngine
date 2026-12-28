@@ -20,11 +20,8 @@ constexpr u32 new_pair_block = 64;
 constexpr u64 no_key = ~u64{0};
 
 constexpr u32 find_grain = 16;
-constexpr u32 pair_grain = 64;
-constexpr u32 body_grain = 64;
+constexpr u32 pair_blocks_per_part = 8;
 
-constexpr f32 max_speed = 400.0f;
-constexpr f32 max_substep_angle = 0.785398163f; // 45 derece
 constexpr f32 min_box_margin = 0.02f;
 constexpr f32 max_box_margin = 0.10f;
 
@@ -90,9 +87,14 @@ Aabb grow_box(const Aabb& box, f32 radius, const Vec3& velocity) {
     return result;
 }
 
-Vec3 limit_length(const Vec3& v, f32 limit) {
-    const f32 square = dot(v, v);
-    return square > limit * limit ? v * (limit / std::sqrt(square)) : v;
+// Asal eylemsizlikler yaklaşık %20'den farklı mı. Özdeğer aranmaz: iki uçtakinin farkı, ortalaması çıkarılmış
+// tensörün normunun 1,22 ile 1,41 katı arasındadır.
+bool has_gyroscopic_torque(const Mat3& inertia) {
+    const f32 mean = (inertia.cx.x + inertia.cy.y + inertia.cz.z) / 3.0f;
+    const Vec3 diagonal{inertia.cx.x - mean, inertia.cy.y - mean, inertia.cz.z - mean};
+    const Vec3 off{inertia.cy.x, inertia.cz.x, inertia.cz.y};
+    const f32 norm_square = dot(diagonal, diagonal) + 2.0f * dot(off, off);
+    return 2.0f * norm_square > 0.04f * mean * mean;
 }
 
 } // namespace
@@ -125,9 +127,20 @@ void World::init(const WorldDesc& desc) {
     shape_pool_.init(memory_, desc.max_shapes);
     awake_bodies_ = require_array<u32>(memory_, desc.max_awake);
     awake_count_ = 0;
-    solver_bodies_ = require_array<SolverBody>(memory_, static_cast<usize>(desc.max_awake) + 1);
+    solver_index_ = require_array<u32>(memory_, desc.max_bodies);
+    for (u32 i = 0; i < desc.max_bodies; ++i) {
+        solver_index_[i] = 0;
+    }
+
+    // 0. gövde ve son sekizlinin boş yuvaları.
+    const usize solver_bodies = static_cast<usize>(desc.max_awake) + 8;
+    solver_bodies_ = require_array<SolverBody>(memory_, solver_bodies);
     solver_bodies_[0] = {};
     solver_bodies_[0].delta_rotation.w = 1.0f;
+    inertias_ = require_array<BodyInertia>(memory_, solver_bodies);
+    inertias_[0] = {};
+    gyroscopic_inertias_ = require_array<WorldInertia>(memory_, desc.max_awake);
+    gyroscopic_lanes_ = require_array<u8>(memory_, solver_bodies / 8);
 
     static_tree_.init(memory_, desc.max_shapes);
     moving_tree_.init(memory_, desc.max_shapes);
@@ -135,9 +148,17 @@ void World::init(const WorldDesc& desc) {
     moving_tree_dirty_ = false;
     moved_since_build_ = 0;
 
-    contacts_.init(memory_, desc.max_pairs, desc.max_manifolds, desc.max_bodies);
+    contacts_.init(memory_, desc.max_pairs, desc.max_manifolds, desc.max_bodies, desc.max_awake);
+    const usize batch_bytes = contacts_.batch_capacity() * sizeof(ContactBatch<f32x8>);
+    batches_ = memory_.alloc(batch_bytes, alignof(ContactBatch<f32x8>));
+    check_memory(batches_ != nullptr, MemoryTag::physics, batch_bytes);
+    // Alt adımda iki gövde aşaması ve en çok üç tur renk, dışında çift, temas, hazırlama, sekme ve bitirme.
+    runner_.init(memory_, 16 + 2 * ContactSet::color_count + desc.substeps * (2 + 3 * ContactSet::color_count));
+
     moved_.init(memory_, desc.max_shapes);
+    searched_.init(memory_, desc.max_shapes);
     ended_.init(memory_, desc.max_pairs);
+    changed_.init(memory_, desc.max_pairs);
     shape_list_ = require_array<u32>(memory_, desc.max_shapes);
     // Her worker'ın son parçası yarım kalabilir, max_pairs yine de sığsın.
     new_pair_capacity_ =
@@ -169,7 +190,7 @@ BodyId World::create_body(const BodyDesc& desc) {
     Body& body = bodies_[index];
     ++body.generation;
     body.type = desc.type;
-    body.awake_index = no_index;
+    body.gyroscopic = false;
     body.first_shape = no_index;
     body.inverse_mass = 0.0f;
     body.center = {};
@@ -187,6 +208,7 @@ BodyId World::create_body(const BodyDesc& desc) {
         body.inverse_inertia[3] = inverse.cy.x;
         body.inverse_inertia[4] = inverse.cz.x;
         body.inverse_inertia[5] = inverse.cz.y;
+        body.gyroscopic = has_gyroscopic_torque(mass.inertia);
     }
 
     BodyRecord record{};
@@ -195,10 +217,11 @@ BodyId World::create_body(const BodyDesc& desc) {
     if (moves) {
         record.velocity = desc.velocity;
         record.angular_velocity = desc.angular_velocity;
-        body.awake_index = awake_count_;
         awake_bodies_[awake_count_++] = index;
+        solver_index_[index] = awake_count_;
         moving_tree_dirty_ = true;
     } else {
+        solver_index_[index] = 0;
         static_tree_dirty_ = true;
     }
     for (BodyRecord* const copy : records_) {
@@ -239,9 +262,10 @@ void World::destroy_body(BodyId id) {
     if (body.type == BodyType::fixed) {
         static_tree_dirty_ = true;
     } else {
+        const u32 place = solver_index_[id.index];
         const u32 last = awake_bodies_[--awake_count_];
-        awake_bodies_[body.awake_index] = last;
-        bodies_[last].awake_index = body.awake_index;
+        awake_bodies_[place - 1] = last;
+        solver_index_[last] = place;
         moving_tree_dirty_ = true;
     }
     ++body.generation;
@@ -294,20 +318,12 @@ u64 World::state_hash() const {
 
 // --- Adım ---
 
-void World::run(JobSystem& jobs, u32 count, u32 grain, RangeFunction function) {
-    const u64 start = platform::now_ns();
-    jobs.parallel_for(count, grain, [this, function](usize begin, usize end, u32 worker) {
-        (this->*function)(begin, end, worker);
-    });
-    parallel_ns_ += platform::now_ns() - start;
-}
-
 void World::step(JobSystem& jobs) {
     WIMBLE_CHECK(bodies_ != nullptr, "physics world is not initialized");
     const u64 start = platform::now_ns();
     stats_ = {};
-    parallel_ns_ = 0;
-    for (u32 i = 0; i < JobSystem::max_workers; ++i) {
+    worker_count_ = jobs.worker_count();
+    for (u32 i = 0; i < worker_count_; ++i) {
         workers_[i] = {};
     }
 
@@ -317,15 +333,38 @@ void World::step(JobSystem& jobs) {
     if (moving_tree_dirty_) {
         build_moving_tree();
     }
-    const u64 trees_built = platform::now_ns();
-    update_pairs(jobs);
-    const u64 pairs_done = platform::now_ns();
-    update_contacts(jobs);
-    const u64 contacts_done = platform::now_ns();
-    move_bodies(jobs);
-    const u64 motion_done = platform::now_ns();
+    collect_moved_shapes();
 
-    for (u32 i = 0; i < JobSystem::max_workers; ++i) {
+    solver_ = {records(),
+               bodies_,
+               awake_bodies_,
+               awake_count_,
+               desc_.gravity,
+               substep_dt_,
+               solver_bodies_,
+               inertias_,
+               gyroscopic_inertias_,
+               gyroscopic_lanes_};
+    // İki hareketli arasında 30 Hz, itilemeyen cisimle 60 Hz.
+    contact_sources_ = {records(),
+                        inertias_,
+                        solver_index_,
+                        make_softness(30.0f, 10.0f, substep_dt_),
+                        make_softness(60.0f, 5.0f, substep_dt_),
+                        1.0f / substep_dt_};
+
+    // Buradan sonraki aşamaları update_pairs ve update_colors ekler.
+    runner_.begin(worker_count_);
+    runner_.set_phase(phase_pairs);
+    runner_.add(&World::stage<&World::find_pairs>, this, searched_count_, find_grain);
+    runner_.set_phase(phase_new_pairs);
+    runner_.add(&World::stage<&World::update_pairs>, this, 1, 1);
+    const u64 stages_start = platform::now_ns();
+    runner_.run(jobs);
+    const u64 stages_done = platform::now_ns();
+    current_ = (current_ + 1) % 3;
+
+    for (u32 i = 0; i < worker_count_; ++i) {
         stats_.moved_shapes += workers_[i].moved_shapes;
         stats_.manifolds += workers_[i].manifolds;
         stats_.reused_manifolds += workers_[i].reused_manifolds;
@@ -344,12 +383,16 @@ void World::step(JobSystem& jobs) {
 
     stats_.awake_bodies = awake_count_;
     stats_.pairs = contacts_.count();
-    stats_.pairs_ns = pairs_done - trees_built;
-    stats_.contacts_ns = contacts_done - pairs_done;
-    stats_.motion_ns = motion_done - contacts_done;
-    stats_.tree_ns = (trees_built - start) + (end - motion_done);
+    stats_.tree_ns = (stages_start - start) + (end - stages_done);
+    stats_.pairs_ns = runner_.phase_ns(phase_pairs) + runner_.phase_ns(phase_new_pairs);
+    stats_.contacts_ns = runner_.phase_ns(phase_contacts);
+    stats_.colors_ns = runner_.phase_ns(phase_colors);
+    stats_.prepare_ns = runner_.phase_ns(phase_prepare);
+    stats_.solve_ns = runner_.phase_ns(phase_solve);
+    stats_.finish_ns = runner_.phase_ns(phase_finish);
     stats_.total_ns = end - start;
-    stats_.serial_ns = stats_.total_ns - parallel_ns_;
+    stats_.serial_ns = stats_.tree_ns + runner_.phase_ns(phase_new_pairs) + stats_.colors_ns;
+    stats_.yields = runner_.yields();
 }
 
 // --- Ağaçlar ---
@@ -415,19 +458,29 @@ void World::push_new_pair(WorkerData& data, u64 key) {
     new_pairs_[data.new_pair_next++] = key;
 }
 
-void World::find_pairs(usize begin, usize end, u32 worker) {
+// Bu adımın listesi baştan alınır: moved_ aynı adımın sonunda yeniden dolar.
+void World::collect_moved_shapes() {
+    const u32 end = shape_pool_.end();
+    moved_.move_to(searched_, end);
+    searched_count_ = 0;
+    searched_.for_each(end, [this](u32 number) { shape_list_[searched_count_++] = number; });
+    new_pair_cursor_.store(0, std::memory_order_relaxed);
+    new_pair_overflow_.store(0, std::memory_order_relaxed);
+}
+
+void World::find_pairs(u32 begin, u32 end, u32 worker) {
     WorkerData& data = workers_[worker];
-    for (usize i = begin; i < end; ++i) {
+    for (u32 i = begin; i < end; ++i) {
         const u32 number = shape_list_[i];
         const u32 body = shapes_[number].body;
-        const bool is_dynamic = bodies_[body].type == BodyType::dynamic;
+        const bool moves_freely = is_dynamic(body);
         const auto visit = [&](u32 other) {
             const u32 other_body = shapes_[other].body;
-            if (other_body == body || (!is_dynamic && bodies_[other_body].type != BodyType::dynamic)) {
+            if (other_body == body || (!moves_freely && !is_dynamic(other_body))) {
                 return;
             }
             // İkisi de aranıyorsa çifti küçük numaralı yazar.
-            if (other < number && moved_.test(other)) {
+            if (other < number && searched_.test(other)) {
                 return;
             }
             const u64 key = pair_key(number, other);
@@ -436,34 +489,28 @@ void World::find_pairs(usize begin, usize end, u32 worker) {
             }
         };
         moving_tree_.query(fat_boxes_[number], visit);
-        if (is_dynamic) {
+        if (moves_freely) {
             static_tree_.query(fat_boxes_[number], visit);
         }
     }
 }
 
-void World::update_pairs(JobSystem& jobs) {
-    u32 searched = 0;
-    moved_.for_each(shape_pool_.end(), [&](u32 number) { shape_list_[searched++] = number; });
-    if (searched == 0) {
-        return;
-    }
-
-    new_pair_cursor_.store(0, std::memory_order_relaxed);
-    new_pair_overflow_.store(0, std::memory_order_relaxed);
-    run(jobs, searched, find_grain, &World::find_pairs);
-    const bool overflowed = new_pair_overflow_.load(std::memory_order_relaxed) != 0;
-    if (overflowed) {
+void World::update_pairs(u32, u32, u32) {
+    if (new_pair_overflow_.load(std::memory_order_relaxed) != 0) {
         // Hangi çiftlerin sığdığı zamanlamaya bağlı kaldı. Tek çekirdekte, sabit sırayla yeniden.
-        for (u32 i = 0; i < JobSystem::max_workers; ++i) {
+        for (u32 i = 0; i < worker_count_; ++i) {
             workers_[i].new_pair_next = 0;
             workers_[i].new_pair_end = 0;
         }
         new_pair_cursor_.store(0, std::memory_order_relaxed);
-        find_pairs(0, searched, 0);
+        find_pairs(0, searched_count_, 0);
+        // Listeye sığmayan çift hangi şeklinse o yeniden aranmalı.
+        for (u32 i = 0; i < searched_count_; ++i) {
+            moved_.set(shape_list_[i]);
+        }
     }
 
-    for (u32 i = 0; i < JobSystem::max_workers; ++i) {
+    for (u32 i = 0; i < worker_count_; ++i) {
         for (u32 slot = workers_[i].new_pair_next; slot < workers_[i].new_pair_end; ++slot) {
             new_pairs_[slot] = no_key;
         }
@@ -476,14 +523,15 @@ void World::update_pairs(JobSystem& jobs) {
             new_pairs_[count++] = new_pairs_[i];
         }
     }
-    // Listeye sığmayan çift hangi şeklinse o yeniden aranmalı, taşmada hepsinin işareti kalır.
-    if (!overflowed) {
-        moved_.clear(shape_pool_.end());
-    }
     if (count != 0) {
         sort_keys(new_pairs_, sort_scratch_, count, 0);
         add_new_pairs(count);
     }
+
+    runner_.set_phase(phase_contacts);
+    runner_.add(&World::stage<&World::collide_pairs>, this, (contacts_.end() + 7) / 8, pair_blocks_per_part);
+    runner_.set_phase(phase_colors);
+    runner_.add(&World::stage<&World::update_colors>, this, 1, 1);
 }
 
 void World::add_new_pairs(u32 count) {
@@ -496,8 +544,7 @@ void World::add_new_pairs(u32 count) {
             const u32 first = static_cast<u32>(key >> 32);
             const u32 second = static_cast<u32>(key);
             if (scarce) {
-                const bool both_dynamic = bodies_[shapes_[first].body].type == BodyType::dynamic &&
-                                          bodies_[shapes_[second].body].type == BodyType::dynamic;
+                const bool both_dynamic = is_dynamic(shapes_[first].body) && is_dynamic(shapes_[second].body);
                 if (both_dynamic != (pass == 1)) {
                     continue;
                 }
@@ -514,81 +561,60 @@ void World::add_new_pairs(u32 count) {
 
 // --- Temas ---
 
-void World::collide_pairs(usize begin, usize end, u32 worker) {
+void World::collide_pairs(u32 begin, u32 end, u32 worker) {
     WorkerData& data = workers_[worker];
     const BodyRecord* const from = records();
-    for (usize i = begin; i < end; ++i) {
-        const u32 index = static_cast<u32>(i);
-        ContactPair& pair = contacts_.pair(index);
-        if (pair.shape_a == no_index) {
+    const u32 pair_end = contacts_.end();
+    for (u32 block = begin; block < end; ++block) {
+        const u32 first = block * 8;
+        u32 alive = 0;
+        for (u32 lane = 0; lane < 8 && first + lane < pair_end; ++lane) {
+            const ContactPair& pair = contacts_.pair(first + lane);
+            if (pair.shape_a == no_index) {
+                continue;
+            }
+            // Kutusu değişmemiş iki şekil hâlâ değiyordur. Durulmuş sahnede kutulara hiç bakılmaz.
+            if (searched_count_ != 0 && (searched_.test(pair.shape_a) || searched_.test(pair.shape_b)) &&
+                !overlaps(fat_boxes_[pair.shape_a], fat_boxes_[pair.shape_b])) {
+                ended_.set(first + lane);
+                continue;
+            }
+            alive |= 1u << lane;
+        }
+        if (alive == 0) {
             continue;
         }
-        if (!overlaps(fat_boxes_[pair.shape_a], fat_boxes_[pair.shape_b])) {
-            ended_.set(index);
-            continue;
+
+        const u32 still = find_still_pairs(contacts_.pairs() + first, alive, from);
+        for (u32 lane = 0; lane < 8; ++lane) {
+            if (((alive >> lane) & 1) == 0) {
+                continue;
+            }
+            ContactPair& pair = contacts_.pair(first + lane);
+            bool reused = ((still >> lane) & 1) != 0;
+            if (!reused) {
+                Manifold& manifold = contacts_.manifold(pair.manifold);
+                reused = refresh_contact(pair, manifold, from[pair.body_a], from[pair.body_b], shapes_);
+                if ((pair.point_count != 0) != (manifold.slot != no_index)) {
+                    changed_.set(first + lane);
+                }
+            }
+            if (pair.point_count != 0) {
+                ++data.manifolds;
+                data.reused_manifolds += reused ? 1u : 0u;
+                data.points += pair.point_count;
+            }
         }
-        const bool reused =
-            refresh_contact(pair, contacts_.manifold(pair.manifold), from[pair.body_a], from[pair.body_b], shapes_);
-        if (pair.point_count != 0) {
-            ++data.manifolds;
-            data.reused_manifolds += reused ? 1u : 0u;
-            data.points += pair.point_count;
-        }
     }
 }
 
-void World::update_contacts(JobSystem& jobs) {
-    const u32 end = contacts_.end();
-    run(jobs, end, pair_grain, &World::collide_pairs);
-    ended_.for_each(end, [this](u32 index) {
-        contacts_.remove(index);
-        ++stats_.ended_pairs;
-    });
-    if (stats_.ended_pairs != 0) {
-        ended_.clear(end);
-    }
-}
+// --- Sonucun yazılması ---
 
-// --- Hareket ---
-
-void World::begin_bodies(usize begin, usize end, u32) {
-    const BodyRecord* const from = records();
-    for (usize i = begin; i < end; ++i) {
-        const u32 index = awake_bodies_[i];
-        const BodyRecord& record = from[index];
-        SolverBody& body = solver_bodies_[i + 1];
-        body.velocity = record.velocity;
-        body.angular_velocity = record.angular_velocity;
-        body.delta_position = {};
-        body.flags = bodies_[index].type == BodyType::dynamic ? SolverBody::has_gravity : 0u;
-        body.delta_rotation = {0.0f, 0.0f, 0.0f, 1.0f};
-    }
-}
-
-void World::integrate_velocities(usize begin, usize end, u32) {
-    const f32 fall = desc_.gravity * substep_dt_;
-    const f32 max_spin = max_substep_angle / substep_dt_;
-    for (usize i = begin; i < end; ++i) {
-        SolverBody& body = solver_bodies_[i + 1];
-        body.velocity.y -= (body.flags & SolverBody::has_gravity) != 0 ? fall : 0.0f;
-        body.velocity = limit_length(body.velocity, max_speed);
-        body.angular_velocity = limit_length(body.angular_velocity, max_spin);
-    }
-}
-
-void World::integrate_positions(usize begin, usize end, u32) {
-    for (usize i = begin; i < end; ++i) {
-        SolverBody& body = solver_bodies_[i + 1];
-        body.delta_position = body.delta_position + body.velocity * substep_dt_;
-        body.delta_rotation = integrate(body.delta_rotation, body.angular_velocity, substep_dt_);
-    }
-}
-
-void World::finish_bodies(usize begin, usize end, u32 worker) {
+void World::finish_bodies(u32 begin, u32 end, u32 worker) {
     const BodyRecord* const from = records();
     BodyRecord* const to = records_[(current_ + 1) % 3];
     u32 moved = 0;
-    for (usize i = begin; i < end; ++i) {
+    for (u32 i = begin; i < end; ++i) {
         const u32 index = awake_bodies_[i];
         const SolverBody& body = solver_bodies_[i + 1];
         BodyRecord& record = to[index];
@@ -607,16 +633,6 @@ void World::finish_bodies(usize begin, usize end, u32 worker) {
         }
     }
     workers_[worker].moved_shapes += moved;
-}
-
-void World::move_bodies(JobSystem& jobs) {
-    run(jobs, awake_count_, body_grain, &World::begin_bodies);
-    for (u32 i = 0; i < desc_.substeps; ++i) {
-        run(jobs, awake_count_, body_grain, &World::integrate_velocities);
-        run(jobs, awake_count_, body_grain, &World::integrate_positions);
-    }
-    run(jobs, awake_count_, body_grain, &World::finish_bodies);
-    current_ = (current_ + 1) % 3;
 }
 
 } // namespace wimble::physics

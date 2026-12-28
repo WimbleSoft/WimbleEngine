@@ -52,6 +52,8 @@ void wait_on_address(std::atomic<u32>& address, u32 expected);
 [[nodiscard]] bool wait_on_address_for(std::atomic<u32>& address, u32 expected, u64 timeout_ns);
 void wake_one(std::atomic<u32>& address);
 void wake_all(std::atomic<u32>& address);
+// Uyumadan dönerek bekleyen thread, çekirdeğini bekleyen başka bir thread varsa ona bırakır.
+void yield_thread();
 
 // --- Saat ---
 

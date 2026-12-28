@@ -135,6 +135,10 @@ void wake_all(std::atomic<u32>& address) {
     WakeByAddressAll(&address);
 }
 
+void yield_thread() {
+    (void)SwitchToThread();
+}
+
 u64 now_ns() {
     static const u64 frequency = [] {
         LARGE_INTEGER value;

@@ -148,17 +148,17 @@ namespace samples::physics { void build_pyramids(World&, u32 pyramids, u32 base)
 template <class W> void solve_contacts(ContactBatch<W>*, SolverBody*, u32 begin, u32 end, bool use_bias);
 ```
 
-- [ ] `stages_run_each_part_once`: 10.000 rastgele aşama listesi, boş aşamalar dahil, 1, 2, 7, 32 worker. `stress`'te de.
-- [ ] `stage_overhead` ölçümü: 170 boş aşama, 7 worker, 50 µs altı (ölçüm, test değil).
-- [ ] `friction_slope`: 0,5 sürtünme; 25,5 derecede 10 s'de 1 cm'den az, 35 derecede 2 s'de 3,22 m ± %2.
-- [ ] `box_stack_10` ve `pyramid_55`: 30 s, tepe yatayda en çok 1 cm. `rest_gap`: -2 mm ile +0,5 mm.
-- [ ] `heavy_on_light`: 1.500 kg, dört adet 10 kg üstünde, 2 cm'den az gömülme, 2 s'de durulma.
-- [ ] `momentum`: 200 cisim, 10 s, 10 binde birden az kayma. `spinning_rod`: enerji en çok %1 artar. `restitution`: 1 m'den, 0,5 sekmeyle 25 cm ± 2 cm.
-- [ ] `exact_overlap_is_finite`, `destroy_in_stack_is_clean`.
-- [ ] `colors_are_disjoint`: her adımda, bir renkte hiçbir hareketli gövde iki kez geçmez.
-- [ ] `wide_matches_ref`: S1, 120 adım, `f32x8` ve `f32x8_ref` aynı özet. `same_hash_any_workers`: S1, 600 adım, 1, 2, 7, 32.
-- [ ] `physics_step` ölçümü: S1, 1, 4, 7, 8, 16 worker, A'daki protokol, çekirdek maskesi ve aşama süreleri JSON'da.
-- [ ] **Kapı:** S1, 7 worker, ortalama 0,40 ms ya da altı. Aşarsa Görev 4'e geçilmez, en yavaş aşama düzeltilir.
+- [x] `stages_run_each_part_once`: 10.000 rastgele aşama listesi, boş aşamalar dahil, 1, 2, 7, 32 worker. `stress`'te de.
+- [x] `stage_overhead` ölçümü: 170 boş aşama, 7 worker, 50 µs altı (ölçüm, test değil).
+- [x] `friction_slope`: 0,5 sürtünme; 25,5 derecede 10 s'de 1 cm'den az, 35 derecede 2 s'de 3,22 m ± %2.
+- [x] `box_stack_10` ve `pyramid_55`: 30 s, tepe yatayda en çok 1 cm. `rest_gap`: -2 mm ile +0,5 mm.
+- [x] `heavy_on_light`: 1.500 kg, dört adet 10 kg üstünde, 2 cm'den az gömülme, 2 s'de durulma.
+- [x] `momentum`: 200 cisim, 10 s, 10 binde birden az kayma. `spinning_rod`: enerji en çok %1 artar. `restitution`: 1 m'den, 0,5 sekmeyle 22-27 cm (yaklaşma hızı adımın başından alındığı için elle hesap 22,6 cm).
+- [x] `exact_overlap_is_finite`, `destroy_in_stack_is_clean`.
+- [x] `colors_are_disjoint`: her adımda, bir renkte hiçbir hareketli gövde iki kez geçmez.
+- [x] `wide_matches_ref`: S1, 120 adım, `f32x8` ve `f32x8_ref` aynı özet. `same_hash_any_workers`: S1, 600 adım, 1, 2, 7, 32.
+- [x] `physics_step` ölçümü: S1, 1, 4, 7, 8, 16 worker, A'daki protokol, çekirdek maskesi ve aşama süreleri JSON'da.
+- [x] **Kapı:** S1, 7 worker, ortalama 0,40 ms ya da altı. Aşarsa Görev 4'e geçilmez, en yavaş aşama düzeltilir. Ölçülen: 0,17 ms (1 worker 0,86, 4 worker 0,26). Aynı saatte Box3D 0,32, 1,0 ve 0,44 ms.
 
 ### Görev 4: Görüntüleyicide fizik sahnesi (adım 3)
 

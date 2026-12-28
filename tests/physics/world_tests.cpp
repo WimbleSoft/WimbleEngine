@@ -479,7 +479,7 @@ u64 mix_bytes(u64 hash, const void* data, usize bytes) {
     return hash;
 }
 
-// Çözücü gelene kadar temas harekete karışmaz, numaraları ve noktaları bu yüzden ayrıca özetlenir.
+// Numaralar ve noktalar da aynı olmalı: hareketi ancak sonraki adımlarda değiştiren bir fark burada hemen görünür.
 u64 contact_hash(const ContactSet& contacts) {
     u64 hash = 0xCBF29CE484222325;
     for (u32 i = 0; i < contacts.end(); ++i) {
@@ -498,9 +498,10 @@ u64 contact_hash(const ContactSet& contacts) {
     return hash;
 }
 
-// Yavaş derlemelerde daha az cisim, aynı sıklıkta.
+// Yavaş derlemelerde daha az cisim, aynı sıklıkta, ve daha az adım.
 constexpr u32 swarm_size = test::slow_divisor == 1 ? 300 : 90;
 constexpr f32 swarm_spread = test::slow_divisor == 1 ? 4.0f : 2.7f;
+constexpr u32 swarm_steps = test::slow_divisor == 1 ? 40 : 24;
 
 // Havada dönen, birbirinin içinden geçen kutular ve bir zemin.
 struct Swarm {
@@ -546,8 +547,8 @@ SwarmResult run_swarm(const Swarm& swarm, u32 worker_count, const WorldDesc& des
     world.init(desc);
     swarm.fill(world, swarm_size);
     SwarmResult result{0, 0, 0, 0, 0};
-    for (u32 i = 0; i < 40; ++i) {
-        if (i == 20) {
+    for (u32 i = 0; i < swarm_steps; ++i) {
+        if (i == swarm_steps / 2) {
             // Aradan silinen ve eklenen cisimler numaraları karıştırır.
             for (u32 index = 10; index < 40; ++index) {
                 world.destroy_body({index, 1});
@@ -634,7 +635,7 @@ TEST_CASE(physics_step_allocates_nothing) {
     }
     const u64 commits = platform::vm_commit_call_count();
     test::require_no_heap([&] {
-        for (u32 i = 0; i < 300; ++i) {
+        for (u32 i = 0; i < 300 / test::slow_divisor; ++i) {
             world.step(*jobs);
         }
         return world.stats().awake_bodies == 100;

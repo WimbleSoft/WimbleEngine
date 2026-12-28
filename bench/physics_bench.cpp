@@ -1,0 +1,124 @@
+#include "bench.h"
+#include "physics/scenes.h"
+#include "wimble/jobs/job_system.h"
+#include "wimble/memory/arena.h"
+#include "wimble/memory/budget.h"
+#include "wimble/physics/stages.h"
+#include "wimble/physics/world.h"
+
+#include <algorithm>
+#include <functional>
+#include <numeric>
+#include <utility>
+#include <vector>
+
+using namespace wimble;
+using namespace wimble::physics;
+
+namespace {
+
+std::vector<u64> worker_masks(const JobSystem& jobs) {
+    std::vector<u64> masks;
+    for (u32 worker = 0; worker < jobs.worker_count(); ++worker) {
+        masks.push_back(jobs.worker_mask(worker));
+    }
+    return masks;
+}
+
+double mean_of(const std::vector<double>& values) {
+    return std::accumulate(values.begin(), values.end(), 0.0) / static_cast<double>(values.size());
+}
+
+struct TimeField {
+    const char* name;
+    u64 StepStats::*value;
+};
+constexpr TimeField time_fields[] = {
+    {"total", &StepStats::total_ns},       {"tree", &StepStats::tree_ns},     {"pairs", &StepStats::pairs_ns},
+    {"contacts", &StepStats::contacts_ns}, {"prepare", &StepStats::prepare_ns}, {"colors", &StepStats::colors_ns},
+    {"solve", &StepStats::solve_ns},       {"finish", &StepStats::finish_ns}, {"serial", &StepStats::serial_ns},
+};
+constexpr usize time_field_count = std::size(time_fields);
+
+} // namespace
+
+// S1: 36 piramit, 1.980 kutu, uyku kapalı. Bütün turlar bit bit aynı işi yapar, bu yüzden her adımın turlardaki
+// ortancası alınır: bilgisayardaki başka işlerin böldüğü adımlar elenir, sahnenin kendi yavaş adımları kalır.
+WIMBLE_BENCHMARK(physics_step, {.count = 1980}, {.count = 1980, .workers = 4}, {.count = 1980, .workers = 7},
+                 {.count = 1980, .workers = 8}, {.count = 1980, .workers = 16}) {
+    constexpr u32 rounds = 5;
+    constexpr u32 steps = 300;
+
+    JobSystem jobs;
+    jobs.init({.worker_count = state.workers()});
+    std::vector<StepStats> measured(rounds * steps);
+    u64 hash = 0;
+    for (u32 round = 0; round < rounds; ++round) {
+        World world;
+        world.init(samples::physics::pyramid_world());
+        samples::physics::build_pyramids(world, 36, 10);
+        for (u32 step = 0; step < steps; ++step) {
+            world.step(jobs);
+            measured[round * steps + step] = world.stats();
+        }
+        WIMBLE_CHECK(round == 0 || hash == world.state_hash(), "physics_step rounds did not compute the same scene");
+        hash = world.state_hash();
+    }
+
+    // Her adımın ortancası, alan alan.
+    std::vector<double> medians[time_field_count];
+    for (usize field = 0; field < time_field_count; ++field) {
+        for (u32 step = 0; step < steps; ++step) {
+            u64 values[rounds];
+            for (u32 round = 0; round < rounds; ++round) {
+                values[round] = measured[round * steps + step].*time_fields[field].value;
+            }
+            std::sort(values, values + rounds);
+            medians[field].push_back(static_cast<double>(values[rounds / 2]));
+        }
+    }
+
+    std::vector<double> slowest = medians[0];
+    std::sort(slowest.begin(), slowest.end(), std::greater<double>());
+    state.set_field("mean_ms", mean_of(medians[0]) * 1e-6);
+    state.set_field("slowest_1_percent_ms", slowest[steps / 100 - 1] * 1e-6);
+    state.set_field("worst_ms", slowest[0] * 1e-6);
+    for (usize field = 1; field < time_field_count; ++field) {
+        state.set_field(std::string(time_fields[field].name) + "_mean_ms", mean_of(medians[field]) * 1e-6);
+    }
+
+    const StepStats& last = measured.back();
+    double yields = 0.0;
+    for (const StepStats& stats : measured) {
+        yields += static_cast<double>(stats.yields);
+    }
+    state.set_field("pairs", last.pairs);
+    state.set_field("manifolds", last.manifolds);
+    state.set_field("reused_manifolds", last.reused_manifolds);
+    state.set_field("points", last.points);
+    state.set_field("colors", last.colors);
+    state.set_field("overflow_manifolds", last.overflow_manifolds);
+    state.set_field("yields_per_step", yields / static_cast<double>(measured.size()));
+    state.set_samples(std::move(medians[0]), 1);
+    state.set_worker_masks(worker_masks(jobs));
+}
+
+// Bir adımdaki eşitlemenin bedeli: 170 boş aşama. Aşamalar çok parçalıdır, tek parçalılar hiç eşitlenmez.
+WIMBLE_BENCHMARK(physics_stage_overhead, {.count = 170, .workers = 7}) {
+    const u32 stage_count = static_cast<u32>(state.count());
+    JobSystem jobs;
+    jobs.init({.worker_count = state.workers()});
+    Arena arena;
+    check_memory(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 1 * mib}), MemoryTag::tests, 1 * mib);
+    StageRunner runner;
+    runner.init(arena, stage_count);
+    state.measure(1, [&] {
+        runner.begin(jobs.worker_count());
+        for (u32 i = 0; i < stage_count; ++i) {
+            runner.add([](void*, u32, u32, u32) {}, nullptr, jobs.worker_count(), 1);
+        }
+        runner.run(jobs);
+    });
+    state.set_field("all_stages_us", state.result().median_ns * 1e-3);
+    state.set_worker_masks(worker_masks(jobs));
+}

@@ -5,6 +5,9 @@
 #include "wimble/memory/arena.h"
 #include "wimble/physics/body.h"
 #include "wimble/physics/contacts.h"
+#include "wimble/physics/solver_body.h"
+#include "wimble/physics/solver_contact.h"
+#include "wimble/physics/stages.h"
 #include "wimble/physics/storage.h"
 #include "wimble/physics/tree.h"
 #include "wimble/physics/types.h"
@@ -43,7 +46,21 @@ public:
     [[nodiscard]] const ContactSet& contacts() const { return contacts_; }
 
 private:
-    using RangeFunction = void (World::*)(usize begin, usize end, u32 worker);
+    friend struct WorldTesting;
+    struct SolverStages;
+
+    // Aşama sürelerinin toplandığı evreler. new_pairs ve colors yalnızca tek parçalı aşama içerir.
+    enum Phase : u32 {
+        phase_pairs,
+        phase_new_pairs,
+        phase_contacts,
+        phase_colors,
+        phase_prepare,
+        phase_solve,
+        phase_finish,
+        phase_count,
+    };
+    static_assert(phase_count <= StageRunner::max_phases);
 
     struct alignas(64) WorkerData {
         u32 new_pair_next; // new_pairs_ içinde bu worker'a ayrılmış parçanın boş kısmı
@@ -54,30 +71,45 @@ private:
         u32 points;
     };
 
-    void run(JobSystem& jobs, u32 count, u32 grain, RangeFunction function);
+    // Aynı aşamada çözülen ardışık gruplar: ya tek büyük renk ya da birkaç küçük renk. Küçükler tek parçada, renk
+    // sırasıyla çözülür; her biri için bütün worker'ları beklemek çözmekten uzun sürerdi.
+    struct SolverRun {
+        World* world;
+        u32 first_batch;
+        u32 batch_count;
+        u32 first_color;
+        u32 end_color;
+        bool single_part;
+    };
+
+    template <void (World::*Function)(u32 begin, u32 end, u32 worker)>
+    static void stage(void* context, u32 begin, u32 end, u32 worker) {
+        (static_cast<World*>(context)->*Function)(begin, end, worker);
+    }
 
     // Aralıkları worker'lara dağıtılan aşamalar.
-    void find_pairs(usize begin, usize end, u32 worker);
-    void collide_pairs(usize begin, usize end, u32 worker);
-    void begin_bodies(usize begin, usize end, u32 worker);
-    void integrate_velocities(usize begin, usize end, u32 worker);
-    void integrate_positions(usize begin, usize end, u32 worker);
-    void finish_bodies(usize begin, usize end, u32 worker);
+    void find_pairs(u32 begin, u32 end, u32 worker);
+    void collide_pairs(u32 begin, u32 end, u32 worker); // sekizer çiftlik öbekler
+    void finish_bodies(u32 begin, u32 end, u32 worker);
+    // Tek parçalı aşamalar. Sonrakilerin boyu bunların sonucuna bağlıdır, listeye onları kendileri ekler.
+    void update_pairs(u32, u32, u32);
+    void update_colors(u32, u32, u32);
 
-    void update_pairs(JobSystem& jobs);
-    void update_contacts(JobSystem& jobs);
-    void move_bodies(JobSystem& jobs);
+    void collect_moved_shapes();
     void push_new_pair(WorkerData& data, u64 key);
     void add_new_pairs(u32 count);
+    void add_solver_stages();
     void build_static_tree();
     void build_moving_tree();
     [[nodiscard]] Aabb shape_box(const Shape& shape, const BodyRecord& record) const;
+    [[nodiscard]] bool is_dynamic(u32 body) const { return bodies_[body].type == BodyType::dynamic; }
 
     [[nodiscard]] const BodyRecord* records() const { return records_[current_]; }
 
     WorldDesc desc_;
     Arena memory_;
     f32 substep_dt_ = 0.0f;
+    u32 worker_count_ = 0; // bu adımın
     u32 current_ = 0; // son biten adımın kopyası
     BodyRecord* records_[3] = {};
     Body* bodies_ = nullptr;
@@ -85,9 +117,21 @@ private:
     Shape* shapes_ = nullptr;
     Aabb* fat_boxes_ = nullptr; // şekil başına, ağaçtaki kutu
     IndexPool shape_pool_;
-    u32* awake_bodies_ = nullptr; // hareketli ve kinematik, çözücü gövdesi bir fazlasında
+    u32* awake_bodies_ = nullptr; // hareketli ve kinematik
     u32 awake_count_ = 0;
+    u32* solver_index_ = nullptr; // gövde başına: awake_bodies_ içindeki yeri + 1, sabit gövdede 0
+
+    SolverBodies solver_{}; // adım başında doldurulur
     SolverBody* solver_bodies_ = nullptr;
+    BodyInertia* inertias_ = nullptr;
+    WorldInertia* gyroscopic_inertias_ = nullptr;
+    u8* gyroscopic_lanes_ = nullptr;
+    ContactSources contact_sources_{}; // adım başında doldurulur
+    void* batches_ = nullptr; // ContactBatch<f32x8> ya da testte ContactBatch<f32x8_ref>
+    SolverRun runs_[ContactSet::color_count] = {};
+    u32 run_count_ = 0;
+    u32 color_first_batch_[ContactSet::color_count] = {};
+    bool reference_solver_ = false;
 
     BoxTree static_tree_;
     BoxTree moving_tree_;
@@ -96,9 +140,12 @@ private:
     u32 moved_since_build_ = 0;
 
     ContactSet contacts_;
-    AtomicBits moved_; // çifti yeniden aranacak şekiller
+    AtomicBits moved_; // kutusu değişen, sonraki adımda çifti aranacak şekiller
+    AtomicBits searched_; // bu adımda çifti aranan şekiller
     AtomicBits ended_; // kutuları ayrılan çiftler
+    AtomicBits changed_; // yüzeyi doğan ya da kaybolan, çözücüde henüz yer bulamayan çiftler
     u32* shape_list_ = nullptr;
+    u32 searched_count_ = 0;
     u64* new_pairs_ = nullptr;
     u64* sort_scratch_ = nullptr;
     u32 new_pair_capacity_ = 0;
@@ -107,7 +154,7 @@ private:
     std::atomic<u32> new_pair_overflow_{0};
 
     alignas(64) StepStats stats_{};
-    u64 parallel_ns_ = 0;
+    StageRunner runner_;
 };
 
 } // namespace wimble::physics
