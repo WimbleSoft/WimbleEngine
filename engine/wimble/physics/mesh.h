@@ -38,6 +38,7 @@ struct TriangleMesh {
     const MeshTriangle* triangles; // ağacın yaprak sırasında
     const TreeNode* nodes;
 
+    [[nodiscard]] static bool is_owned(u32) { return true; }
     [[nodiscard]] TriangleView view(u32 index) const;
     // visit(üçgenin numarası), kutusu box'a değen her üçgen için, hep aynı sırayla.
     template <class F>
@@ -45,6 +46,9 @@ struct TriangleMesh {
         visit_tree(nodes, level_first, level_count, box, visit);
     }
 };
+
+// corner kenarın bir köşesi, opposite komşu üçgenin kenarda olmayan köşesi.
+[[nodiscard]] MeshEdge classify_edge(const Vec3& normal, const Vec3& across, const Vec3& corner, const Vec3& opposite);
 
 // Üçgenden cisme bakan bir normal o üçgen için geçerli mi. Komşu üçgenin yüzüne düşen normal cismi kenara taktırırdı.
 enum class NormalUse : u8 {

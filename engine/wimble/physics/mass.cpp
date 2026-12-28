@@ -37,6 +37,7 @@ MassProperties shape_mass(const ShapeDesc& shape) {
                    shape.hull->inertia.cz * shape.density};
         break;
     case ShapeType::mesh: // yalnızca sabit gövdede, kütlesi okunmaz
+    case ShapeType::terrain:
         break;
     }
 

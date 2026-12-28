@@ -17,9 +17,10 @@ struct RubbleGeometry {
 // Arena, geometriyi kullanan dünyadan uzun yaşamalı. Sığmazsa WIMBLE_CHECK.
 [[nodiscard]] RubbleGeometry cook_rubble(wimble::Arena& arena);
 
-// S4, arazi yerine düz üçgen zeminle: count taş, 100'er taşlık katlar halinde ortaya düşer ve tek yığın olur. S4'ün
-// kendisi 2.000 taş. Dünya boşsa zemin 0. gövdedir.
-void build_rubble(wimble::physics::World& world, const RubbleGeometry& geometry, wimble::u32 count);
+// S4: count taş, 100'er taşlık katlar halinde ortaya düşer ve tek yığın olur. S4'ün kendisi 2.000 taş. Dünya boşsa
+// zemin 0. gövdedir. valley, cook_valley'in karosuysa zemin gövdesi yerine o konur; dünyanın has_tiles'ı açık olmalı.
+void build_rubble(wimble::physics::World& world, const RubbleGeometry& geometry, wimble::u32 count,
+                  const wimble::physics::Tile* valley = nullptr);
 
 // Yalnızca S4'ün sığacağı kadar bellek, uyku kapalı.
 [[nodiscard]] wimble::physics::WorldDesc rubble_world();

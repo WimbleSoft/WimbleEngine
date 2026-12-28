@@ -13,6 +13,7 @@
 #include "wimble/physics/sort.h"
 #include "wimble/physics/stages.h"
 #include "wimble/physics/storage.h"
+#include "wimble/physics/tiles.h"
 #include "wimble/physics/tree.h"
 #include "wimble/physics/types.h"
 
@@ -56,6 +57,17 @@ public:
     JointId create_joint(const HingeDesc& desc);
     void destroy_joint(JointId id);
     [[nodiscard]] bool is_joint_valid(JointId id) const { return bodies_ != nullptr && joints_.is_valid(id); }
+
+    // Köşesi (256 x, 256 z) olan karoyu koyar, değiştirir ya da tile null ise kaldırır; WorldDesc::has_tiles ister.
+    // Sonraki adımların başında, istek sırasıyla, adımda en çok iki karo uygulanır. Karonun belleği, kaldırıldığı ya da
+    // değiştirildiği adım bitene kadar yaşamalı. x ve z'si 16'nın katı kadar uzak iki karo birlikte duramaz: yeri
+    // başkası tutuyorsa false döner, önce o kaldırılmalı.
+    //
+    // Karo gelince üstündeki uyuyanlar uyanır. Kaldırılınca üstündekiler yerinde bekler, hızları saklanır.
+    bool set_tile(i32 x, i32 z, const Tile* tile);
+    // Uygulanmış karolardan, temasın gördüğü yüzeyin yüksekliği. Karosu ya da arazisi olmayan yerde ve delikte eksi
+    // sonsuz.
+    [[nodiscard]] f32 terrain_height(f64 x, f64 z) const;
 
     // step_dt kadar ilerletir. jobs'un bir worker'ından çağrılır.
     void step(JobSystem& jobs);
@@ -145,6 +157,16 @@ private:
     void choose_sleepers(u32, u32, u32);
     void finish_sleep(u32, u32, u32);
 
+    void apply_tile_changes();
+    [[nodiscard]] bool has_tile(i32 x, i32 z) const;
+    [[nodiscard]] bool has_ground(u32 body) const;
+    [[nodiscard]] bool is_on_new_tile(u32 body) const;
+    void suspend_bodies(u32 begin, u32 end); // uyanıklar listesindeki yerler
+    [[nodiscard]] Aabb box_in_tile(const Aabb& box, u32 slot) const;
+    template <class F>
+    void query_tiles(const Aabb& box, const F& visit) const;
+    [[nodiscard]] bool has_left(const ContactPair& pair) const;
+
     void collect_moved_shapes();
     void push_new_pair(WorkerData& data, u64 key);
     [[nodiscard]] u32 choose_new_pairs(u32 count);
@@ -193,6 +215,26 @@ private:
     Aabb* fat_boxes_ = nullptr; // şekil başına, ağaçtaki kutu
     IndexPool shape_pool_;
     u32 mesh_shape_count_ = 0;
+
+    // Dünyanın çevresinde dönen 16 x 16 tablo. Yuvanın gövde kaydı max_bodies'ten sonradır, konumu karonun köşesi.
+    struct TilePlace {
+        i32 x;
+        i32 z;
+    };
+    struct TileChange {
+        TilePlace place;
+        const Tile* tile;
+    };
+    const Tile* tiles_[tile_slots] = {};
+    TilePlace tile_places_[tile_slots] = {};
+    u32 tile_count_ = 0;
+    TileChange tile_changes_[tile_slots] = {}; // yuva başına en çok bir tane, istek sırasıyla
+    u32 tile_change_count_ = 0;
+    static constexpr u32 tile_changes_per_step = 2;
+    u32 new_tiles_[tile_changes_per_step] = {}; // bu adımda gelenlerin yuvaları
+    u32 new_tile_count_ = 0;
+    ShapeTable all_shapes_{nullptr}; // shapes_ ve karolarınkiler
+
     u32* awake_bodies_ = nullptr; // hareketli ve kinematik
     u32 awake_count_ = 0;
     u32* solver_index_ = nullptr; // gövde başına: awake_bodies_ içindeki yeri + 1, sabit ve uyuyan gövdede 0

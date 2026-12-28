@@ -1,19 +1,17 @@
 #include "wimble/physics/cook/mesh_cook.h"
 
+#include "wimble/physics/cook/tree_cook.h"
 #include "wimble/physics/sort.h"
 #include "wimble/physics/types.h"
 
 #include <bit>
 #include <cmath>
-#include <limits>
 
 namespace wimble::physics {
 
 namespace {
 
 constexpr u32 max_triangles = 1u << 24; // sekizli ağacın sekiz düzeyi
-constexpr f32 flat_cosine = 0.9961947f; // 5 derece
-constexpr f32 folded_cosine = -0.999f;
 constexpr f64 min_sine = 1e-5; // bundan ince üçgenin normali yuvarlamadan ibarettir
 
 bool is_finite(const Vec3& v) {
@@ -41,20 +39,6 @@ Vec3 triangle_normal(const Vec3& a, const Vec3& b, const Vec3& c) {
         return {};
     }
     return {static_cast<f32>(n[0] / size), static_cast<f32>(n[1] / size), static_cast<f32>(n[2] / size)};
-}
-
-struct Bounds {
-    Vec3 lower;
-    Vec3 upper;
-};
-constexpr f32 infinity = std::numeric_limits<f32>::infinity();
-constexpr Bounds empty_bounds{{infinity, infinity, infinity}, {-infinity, -infinity, -infinity}};
-
-void include(Bounds& bounds, const Vec3& p) {
-    bounds.lower = {p.x < bounds.lower.x ? p.x : bounds.lower.x, p.y < bounds.lower.y ? p.y : bounds.lower.y,
-                    p.z < bounds.lower.z ? p.z : bounds.lower.z};
-    bounds.upper = {p.x > bounds.upper.x ? p.x : bounds.upper.x, p.y > bounds.upper.y ? p.y : bounds.upper.y,
-                    p.z > bounds.upper.z ? p.z : bounds.upper.z};
 }
 
 // Aynı yerdeki köşelerin hepsi en küçük numaralısına bağlanır.
@@ -130,19 +114,6 @@ bool connect(Arena& arena, MeshTriangle* triangles, u32 count) {
     return true;
 }
 
-u32 spread(u32 value) {
-    value = (value | (value << 16)) & 0x030000FFu;
-    value = (value | (value << 8)) & 0x0300F00Fu;
-    value = (value | (value << 4)) & 0x030C30C3u;
-    return (value | (value << 2)) & 0x09249249u;
-}
-
-u32 grid_step(f32 value, f32 lower, f32 upper) {
-    const f32 size = upper - lower;
-    const f32 step = size > 0.0f ? (value - lower) / size * 1023.0f : 0.0f;
-    return step > 0.0f ? (step < 1023.0f ? static_cast<u32>(step) : 1023u) : 0u;
-}
-
 Bounds triangle_bounds(const Vec3* vertices, const MeshTriangle& triangle) {
     Bounds bounds = empty_bounds;
     for (const u32 vertex : triangle.vertices) {
@@ -151,48 +122,9 @@ Bounds triangle_bounds(const Vec3* vertices, const MeshTriangle& triangle) {
     return bounds;
 }
 
-void set_bounds(TreeNode& node, u32 lane, const Bounds& bounds) {
-    const f32 values[6] = {bounds.lower.x, bounds.lower.y, bounds.lower.z,
-                           bounds.upper.x, bounds.upper.y, bounds.upper.z};
-    for (u32 axis = 0; axis < 6; ++axis) {
-        node.bounds[axis][lane] = values[axis];
-    }
-}
-
-void build_tree(TriangleMesh& mesh, TreeNode* nodes) {
-    u32 node_count = 0;
-    u32 children = mesh.triangle_count;
-    do {
-        const u32 level = mesh.level_count++;
-        mesh.level_first[level] = node_count;
-        const u32 level_nodes = (children + 7) / 8;
-        for (u32 slot = 0; slot < level_nodes * 8; ++slot) {
-            Bounds bounds = empty_bounds;
-            if (slot < children && level == 0) {
-                bounds = triangle_bounds(mesh.vertices, mesh.triangles[slot]);
-            } else if (slot < children) {
-                const TreeNode& child = nodes[mesh.level_first[level - 1] + slot];
-                for (u32 lane = 0; lane < 8; ++lane) {
-                    include(bounds, {child.bounds[0][lane], child.bounds[1][lane], child.bounds[2][lane]});
-                    include(bounds, {child.bounds[3][lane], child.bounds[4][lane], child.bounds[5][lane]});
-                }
-            }
-            set_bounds(nodes[node_count + slot / 8], slot % 8, bounds);
-        }
-        node_count += level_nodes;
-        children = level_nodes;
-    } while (children != 1);
-}
-
 const TriangleMesh* cook(Arena& arena, const Vec3* vertices, u32 vertex_count, const u32* indices,
                          u32 triangle_count) {
-    u32 node_capacity = 0;
-    u32 level_nodes = triangle_count;
-    do {
-        level_nodes = (level_nodes + 7) / 8;
-        node_capacity += level_nodes;
-    } while (level_nodes != 1);
-
+    const u32 node_capacity = tree_node_count(triangle_count);
     TriangleMesh* mesh = arena.alloc_array<TriangleMesh>(1);
     Vec3* own_vertices = arena.alloc_array<Vec3>(vertex_count);
     MeshTriangle* triangles = arena.alloc_array<MeshTriangle>(triangle_count);
@@ -232,14 +164,8 @@ const TriangleMesh* cook(Arena& arena, const Vec3* vertices, u32 vertex_count, c
         return nullptr;
     }
 
-    // Yakın üçgenler ağaçta yan yana dursun.
     for (u32 i = 0; i < count; ++i) {
-        const Bounds box = triangle_bounds(vertices, unsorted[i]);
-        const Vec3 middle = box.lower * 0.5f + box.upper * 0.5f;
-        const u32 code = spread(grid_step(middle.x, bounds.lower.x, bounds.upper.x)) |
-                         (spread(grid_step(middle.y, bounds.lower.y, bounds.upper.y)) << 1) |
-                         (spread(grid_step(middle.z, bounds.lower.z, bounds.upper.z)) << 2);
-        keys[i] = (static_cast<u64>(code) << 32) | i;
+        keys[i] = leaf_key(triangle_bounds(vertices, unsorted[i]), bounds, i);
     }
     sort_keys(keys, key_scratch, count, 0);
     for (u32 i = 0; i < count; ++i) {
@@ -258,12 +184,8 @@ const TriangleMesh* cook(Arena& arena, const Vec3* vertices, u32 vertex_count, c
             const u32 other_edge = triangle.neighbors[k] % 3;
             const MeshTriangle& other = unsorted[triangle.neighbors[k] / 3];
             triangle.neighbors[k] = places[triangle.neighbors[k] / 3];
-            const f32 cosine = dot(triangle.normal, other.normal);
-            const Vec3 opposite = vertices[other.vertices[(other_edge + 2) % 3]];
-            const bool below = dot(triangle.normal, opposite - vertices[triangle.vertices[k]]) < 0.0f;
-            triangle.edges[k] = cosine > flat_cosine               ? MeshEdge::flat
-                                : below || cosine < folded_cosine ? MeshEdge::convex
-                                                                  : MeshEdge::concave;
+            triangle.edges[k] = classify_edge(triangle.normal, other.normal, vertices[triangle.vertices[k]],
+                                              vertices[other.vertices[(other_edge + 2) % 3]]);
         }
         triangles[i] = triangle;
     }
@@ -288,7 +210,8 @@ const TriangleMesh* cook(Arena& arena, const Vec3* vertices, u32 vertex_count, c
     if (!std::isfinite(mesh->radius) || !is_finite(mesh->bounds_extent)) {
         return nullptr;
     }
-    build_tree(*mesh, nodes);
+    mesh->level_count = build_tree(nodes, mesh->level_first, count,
+                                   [mesh](u32 leaf) { return triangle_bounds(mesh->vertices, mesh->triangles[leaf]); });
     arena.rewind(scratch);
     return mesh;
 }

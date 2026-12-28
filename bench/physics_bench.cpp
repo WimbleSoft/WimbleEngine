@@ -2,9 +2,12 @@
 #include "physics/ragdoll.h"
 #include "physics/rubble.h"
 #include "physics/scenes.h"
+#include "physics/terrain.h"
 #include "wimble/jobs/job_system.h"
 #include "wimble/memory/arena.h"
 #include "wimble/memory/budget.h"
+#include "wimble/physics/cook/tile_cook.h"
+#include "wimble/physics/hull.h"
 #include "wimble/physics/stages.h"
 #include "wimble/physics/world.h"
 
@@ -125,6 +128,40 @@ void measure_scene(bench::State& state, const WorldDesc& desc, const Build& buil
     state.set_worker_masks(worker_masks(jobs));
 }
 
+struct GeometryArena {
+    explicit GeometryArena(usize bytes) {
+        check_memory(arena.init({.tag = MemoryTag::physics_geometry, .reserve_bytes = bytes}),
+                     MemoryTag::physics_geometry, bytes);
+    }
+    Arena arena;
+};
+
+// Karonun tamamına yayılan kare ızgarada count parça.
+void add_part_grid(std::vector<ShapeDesc>& parts, const Hull& hull, u32 count, f32 y) {
+    u32 side = 1;
+    while (side * side < count) {
+        ++side;
+    }
+    const f32 spacing = static_cast<f32>(tile_size) / static_cast<f32>(side);
+    for (u32 i = 0; i < count; ++i) {
+        ShapeDesc part;
+        part.hull = &hull;
+        part.offset = {(static_cast<f32>(i % side) + 0.5f) * spacing, y,
+                       (static_cast<f32>(i / side) + 0.5f) * spacing};
+        parts.push_back(part);
+    }
+}
+
+const Tile* cook_parts(Arena& arena, const std::vector<ShapeDesc>& parts, const f32* heights) {
+    TileDesc desc;
+    desc.heights = heights;
+    desc.parts = parts.data();
+    desc.part_count = static_cast<u32>(parts.size());
+    const Tile* tile = cook_tile(arena, desc);
+    WIMBLE_CHECK(tile != nullptr, "tile with %u parts does not fit", desc.part_count);
+    return tile;
+}
+
 // 36 piramit, 1.980 kutu, uyku kapalı; topple_step'ten önce yıkılır.
 void measure_pyramids(bench::State& state, u32 topple_step) {
     measure_scene(
@@ -160,7 +197,7 @@ WIMBLE_BENCHMARK(physics_step_ragdolls, {.count = 1920}, {.count = 1920, .worker
         [](World& world, JobSystem&) { samples::physics::build_ragdolls(world, 160); }, [](World&, u32) {});
 }
 
-// S4, arazi yerine düz üçgen zeminle: 8-20 köşeli 2.000 taş, tek yığın.
+// S4'ün düz üçgen zeminlisi: 8-20 köşeli 2.000 taş, tek yığın.
 WIMBLE_BENCHMARK(physics_step_rubble, {.count = 2000}, {.count = 2000, .workers = 4}, {.count = 2000, .workers = 7}) {
     Arena arena;
     check_memory(arena.init({.tag = MemoryTag::physics_geometry, .reserve_bytes = 16 * mib}),
@@ -172,15 +209,98 @@ WIMBLE_BENCHMARK(physics_step_rubble, {.count = 2000}, {.count = 2000, .workers 
         [](World&, u32) {});
 }
 
-// S5, sabit şekiller olmadan: 10 yuvarlanan küre, yanlarında 20.000 uyuyan kutu ya da hiç. Kapı 7 worker'da 0,06 ms;
-// uyuyanlar solve_mean_ms ile prepare_mean_ms'in toplamını %5'ten az değiştirmeli.
+// S3'ün kendisi: aynı ragdoll'lar arazinin yamacına düşer.
+WIMBLE_BENCHMARK(physics_step_ragdolls_terrain, {.count = 1920}, {.count = 1920, .workers = 4},
+                 {.count = 1920, .workers = 7}) {
+    GeometryArena scope(16 * mib);
+    const Tile* valley = samples::physics::cook_valley(scope.arena);
+    WorldDesc desc = samples::physics::ragdoll_world();
+    desc.has_tiles = true;
+    measure_scene(
+        state, desc, [valley](World& world, JobSystem&) { samples::physics::build_ragdolls(world, 160, valley); },
+        [](World&, u32) {});
+}
+
+// S4'ün kendisi: yığın dört karonun ortak köşesinde.
+WIMBLE_BENCHMARK(physics_step_rubble_terrain, {.count = 2000}, {.count = 2000, .workers = 4},
+                 {.count = 2000, .workers = 7}) {
+    GeometryArena scope(16 * mib);
+    const samples::physics::RubbleGeometry geometry = samples::physics::cook_rubble(scope.arena);
+    const Tile* valley = samples::physics::cook_valley(scope.arena);
+    WorldDesc desc = samples::physics::rubble_world();
+    desc.has_tiles = true;
+    measure_scene(
+        state, desc,
+        [&geometry, valley](World& world, JobSystem&) {
+            samples::physics::build_rubble(world, geometry, 2000, valley);
+        },
+        [](World&, u32) {});
+}
+
+// S5: dört karoda düz arazi ve 100.000 sabit parça, 10 yuvarlanan küre, yanlarında 20.000 uyuyan kutu ya da hiç. Kapı
+// 7 worker'da 0,06 ms; uyuyanlar solve_mean_ms ile prepare_mean_ms'in toplamını %5'ten az değiştirmeli.
 WIMBLE_BENCHMARK(physics_step_sleeping, {.count = 10, .workers = 7}, {.count = 20'010},
                  {.count = 20'010, .workers = 4}, {.count = 20'010, .workers = 7}) {
+    GeometryArena scope(32 * mib);
+    const Hull part = make_box({0.4f, 0.4f, 0.4f});
+    const std::vector<f32> flat(static_cast<usize>(tile_samples) * tile_samples, 0.0f);
+    const Tile* tiles[4];
+    for (const Tile*& tile : tiles) {
+        std::vector<ShapeDesc> parts;
+        add_part_grid(parts, part, 25'000, 6.0f); // piramitlerin üstünde
+        tile = cook_parts(scope.arena, parts, flat.data());
+    }
     const u32 piles = static_cast<u32>(state.count()) / 10 - 1;
+    WorldDesc desc;
+    desc.has_tiles = true;
     measure_scene(
-        state, WorldDesc{},
-        [piles](World& world, JobSystem& jobs) { samples::physics::build_sleeping_field(world, jobs, piles, 10); },
+        state, desc,
+        [piles, &tiles](World& world, JobSystem& jobs) {
+            for (i32 i = 0; i < 4; ++i) {
+                WIMBLE_CHECK(world.set_tile(i % 2 - 1, i / 2 - 1, tiles[i]), "tile %d has no place", i);
+            }
+            samples::physics::build_sleeping_field(world, jobs, piles, 10, true);
+        },
         [](World&, u32) {});
+}
+
+// Dünya büyüyünce adım yavaşlamamalı: S1'in yıkılışı, 16 karoda toplam 1.000 ya da 1.000.000 sabit parçayla. İlk 1.000
+// parça iki dünyada aynı ve sahnenin yanında, kalanlar uzakta. mean_ms farkı %5'ten az olmalı.
+WIMBLE_BENCHMARK(world_size_is_free, {.count = 1'000, .workers = 7}, {.count = 1'000'000, .workers = 7}) {
+    GeometryArena scope(128 * mib);
+    const Hull part = make_box({0.4f, 0.4f, 0.4f});
+    const u32 far_parts = (static_cast<u32>(state.count()) - 1'000) / 16;
+    std::vector<const Tile*> tiles;
+    for (i32 i = 0; i < 16; ++i) {
+        const i32 x = i % 4 - 2;
+        const i32 z = i / 4 - 2;
+        std::vector<ShapeDesc> parts;
+        if (x >= -1 && x <= 0 && z >= -1 && z <= 0) {
+            add_part_grid(parts, part, 250, 12.0f);
+        }
+        add_part_grid(parts, part, far_parts, -60.0f);
+        tiles.push_back(cook_parts(scope.arena, parts, nullptr));
+    }
+    WorldDesc desc = samples::physics::pyramid_world();
+    desc.has_tiles = true;
+    measure_scene(
+        state, desc,
+        [&tiles](World& world, JobSystem& jobs) {
+            samples::physics::build_pyramids(world, 36, 10);
+            for (i32 i = 0; i < 16; ++i) {
+                WIMBLE_CHECK(world.set_tile(i % 4 - 2, i / 4 - 2, tiles[static_cast<usize>(i)]),
+                             "tile %d has no place", i);
+            }
+            // Karolar adımda iki tane gelir, ölçüm hepsi yerindeyken başlar.
+            for (u32 i = 0; i < 8; ++i) {
+                world.step(jobs);
+            }
+        },
+        [](World& world, u32 step) {
+            if (step == 30) {
+                samples::physics::topple_pyramids(world, 36, 10);
+            }
+        });
 }
 
 // S1 uyurken bütün piramitler aynı adımda uyanır ve yine birlikte uyur. serial_worst_ms en çok 0,20 olmalı.

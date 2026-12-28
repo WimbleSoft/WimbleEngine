@@ -6,6 +6,7 @@
 #include "wimble/physics/body.h"
 #include "wimble/physics/collide_hull.h"
 #include "wimble/physics/storage.h"
+#include "wimble/physics/tiles.h"
 
 #include <atomic>
 
@@ -75,7 +76,7 @@ struct ColorRequest {
 
 // Büyütülmüş kutuları ve küreleri değen iki şekil. B, yarıçapı küçük olandır: göreli hareket B'nin en uzak noktasıyla
 // ölçülür ve büyük zeminin yarıçapı her küçük dönüşü metrelerce gösterirdi. Yüzey yuvası yalnızca noktası olan çiftte
-// vardır. Üçgen model hep A'dır ve birden çok yüzeyi olabilir: ilki manifold, kalanlar next() zincirinde.
+// vardır. Üçgen model ve arazi hep A'dır ve birden çok yüzeyi olabilir: ilki manifold, kalanlar next() zincirinde.
 struct alignas(64) ContactPair {
     u32 shape_a; // no_index ise yuva boş
     u32 shape_b;
@@ -113,7 +114,7 @@ public:
 
     [[nodiscard]] bool has(u64 key) const;
     // Numaralar 0'dan başlayan sıkı bir aralıktan verilir. Yer yoksa no_index.
-    u32 add(u64 key, const Shape* shapes);
+    u32 add(u64 key, const ShapeTable& shapes);
     void remove(u32 index);
     void remove_all_of(u32 body);
     void remove_between(u32 body, u32 other);
@@ -134,13 +135,13 @@ public:
     };
     // count, available()'ı aşamaz.
     [[nodiscard]] NewPairs reserve(u32 count);
-    u32 fill(const NewPairs& reserved, u32 i, u64 key, const Shape* shapes);
+    u32 fill(const NewPairs& reserved, u32 i, u64 key, const ShapeTable& shapes);
     // Yüzey yuvaları. count, available_manifolds()'u aşamaz.
     [[nodiscard]] IndexPool::Batch take_manifolds(u32 count) { return manifold_pool_.take_batch(count); }
     // Çözülüyorsa önce çözücüden çıkarır. Çiftteki numarayı silmek çağıranın işidir.
     void release_manifold(u32 manifold);
     // Üçgen model çiftinin zincirini, yer yettiğince cache.b yüzeye uzatır.
-    void grow(u32 index, const Shape* shapes);
+    void grow(u32 index, const ShapeTable& shapes);
     // Zinciri cache.b yüzeye kısaltır. Kesilenleri bırakmak çağıranın işidir.
     void cut_chain(ContactPair& pair);
     // visit(yüzey numarası), çiftin her yüzeyi için.
@@ -254,11 +255,11 @@ private:
 // Çiftin temasını iki gövdenin bu duruşuna getirir. Az oynadıysa yalnızca uzaklıkları günceller ve true döner.
 // manifold çiftin yüzeyidir. Çift o ana kadar değmiyorsa boş bir yuva verilir, değerse bütün alanları yazılır.
 bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a, const BodyRecord& b,
-                     const Shape* shapes);
+                     const ShapeTable& shapes);
 // Üçgen model çiftininki. Zincir kısa kalırsa çifte dokunmaz, yalnızca cache.b'ye gereken sayıyı yazar. final ise
 // sığan en derin yüzeylerle yetinir ve sonraki adımda yeniden hesaplanır.
 bool refresh_mesh_contact(ContactSet& contacts, ContactPair& pair, const BodyRecord& a, const BodyRecord& b,
-                          const Shape* shapes, bool final);
+                          const ShapeTable& shapes, bool final);
 
 // Çifti kurulmamış iki şeklin bu duruşta temas noktası olur mu.
 [[nodiscard]] bool are_touching(const Shape& a, const Shape& b, const BodyRecord& body_a, const BodyRecord& body_b);

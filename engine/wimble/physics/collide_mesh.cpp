@@ -281,35 +281,41 @@ struct RoundCollider {
     }
 };
 
-// center, cismin ortası, modelin ekseninde.
-template <class Collider>
-u32 collide_triangles(const TriangleMesh& mesh, const Aabb& box, const Vec3& center, Collider& collider,
+// Mesh, TriangleMesh ya da Terrain. center, cismin ortası, modelin ekseninde.
+template <class Mesh, class Collider>
+u32 collide_triangles(const Mesh& mesh, const Aabb& box, const Vec3& center, Collider& collider,
                       HullContact (&surfaces)[max_mesh_surfaces], f32& separation) {
     SurfaceCollector collector;
     HullContact skipped{};
+    bool claimed_outside = false; // temas komşu karonun
     separation = query_reach;
     mesh.query(box, [&](u32 number) {
         const TriangleView triangle = mesh.view(number);
         const f32 height = dot(triangle.normal, center - triangle.corners[0]);
+        const bool owned = Mesh::is_owned(number);
         if (height < 0.0f) {
             // Orta öne geçene kadar değemez.
-            separation = contact_margin - height < separation ? contact_margin - height : separation;
+            separation = owned && contact_margin - height < separation ? contact_margin - height : separation;
             return;
         }
         HullContact contact;
         const NormalUse use = collider.collide(triangle, number, contact);
-        separation = contact.separation < separation ? contact.separation : separation;
+        separation = owned && contact.separation < separation ? contact.separation : separation;
         if (contact.point_count == 0) {
             return;
         }
         if (use != NormalUse::beyond) {
-            collector.add(contact);
-        } else if (skipped.point_count == 0 || contact.separation < skipped.separation) {
+            if (owned) {
+                collector.add(contact);
+            } else {
+                claimed_outside = true;
+            }
+        } else if (owned && (skipped.point_count == 0 || contact.separation < skipped.separation)) {
             skipped = contact;
         }
     });
     u32 count = collector.finish(surfaces);
-    if (count == 0 && skipped.point_count != 0) {
+    if (count == 0 && skipped.point_count != 0 && !claimed_outside) {
         // Komşusu da üstlenmedi, cisim boşlukta kalmasın.
         surfaces[0] = skipped;
         count = 1;
@@ -325,9 +331,8 @@ Aabb box_around(const Vec3& center, const Vec3& extent) {
     return box;
 }
 
-} // namespace
-
-u32 collide_mesh(const TriangleMesh& mesh, const Shape& b, const Quat& rotation, const Vec3& position,
+template <class Mesh>
+u32 collide_with(const Mesh& mesh, const Shape& b, const Quat& rotation, const Vec3& position,
                  HullContact (&surfaces)[max_mesh_surfaces], f32& separation) {
     const Mat3 turned = mat3_from_quat(rotation);
     if (b.type == ShapeType::hull) {
@@ -346,6 +351,18 @@ u32 collide_mesh(const TriangleMesh& mesh, const Shape& b, const Quat& rotation,
         box_around(position, {std::abs(half.x) + r, std::abs(half.y) + r, std::abs(half.z) + r});
     const RoundCollider collider{position - half, half * 2.0f, r, transpose(turned), position};
     return collide_triangles(mesh, box, position, collider, surfaces, separation);
+}
+
+} // namespace
+
+u32 collide_mesh(const TriangleMesh& mesh, const Shape& b, const Quat& rotation, const Vec3& position,
+                 HullContact (&surfaces)[max_mesh_surfaces], f32& separation) {
+    return collide_with(mesh, b, rotation, position, surfaces, separation);
+}
+
+u32 collide_terrain(const Terrain& terrain, const Shape& b, const Quat& rotation, const Vec3& position,
+                    HullContact (&surfaces)[max_mesh_surfaces], f32& separation) {
+    return collide_with(terrain, b, rotation, position, surfaces, separation);
 }
 
 } // namespace wimble::physics

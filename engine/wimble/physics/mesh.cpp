@@ -7,6 +7,7 @@ namespace wimble::physics {
 namespace {
 
 constexpr f32 own_cosine = 0.9961947f; // 5 derece
+constexpr f32 folded_cosine = -0.999f;
 constexpr f32 beyond_sine = 0.05f; // yaklaşık 3 derece
 
 } // namespace
@@ -23,6 +24,15 @@ TriangleView TriangleMesh::view(u32 index) const {
         }
     }
     return result;
+}
+
+MeshEdge classify_edge(const Vec3& normal, const Vec3& across, const Vec3& corner, const Vec3& opposite) {
+    const f32 cosine = dot(normal, across);
+    if (cosine > own_cosine) {
+        return MeshEdge::flat;
+    }
+    const bool below = dot(normal, opposite - corner) < 0.0f;
+    return below || cosine < folded_cosine ? MeshEdge::convex : MeshEdge::concave;
 }
 
 NormalUse check_normal(const TriangleView& triangle, const Vec3& normal) {

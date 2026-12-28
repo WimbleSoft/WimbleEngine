@@ -147,7 +147,9 @@ TEST_CASE(default_world_fits_the_budget) {
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
     test::JobScope jobs(JobSystemDesc{.worker_count = 2});
     World world;
-    world.init({});
+    WorldDesc desc;
+    desc.has_tiles = true; // yuvaların kayıtları da sığmalı
+    world.init(desc);
     test::add_body(world, box, BodyType::dynamic, {0.0, 0.0, 0.0});
     world.step(*jobs);
     REQUIRE_LE(memory_usage(MemoryTag::physics).peak, 64 * mib);
@@ -885,22 +887,32 @@ TEST_CASE(physics_same_hash_when_surfaces_overflow) {
 
 TEST_CASE(physics_same_contacts_when_everything_touches_at_once) {
     // 100 cismin 4.950 yüzeyi, 101 cisimlik dünyanın yaklaşık 3.000 yerlik ara belleğine sığmaz. İkinci dünyada yüzey
-    // havuzu da dolar.
+    // havuzu da dolar. Yavaş derlemede küre: yüzey sayısı aynı, hesabı ve çözümü çok daha kısa.
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    const u32 skipped_workers = test::slow_divisor == 1 ? 0 : 2;
+    const u32 steps = test::slow_divisor == 1 ? 3 : 2;
     for (const u32 max_manifolds : {16384u, 4000u}) {
         WorldDesc desc = weightless_world();
         desc.max_awake = 101;
         desc.max_manifolds = max_manifolds;
+        desc.substeps = test::slow_divisor == 1 ? desc.substeps : 1;
         u64 expected = 0;
         for (const u32 worker_count : {1u, 2u, 7u}) {
+            if (worker_count == skipped_workers) {
+                continue;
+            }
             test::JobScope jobs(JobSystemDesc{.worker_count = worker_count});
             World world;
             world.init(desc);
             for (u32 i = 0; i < 100; ++i) {
-                test::add_body(world, box, BodyType::dynamic, {i * 0.001, 0.0, 0.0});
+                const DVec3 place{i * 0.001, 0.0, 0.0};
+                const BodyId id = test::slow_divisor == 1
+                                      ? test::add_body(world, box, BodyType::dynamic, place)
+                                      : test::add_round(world, 0.5f, 0.0f, BodyType::dynamic, place);
+                REQUIRE(world.is_valid(id));
             }
             u64 hash = 0;
-            for (u32 i = 0; i < 3; ++i) {
+            for (u32 i = 0; i < steps; ++i) {
                 world.step(*jobs);
                 hash = (hash ^ contact_hash(world.contacts())) * 0x100000001B3;
                 if (i == 0) {

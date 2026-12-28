@@ -79,8 +79,12 @@ struct World::SolverStages {
         // İlk alt adımın hız ilerletmesi burada, warm start'ı hazırlamanın sonunda: gövdeler ve gruplar o sırada
         // zaten önbellektedir ve iki tur eşitleme eksilir. Hazırlama hızları kayıttan okuduğu için sıra bozulmaz.
         stages.begin_bodies = [](void* context, u32 begin, u32 end, u32) {
-            const SolverBodies& bodies = static_cast<World*>(context)->solver_;
+            World& world = *static_cast<World*>(context);
+            const SolverBodies& bodies = world.solver_;
             physics::begin_bodies<W>(bodies, begin, end);
+            if (world.desc_.has_tiles) {
+                world.suspend_bodies(begin * 8, end * 8);
+            }
             physics::integrate_velocities<W>(bodies, begin, end);
         };
         stages.integrate_velocities = [](void* context, u32 begin, u32 end, u32) {

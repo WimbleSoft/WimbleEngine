@@ -22,7 +22,11 @@ void spawn_ragdoll(wimble::physics::World& world, wimble::DVec3 position, wimble
 // S3, düz zeminde: üst yüzü y = 0'da bir zemin ve üstünde 40'arlık katlar halinde, her biri başka duruşta düşen
 // ragdoll'lar. Yatayda ortaya doğru giderler, birbirinin üstüne yığılırlar. S3'ün kendisi 160 ragdoll, 1.920 parça.
 // Dünya boşsa zemin 0. gövdedir, r. ragdoll'un parçaları 1 + 12 r'den başlar.
-void build_ragdolls(wimble::physics::World& world, wimble::u32 ragdolls);
+//
+// valley, cook_valley'in karosuysa düz zemin yerine çanağın yamacına düşerler; dünyanın has_tiles'ı açık olmalı. O
+// zaman zemin gövdesi yoktur, r. ragdoll'un parçaları 12 r'den başlar.
+void build_ragdolls(wimble::physics::World& world, wimble::u32 ragdolls,
+                    const wimble::physics::Tile* valley = nullptr);
 
 // Yalnızca S3'ün sığacağı kadar bellek, uyku kapalı.
 [[nodiscard]] wimble::physics::WorldDesc ragdoll_world();

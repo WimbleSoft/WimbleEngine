@@ -9,6 +9,8 @@ namespace wimble::physics {
 
 struct Hull;
 struct TriangleMesh;
+struct Terrain;
+struct Tile;
 
 inline constexpr f32 step_dt = 1.0f / 60.0f;
 // Temas bu uzaklıkta kurulur, dinlenme mesafesi 0'dır.
@@ -23,7 +25,7 @@ struct BodyId {
 };
 
 enum class BodyType : u8 { fixed, kinematic, dynamic };
-enum class ShapeType : u8 { sphere, capsule, hull, mesh };
+enum class ShapeType : u8 { sphere, capsule, hull, mesh, terrain }; // terrain yalnızca karonun içinde, gövdeye verilmez
 
 struct Material {
     f32 friction = 0.6f;
@@ -102,6 +104,8 @@ struct WorldDesc {
     u32 substeps = 4;
     f32 gravity = 9.81f;
     bool allow_sleep = true;
+    // Zemin karolardan gelir: ağırlık merkezinin altındaki karo yüklü değilse hareketli gövde olduğu yerde bekler.
+    bool has_tiles = false;
 };
 
 struct BodyState {

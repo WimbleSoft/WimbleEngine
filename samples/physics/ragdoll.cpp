@@ -1,5 +1,7 @@
 #include "physics/ragdoll.h"
 
+#include "physics/terrain.h"
+
 #include "wimble/core/assert.h"
 #include "wimble/physics/hull.h"
 
@@ -137,16 +139,21 @@ f32 widest_joint(const World& world, const BodyId (&bodies)[ragdoll_parts]) {
     return widest;
 }
 
-void build_ragdolls(World& world, u32 ragdolls) {
+void build_ragdolls(World& world, u32 ragdolls, const Tile* valley) {
     static const Hull ground = make_box({100.0f, 0.5f, 100.0f});
-    ShapeDesc shape;
-    shape.hull = &ground;
-    BodyDesc body;
-    body.type = BodyType::fixed;
-    body.position = {0.0, -0.5, 0.0};
-    body.shapes = &shape;
-    body.shape_count = 1;
-    WIMBLE_CHECK(world.create_body(body).generation != 0, "scene does not fit into the physics world");
+    if (valley != nullptr) {
+        place_around_origin(world, valley);
+    } else {
+        ShapeDesc shape;
+        shape.hull = &ground;
+        BodyDesc body;
+        body.type = BodyType::fixed;
+        body.position = {0.0, -0.5, 0.0};
+        body.shapes = &shape;
+        body.shape_count = 1;
+        WIMBLE_CHECK(world.create_body(body).generation != 0, "scene does not fit into the physics world");
+    }
+    const f32 slope_x = valley != nullptr ? 14.0f : 0.0f; // en dik yer, karo sınırının iki yanında
 
     constexpr u32 columns = 10;
     constexpr u32 rows = 4;
@@ -155,11 +162,12 @@ void build_ragdolls(World& world, u32 ragdolls) {
     for (u32 i = 0; i < ragdolls; ++i) {
         const f32 x = (static_cast<f32>(i % columns) - 0.5f * static_cast<f32>(columns - 1)) * spacing;
         const f32 z = (static_cast<f32>(i / columns % rows) - 0.5f * static_cast<f32>(rows - 1)) * spacing;
-        const f32 y = spacing * static_cast<f32>(1 + i / (columns * rows));
+        const f32 y = spacing * static_cast<f32>(1 + i / (columns * rows)) +
+                      (valley != nullptr ? valley_height(x + slope_x, z) : 0.0f);
         const Quat rotation = normalize(Quat{static_cast<f32>(i * 7 % 11) - 5.0f, static_cast<f32>(i * 5 % 7) - 3.0f,
                                              static_cast<f32>(i * 3 % 13) - 6.0f, 4.0f});
         BodyId bodies[ragdoll_parts];
-        spawn_ragdoll(world, DVec3{} + Vec3{x, y, z}, rotation, {-0.3f * x, 0.0f, -0.3f * z}, bodies);
+        spawn_ragdoll(world, DVec3{} + Vec3{x + slope_x, y, z}, rotation, {-0.3f * x, 0.0f, -0.3f * z}, bodies);
     }
 }
 

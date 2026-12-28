@@ -1,5 +1,7 @@
 #include "physics/rubble.h"
 
+#include "physics/terrain.h"
+
 #include "wimble/core/assert.h"
 #include "wimble/math/quat.h"
 #include "wimble/physics/cook/hull_cook.h"
@@ -101,7 +103,7 @@ RubbleGeometry cook_rubble(Arena& arena) {
     return geometry;
 }
 
-void build_rubble(World& world, const RubbleGeometry& geometry, u32 count) {
+void build_rubble(World& world, const RubbleGeometry& geometry, u32 count, const Tile* valley) {
     ShapeDesc shape;
     shape.type = ShapeType::mesh;
     shape.mesh = geometry.floor;
@@ -109,7 +111,12 @@ void build_rubble(World& world, const RubbleGeometry& geometry, u32 count) {
     body.type = BodyType::fixed;
     body.shapes = &shape;
     body.shape_count = 1;
-    WIMBLE_CHECK(world.create_body(body).generation != 0, "no room for the rubble floor");
+    if (valley != nullptr) {
+        place_around_origin(world, valley);
+    } else {
+        WIMBLE_CHECK(world.create_body(body).generation != 0, "no room for the rubble floor");
+    }
+    const f64 lowest = valley != nullptr ? 0.8 : 0.5; // çanağın kenarı katın köşesinde 0,2 m yüksek
 
     shape.type = ShapeType::hull;
     shape.density = 2000.0f;
@@ -122,7 +129,7 @@ void build_rubble(World& world, const RubbleGeometry& geometry, u32 count) {
         const Vec3 axis = random_direction(random);
         const f32 w = random.next();
         body.rotation = normalize(Quat{axis.x, axis.y, axis.z, w});
-        body.position = {(static_cast<f64>(i % 10) - 4.5) * spacing, 0.5 + static_cast<f64>(i / 100) * spacing,
+        body.position = {(static_cast<f64>(i % 10) - 4.5) * spacing, lowest + static_cast<f64>(i / 100) * spacing,
                          (static_cast<f64>(i / 10 % 10) - 4.5) * spacing};
         WIMBLE_CHECK(world.create_body(body).generation != 0, "no room for stone %u", i);
     }

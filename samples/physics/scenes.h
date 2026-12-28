@@ -25,10 +25,13 @@ void throw_boxes(wimble::physics::World& world, wimble::f64 front_z = 8.0);
 // Bütün cisimler uyuyana ya da most_steps adım atılana kadar ilerletir. Dönen: atılan adım.
 wimble::u32 run_until_asleep(wimble::physics::World& world, wimble::JobSystem& jobs, wimble::u32 most_steps);
 
-// S5, sabit şekiller olmadan: bir zemin, uyuyan 10 kutuluk piramitler (en çok 2.000) ve aralarındaki koridorlarda
+// S5'in cisimleri: bir zemin, uyuyan 10 kutuluk piramitler (en çok 2.000) ve aralarındaki koridorlarda
 // hiç durmadan yuvarlanan küreler (en çok 10). Hareketli sınırı bütün kutuları birden almaz: öbek öbek eklenir ve
 // uyutulurlar. S5'in kendisi 2.000 piramit ve 10 küre, varsayılan sınırlarla.
-void build_sleeping_field(wimble::physics::World& world, wimble::JobSystem& jobs, wimble::u32 piles, wimble::u32 balls);
+//
+// has_ground ise zemin gövdesi konmaz: üst yüzü y = 0'daki zemini çağıran karolarla vermiştir.
+void build_sleeping_field(wimble::physics::World& world, wimble::JobSystem& jobs, wimble::u32 piles, wimble::u32 balls,
+                          bool has_ground = false);
 
 // Yalnızca S1'in, yıkılmış hali ve atılan kutular da dahil, sığacağı kadar bellek, uyku kapalı.
 [[nodiscard]] wimble::physics::WorldDesc pyramid_world();

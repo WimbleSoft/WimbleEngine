@@ -47,6 +47,7 @@ struct alignas(64) Body {
     BodyType type;
     bool gyroscopic; // asal eylemsizlikleri birbirinden belirgin biçimde farklı
     bool debris; // kalabalıkta daha kolay uyur
+    bool suspended; // bu adımda altında karo yok, yerinde durur; hızı kayıtta kalır
     u32 first_joint; // eklem numarası * 2 + taraf ya da no_index
     u32 joint_colors; // hareketli gövdenin eklemlerinin tuttuğu renkler
     f32 radius; // kayıttaki konumdan en uzak noktasına
@@ -63,6 +64,7 @@ struct alignas(64) Shape {
     union {
         const Hull* hull; // type hull ise
         const TriangleMesh* mesh; // type mesh ise
+        const Terrain* terrain; // type terrain ise
         RoundShape round; // değilse
     };
     Vec3 offset; // kayıttaki konuma göre
@@ -74,5 +76,10 @@ struct alignas(64) Shape {
     ShapeType type = ShapeType::hull;
 };
 static_assert(sizeof(Shape) == 64);
+
+// Üçgenlerden oluşan, birden çok temas yüzeyi olabilen sabit şekil.
+[[nodiscard]] inline bool is_made_of_triangles(const Shape& shape) {
+    return shape.type == ShapeType::mesh || shape.type == ShapeType::terrain;
+}
 
 } // namespace wimble::physics

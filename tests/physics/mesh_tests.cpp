@@ -3,12 +3,14 @@
 #include "physics/ragdoll.h"
 #include "physics/rubble.h"
 #include "physics/scenes.h"
+#include "physics/terrain.h"
 #include "support/job_scope.h"
 #include "support/test.h"
 #include "wimble/core/platform.h"
 #include "wimble/memory/arena.h"
 #include "wimble/physics/cook/hull_cook.h"
 #include "wimble/physics/cook/mesh_cook.h"
+#include "wimble/physics/cook/tile_cook.h"
 #include "wimble/physics/world.h"
 
 #include <cmath>
@@ -108,7 +110,7 @@ TEST_CASE(mesh_cook_rejects_bad_input) {
     REQUIRE_EQ(count_edges(*mesh, MeshEdge::flat), 2u);
 }
 
-// İki üçgenin sınırı kaymayı bozmamalı. Karo sınırı, karolarla birlikte sınanacak.
+// İki üçgenin sınırı kaymayı bozmamalı, iki karonunki de: cisim x = 0'ı ve z = 0'ı geçer.
 TEST_CASE(flat_mesh_slide) {
     CookArena scope;
     const samples::physics::RubbleGeometry geometry = samples::physics::cook_rubble(scope.arena);
@@ -122,11 +124,24 @@ TEST_CASE(flat_mesh_slide) {
     const Hull* prism = cook_hull(scope.arena, corners.data(), 12);
     REQUIRE(prism != nullptr);
 
+    const std::vector<f32> heights(static_cast<usize>(tile_samples) * tile_samples, 0.0f);
+    TileDesc tile_desc;
+    tile_desc.heights = heights.data();
+    const Tile* tile = cook_tile(scope.arena, tile_desc);
+    REQUIRE(tile != nullptr);
+
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
-    for (u32 kind = 0; kind < 4; ++kind) {
+    for (u32 run = 0; run < 8; ++run) {
+        const u32 kind = run % 4;
+        WorldDesc desc = test::small_world();
+        desc.has_tiles = run >= 4;
         World world;
-        world.init(test::small_world());
-        add_mesh(world, *geometry.floor);
+        world.init(desc);
+        if (desc.has_tiles) {
+            samples::physics::place_around_origin(world, tile);
+        } else {
+            add_mesh(world, *geometry.floor);
+        }
         ShapeDesc shape;
         shape.type = kind == 0 ? ShapeType::sphere : kind == 1 ? ShapeType::capsule : ShapeType::hull;
         shape.radius = 0.4f;
@@ -150,6 +165,8 @@ TEST_CASE(flat_mesh_slide) {
             REQUIRE_GT(length(state.velocity), 0.99f * speed);
             REQUIRE_LT(std::abs(state.position.y - 0.4), 0.01);
         }
+        REQUIRE_GT(world.state(id).position.x, 1.0);
+        REQUIRE_GT(world.state(id).position.z, 0.5);
         test::progress();
     }
 }

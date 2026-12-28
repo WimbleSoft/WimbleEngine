@@ -103,7 +103,7 @@ u32 run_until_asleep(World& world, JobSystem& jobs, u32 most_steps) {
     return steps;
 }
 
-void build_sleeping_field(World& world, JobSystem& jobs, u32 piles, u32 balls) {
+void build_sleeping_field(World& world, JobSystem& jobs, u32 piles, u32 balls, bool has_ground) {
     constexpr u32 columns = 40;
     constexpr u32 rows = 50;
     constexpr f64 spacing_x = 4.8;
@@ -114,7 +114,9 @@ void build_sleeping_field(World& world, JobSystem& jobs, u32 piles, u32 balls) {
                  balls);
     const auto row_z = [](u32 row) { return (row - 0.5 * (rows - 1)) * spacing_z; };
 
-    add_box(world, ground_box(), BodyType::fixed, {0.0, -0.5, 0.0});
+    if (!has_ground) {
+        add_box(world, ground_box(), BodyType::fixed, {0.0, -0.5, 0.0});
+    }
     for (u32 pile = 0; pile < piles; ++pile) {
         add_pyramid(world, (pile % columns - 0.5 * (columns - 1)) * spacing_x, row_z(pile / columns), pile_base);
         if ((pile + 1) % piles_at_once == 0 || pile + 1 == piles) {

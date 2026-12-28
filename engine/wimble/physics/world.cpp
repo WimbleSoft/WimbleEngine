@@ -13,6 +13,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace wimble::physics {
 
@@ -54,6 +55,7 @@ void check_shape(const ShapeDesc& shape) {
     } else if (shape.type == ShapeType::mesh) {
         WIMBLE_CHECK(shape.mesh != nullptr && shape.mesh->triangle_count != 0, "shape has no triangle mesh");
     } else {
+        WIMBLE_CHECK(shape.type != ShapeType::terrain, "terrain comes from a tile, not from a body");
         WIMBLE_CHECK(shape.radius > 0.0f && std::isfinite(shape.radius), "shape radius must be positive: %g",
                      static_cast<f64>(shape.radius));
         WIMBLE_CHECK(shape.type == ShapeType::sphere || (shape.half_height >= 0.0f && std::isfinite(shape.half_height)),
@@ -110,24 +112,10 @@ struct ShapeBounds {
 
 ShapeBounds shape_bounds(const Shape& shape, const BodyRecord& record) {
     // İki şeklin payı birlikte contact_margin eder: temas mesafesindeki çift hep bulunur.
-    const f32 margin = 0.5f * contact_margin;
-    Vec3 center = rotate(record.rotation, shape.offset);
-    Vec3 extent{};
-    if (shape.type == ShapeType::hull || shape.type == ShapeType::mesh) {
-        const Mat3 turn = mat3_from_quat(record.rotation * shape.rotation);
-        const bool is_hull = shape.type == ShapeType::hull;
-        center = center + turn * (is_hull ? shape.hull->bounds_center : shape.mesh->bounds_center);
-        const Vec3 e = is_hull ? shape.hull->bounds_extent : shape.mesh->bounds_extent;
-        extent = {
-            std::abs(turn.cx.x) * e.x + std::abs(turn.cy.x) * e.y + std::abs(turn.cz.x) * e.z + margin,
-            std::abs(turn.cx.y) * e.x + std::abs(turn.cy.y) * e.y + std::abs(turn.cz.y) * e.z + margin,
-            std::abs(turn.cx.z) * e.x + std::abs(turn.cy.z) * e.y + std::abs(turn.cz.z) * e.z + margin,
-        };
-    } else {
-        const Vec3 core = rotate(record.rotation * shape.rotation, Vec3{0.0f, shape.round.half_height, 0.0f});
-        const f32 around = shape.round.radius + margin;
-        extent = {std::abs(core.x) + around, std::abs(core.y) + around, std::abs(core.z) + around};
-    }
+    constexpr f32 margin = 0.5f * contact_margin;
+    const RelativeBounds relative = relative_bounds(shape, record.rotation);
+    const Vec3 center = relative.center;
+    const Vec3 extent = relative.extent + Vec3{margin, margin, margin};
     const DVec3 lower = record.position + (center - extent);
     const DVec3 upper = record.position + (center + extent);
     return {{{round_down(lower.x), round_down(lower.y), round_down(lower.z)},
@@ -184,6 +172,21 @@ bool has_gyroscopic_torque(const Mat3& inertia) {
     return 2.0f * norm_square > 0.04f * mean * mean;
 }
 
+constexpr i32 max_tile = 1 << 20;
+
+u32 tile_slot(i32 x, i32 z) {
+    return (static_cast<u32>(x) & 15u) | ((static_cast<u32>(z) & 15u) << 4);
+}
+f64 tile_corner(i32 tile) {
+    return static_cast<f64>(tile) * tile_size;
+}
+// Konulabilecek en uzak karonun ötesi, hiç karosu olmayan iki numaraya sıkışır.
+i32 tile_coordinate(f64 position) {
+    constexpr f64 most = max_tile + 2;
+    const f64 tile = std::floor(position / tile_size);
+    return static_cast<i32>(tile > -most ? (tile < most ? tile : most) : -most);
+}
+
 } // namespace
 
 void World::init(const WorldDesc& desc) {
@@ -200,13 +203,17 @@ void World::init(const WorldDesc& desc) {
     check_memory(memory_.init({.tag = MemoryTag::physics, .reserve_bytes = reserve_bytes}), MemoryTag::physics,
                  reserve_bytes);
 
+    const u32 body_count = desc.max_bodies + (desc.has_tiles ? tile_slots : 0u);
     for (BodyRecord*& copy : records_) {
-        copy = require_array<BodyRecord>(memory_, desc.max_bodies);
+        copy = require_array<BodyRecord>(memory_, body_count);
     }
     current_ = 0;
-    bodies_ = require_array<Body>(memory_, desc.max_bodies);
+    bodies_ = require_array<Body>(memory_, body_count);
     for (u32 i = 0; i < desc.max_bodies; ++i) {
         bodies_[i].generation = 0;
+    }
+    for (u32 i = desc.max_bodies; i < body_count; ++i) {
+        bodies_[i] = Body{}; // sabit
     }
     body_pool_.init(memory_, desc.max_bodies);
     shapes_ = require_array<Shape>(memory_, desc.max_shapes);
@@ -214,10 +221,17 @@ void World::init(const WorldDesc& desc) {
     shape_pool_.init(memory_, desc.max_shapes);
     awake_bodies_ = require_array<u32>(memory_, desc.max_awake);
     awake_count_ = 0;
-    solver_index_ = require_array<u32>(memory_, desc.max_bodies);
-    for (u32 i = 0; i < desc.max_bodies; ++i) {
+    solver_index_ = require_array<u32>(memory_, body_count);
+    for (u32 i = 0; i < body_count; ++i) {
         solver_index_[i] = 0;
     }
+    for (const Tile*& tile : tiles_) {
+        tile = nullptr;
+    }
+    tile_count_ = 0;
+    tile_change_count_ = 0;
+    new_tile_count_ = 0;
+    all_shapes_ = {shapes_, tiles_, desc.max_bodies};
 
     // 0. gövde ve son sekizlinin boş yuvaları.
     const usize solver_bodies = static_cast<usize>(desc.max_awake) + 8;
@@ -248,7 +262,7 @@ void World::init(const WorldDesc& desc) {
     sleeper_count_ = 0;
     settle_steps_ = 0;
 
-    contacts_.init(memory_, desc.max_pairs, desc.max_manifolds, desc.max_bodies, desc.max_awake);
+    contacts_.init(memory_, desc.max_pairs, desc.max_manifolds, body_count, desc.max_awake);
     // Her worker'ın son parçası yarım kalabilir, max_pairs yine de sığsın.
     new_pair_capacity_ =
         ((desc.max_pairs + new_pair_block - 1) / new_pair_block + JobSystem::max_workers) * new_pair_block;
@@ -317,6 +331,7 @@ BodyId World::create_body(const BodyDesc& desc) {
     body.type = desc.type;
     body.gyroscopic = false;
     body.debris = desc.debris;
+    body.suspended = false;
     body.radius = 0.0f;
     rest_timers_[index] = {};
     body.first_shape = no_index;
@@ -591,6 +606,7 @@ void World::step(JobSystem& jobs) {
     staged_cursor_.store(0, std::memory_order_relaxed);
 
     retry_dropped_pairs();
+    apply_tile_changes();
     collect_moved_shapes();
 
     solver_ = {records(),
@@ -699,6 +715,189 @@ void World::update_trees() {
     }
 }
 
+// --- Karolar ---
+
+bool World::set_tile(i32 x, i32 z, const Tile* tile) {
+    WIMBLE_CHECK(bodies_ != nullptr && desc_.has_tiles, "physics world is not set up for tiles");
+    WIMBLE_CHECK(x >= -max_tile && x <= max_tile && z >= -max_tile && z <= max_tile, "tile %d, %d is out of range", x,
+                 z);
+    const u32 slot = tile_slot(x, z);
+    u32 waiting = 0;
+    while (waiting < tile_change_count_ &&
+           tile_slot(tile_changes_[waiting].place.x, tile_changes_[waiting].place.z) != slot) {
+        ++waiting;
+    }
+    const bool is_waiting = waiting < tile_change_count_;
+    const bool taken = (is_waiting ? tile_changes_[waiting].tile : tiles_[slot]) != nullptr;
+    const TilePlace holder = is_waiting ? tile_changes_[waiting].place : tile_places_[slot];
+    const bool by_other = taken && (holder.x != x || holder.z != z);
+    if (tile == nullptr && (!taken || by_other)) {
+        return true; // zaten yok
+    }
+    if (by_other) {
+        return false;
+    }
+    // Aynı yuvanın iki isteği birleşir: uygulanan hep sonuncusudur.
+    tile_changes_[waiting] = {{x, z}, tile};
+    tile_change_count_ += is_waiting ? 0u : 1u;
+    return true;
+}
+
+f32 World::terrain_height(f64 x, f64 z) const {
+    const i32 tile_x = tile_coordinate(x);
+    const i32 tile_z = tile_coordinate(z);
+    if (!has_tile(tile_x, tile_z) || !tiles_[tile_slot(tile_x, tile_z)]->has_terrain) {
+        return -std::numeric_limits<f32>::infinity();
+    }
+    return tiles_[tile_slot(tile_x, tile_z)]->terrain.height_at(static_cast<f32>(x - tile_corner(tile_x)),
+                                                                static_cast<f32>(z - tile_corner(tile_z)));
+}
+
+bool World::has_tile(i32 x, i32 z) const {
+    const u32 slot = tile_slot(x, z);
+    return tiles_[slot] != nullptr && tile_places_[slot].x == x && tile_places_[slot].z == z;
+}
+
+bool World::has_ground(u32 body) const {
+    const DVec3& position = records()[body].position;
+    return has_tile(tile_coordinate(position.x), tile_coordinate(position.z));
+}
+
+bool World::is_on_new_tile(u32 body) const {
+    const f64 reach = static_cast<f64>(bodies_[body].radius + contact_margin);
+    for (u32 i = 0; i < new_tile_count_; ++i) {
+        const Tile& tile = *tiles_[new_tiles_[i]];
+        const DVec3 p = records()[body].position - records()[desc_.max_bodies + new_tiles_[i]].position;
+        if (p.x + reach >= tile.lower.x && p.x - reach <= tile.upper.x && p.y + reach >= tile.lower.y &&
+            p.y - reach <= tile.upper.y && p.z + reach >= tile.lower.z && p.z - reach <= tile.upper.z) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Adımın başında, tek çekirdekte. Karo gelmeyen adımda bedeli yoktur.
+void World::apply_tile_changes() {
+    new_tile_count_ = 0;
+    if (tile_change_count_ == 0) {
+        return;
+    }
+    first_woken_ = awake_count_;
+    const u32 count = tile_change_count_ < tile_changes_per_step ? tile_change_count_ : tile_changes_per_step;
+    for (u32 i = 0; i < count; ++i) {
+        const TileChange change = tile_changes_[i];
+        const u32 slot = tile_slot(change.place.x, change.place.z);
+        const u32 body = desc_.max_bodies + slot;
+        const bool replaced = tiles_[slot] != nullptr;
+        tiles_[slot] = change.tile;
+        tile_places_[slot] = change.place;
+        tile_count_ += change.tile != nullptr ? 1u : 0u;
+        tile_count_ -= replaced ? 1u : 0u;
+        if (replaced) {
+            // Merkezi başka karoda olan düşebilir, kalanı karo dönene kadar uyur.
+            contacts_.for_each_of(body, [this, body](u32 index) {
+                const ContactPair& pair = contacts_.pair(index);
+                const u32 other = pair.body_a == body ? pair.body_b : pair.body_a;
+                if (pair.point_count != 0 && has_ground(other)) {
+                    request_wake(other);
+                }
+            });
+            contacts_.remove_all_of(body);
+        }
+        if (change.tile != nullptr) {
+            BodyRecord record{};
+            record.position = {tile_corner(change.place.x), 0.0, tile_corner(change.place.z)};
+            record.rotation = {0.0f, 0.0f, 0.0f, 1.0f};
+            for (BodyRecord* const copy : records_) {
+                copy[body] = record;
+            }
+            new_tiles_[new_tile_count_++] = slot;
+        }
+    }
+    tile_change_count_ -= count;
+    for (u32 i = 0; i < tile_change_count_; ++i) {
+        tile_changes_[i] = tile_changes_[i + count];
+    }
+    if (new_tile_count_ == 0) {
+        return;
+    }
+    for (u32 body = 0; body < body_pool_.end(); ++body) {
+        if ((bodies_[body].generation & 1) != 0 && is_asleep(body) && is_on_new_tile(body)) {
+            request_wake(body);
+        }
+    }
+    // Çift ancak kutusu yeniden aranan şekilde bulunur.
+    for (u32 i = 0; i < awake_count_; ++i) {
+        for (u32 number = bodies_[awake_bodies_[i]].first_shape; number != no_index; number = shapes_[number].next) {
+            moved_.set(number);
+        }
+    }
+}
+
+void World::suspend_bodies(u32 begin, u32 end) {
+    for (u32 i = begin; i < end && i < awake_count_; ++i) {
+        const u32 index = awake_bodies_[i];
+        if (!is_dynamic(index)) {
+            continue;
+        }
+        // Karosu bu adımda gelip uyananın zeminle çifti ancak sonraki adımda bulunur, o zamana kadar düşmesin.
+        const bool suspended =
+            !has_ground(index) || (new_tile_count_ != 0 && i >= first_woken_ && is_on_new_tile(index));
+        bodies_[index].suspended = suspended;
+        if (suspended) {
+            solver_bodies_[i + 1].velocity = {};
+            solver_bodies_[i + 1].angular_velocity = {};
+            solver_bodies_[i + 1].gravity = 0.0f;
+            inertias_[i + 1] = {};
+        }
+    }
+}
+
+// Kutu ve küre karonun köşesine göre, iki şeklin payıyla. Küre, dünyadakinin f32'ye yuvarlanmış ortasını izler.
+Aabb World::box_in_tile(const Aabb& box, u32 slot) const {
+    constexpr f32 pad = 0.5f * contact_margin + 1e-4f;
+    const DVec3& corner = records()[desc_.max_bodies + slot].position;
+    const auto shifted = [](f32 value, f64 origin) { return static_cast<f32>(static_cast<f64>(value) - origin); };
+    Aabb result{};
+    result.lower = {shifted(box.lower.x, corner.x) - pad, box.lower.y - pad, shifted(box.lower.z, corner.z) - pad};
+    result.upper = {shifted(box.upper.x, corner.x) + pad, box.upper.y + pad, shifted(box.upper.z, corner.z) + pad};
+    const Vec3 middle = (result.lower + result.upper) * 0.5f;
+    result.sphere_radius = box.sphere_radius + distance_to_center(box, corner + middle) + pad;
+    return result;
+}
+
+// visit(şekil numarası). Parçalar karonun dışına taşabildiği için bitişik karolara da bakılır.
+template <class F>
+void World::query_tiles(const Aabb& box, const F& visit) const {
+    const i32 end_x = tile_coordinate(static_cast<f64>(box.upper.x)) + 1;
+    const i32 end_z = tile_coordinate(static_cast<f64>(box.upper.z)) + 1;
+    for (i32 z = tile_coordinate(static_cast<f64>(box.lower.z)) - 1; z <= end_z; ++z) {
+        for (i32 x = tile_coordinate(static_cast<f64>(box.lower.x)) - 1; x <= end_x; ++x) {
+            if (has_tile(x, z)) {
+                const u32 slot = tile_slot(x, z);
+                tiles_[slot]->query(box_in_tile(box, slot),
+                                    [&](u32 shape) { visit(tile_shape_number(slot, shape)); });
+            }
+        }
+    }
+}
+
+// Kutusu bu adımda değişmiş çiftin iki şekli artık ayrı mı. Karonun şekli için ölçü query_tiles'ınkiyle aynıdır.
+bool World::has_left(const ContactPair& pair) const {
+    const bool a_in_tile = is_tile_shape(pair.shape_a);
+    if (!a_in_tile && !is_tile_shape(pair.shape_b)) {
+        const Aabb& a = fat_boxes_[pair.shape_a];
+        const Aabb& b = fat_boxes_[pair.shape_b];
+        return (searched_.test(pair.shape_a) || searched_.test(pair.shape_b)) &&
+               !(overlaps(a, b) && spheres_overlap(a, b));
+    }
+    const u32 number = a_in_tile ? pair.shape_b : pair.shape_a;
+    const u32 other = a_in_tile ? pair.shape_a : pair.shape_b;
+    const u32 slot = slot_of_tile_shape(other);
+    return searched_.test(number) &&
+           !tiles_[slot]->touches(place_in_tile(other), box_in_tile(fat_boxes_[number], slot));
+}
+
 // --- Çift arama ---
 
 void World::search_later(u32 shape) {
@@ -798,6 +997,20 @@ void World::find_pairs(u32 begin, u32 end, u32 worker) {
         if (moves_freely) {
             static_tree_.query(fat_boxes_[number], visit);
         }
+        if (moves_freely && tile_count_ != 0) {
+            query_tiles(fat_boxes_[number], [&](u32 other) {
+                const u64 key = pair_key(number, other);
+                if (contacts_.has(key)) {
+                    return;
+                }
+                if (solver_index_[body] != 0) {
+                    push_new_pair(data, key);
+                } else if (are_touching(shapes_[number], all_shapes_[other], records()[body],
+                                        records()[all_shapes_.body_of(other)])) {
+                    request_wake(body);
+                }
+            });
+        }
     }
 }
 
@@ -853,7 +1066,7 @@ void World::number_new_pairs(u32, u32, u32) {
 
 void World::fill_new_pairs(u32 begin, u32 end, u32) {
     for (u32 i = begin; i < end; ++i) {
-        contacts_.fill(reserved_pairs_, i, new_pairs_[i], shapes_);
+        contacts_.fill(reserved_pairs_, i, new_pairs_[i], all_shapes_);
     }
 }
 
@@ -864,8 +1077,8 @@ u32 World::choose_new_pairs(u32 count) {
     u32 rest = 0;
     for (u32 i = 0; i < count; ++i) {
         const u64 key = new_pairs_[i];
-        const bool both_dynamic =
-            is_dynamic(shapes_[key >> 32].body) && is_dynamic(shapes_[static_cast<u32>(key)].body);
+        const bool both_dynamic = is_dynamic(all_shapes_.body_of(static_cast<u32>(key >> 32))) &&
+                                  is_dynamic(all_shapes_.body_of(static_cast<u32>(key)));
         if (both_dynamic) {
             sort_scratch_[rest++] = key;
         } else {
@@ -941,7 +1154,7 @@ void World::refresh_new_pair(WorkerData& data, u32 index) {
         data.staged_surface = place < staged_capacity_ ? place : no_index;
     }
     if (data.staged_surface != no_index) {
-        (void)refresh_contact(pair, staged_[data.staged_surface], a, b, shapes_);
+        (void)refresh_contact(pair, staged_[data.staged_surface], a, b, all_shapes_);
         if (pair.point_count != 0) {
             pair.manifold = data.staged_surface;
             data.staged_surface = no_index;
@@ -952,7 +1165,7 @@ void World::refresh_new_pair(WorkerData& data, u32 index) {
     // Yer kalmadı. Değen çifte dokunulmaz, finish_new_surfaces aynı hesabı doğrudan kendi yuvasına yapar.
     ContactPair trial = pair;
     Manifold unused{};
-    (void)refresh_contact(trial, unused, a, b, shapes_);
+    (void)refresh_contact(trial, unused, a, b, all_shapes_);
     if (trial.point_count != 0) {
         touched_.set(index);
     } else {
@@ -974,7 +1187,7 @@ u32 World::count_touched_pairs() {
 void World::place_new_surfaces(u32, u32, u32) {
     const u32 end = contacts_.end();
     u32 mesh_surfaces = 0;
-    if (mesh_shape_count_ != 0) {
+    if (mesh_shape_count_ + tile_count_ != 0) {
         grown_.for_each(end, [&](u32 index) {
             const SatCache& chain = contacts_.pair(index).cache;
             mesh_surfaces += static_cast<u32>(chain.b) - chain.a;
@@ -991,7 +1204,7 @@ void World::place_new_surfaces(u32, u32, u32) {
     }
     new_surfaces_ = contacts_.take_manifolds(count);
     if (mesh_surfaces != 0) {
-        grown_.for_each(end, [this](u32 index) { contacts_.grow(index, shapes_); });
+        grown_.for_each(end, [this](u32 index) { contacts_.grow(index, all_shapes_); });
     }
     runner_.set_phase(phase_contacts);
     runner_.add(&World::stage<&World::finish_new_surfaces>, this, AtomicBits::words_for(end), surface_words_per_part);
@@ -1056,7 +1269,8 @@ void World::finish_new_surfaces(u32 begin, u32 end, u32 worker) {
             if (pair.manifold != no_index) {
                 contacts_.manifold(number) = staged_[pair.manifold];
             } else {
-                (void)refresh_contact(pair, contacts_.manifold(number), from[pair.body_a], from[pair.body_b], shapes_);
+                (void)refresh_contact(pair, contacts_.manifold(number), from[pair.body_a], from[pair.body_b],
+                                      all_shapes_);
             }
             pair.manifold = number;
             changed_.set(number);
@@ -1066,7 +1280,7 @@ void World::finish_new_surfaces(u32 begin, u32 end, u32 worker) {
         for (u64 left = grown_.take_word(word); left != 0; left &= left - 1) {
             ContactPair& pair = contacts_.pair(word * 64 + static_cast<u32>(std::countr_zero(left)));
             const u32 wanted = pair.cache.b;
-            (void)refresh_mesh_contact(contacts_, pair, from[pair.body_a], from[pair.body_b], shapes_, true);
+            (void)refresh_mesh_contact(contacts_, pair, from[pair.body_a], from[pair.body_b], all_shapes_, true);
             data.unlisted_surfaces += wanted - pair.cache.b;
             finish_mesh_pair(data, pair, false);
         }
@@ -1085,9 +1299,7 @@ void World::collide_pairs(u32 begin, u32 end, u32 worker) {
             const ContactPair& pair = contacts_.pair(numbers[lane]);
             pairs[lane] = &pair;
             // Kutusu değişmemiş iki şekil hâlâ değiyordur. Durulmuş sahnede kutulara hiç bakılmaz.
-            if (searched_count_ != 0 && (searched_.test(pair.shape_a) || searched_.test(pair.shape_b)) &&
-                !(overlaps(fat_boxes_[pair.shape_a], fat_boxes_[pair.shape_b]) &&
-                  spheres_overlap(fat_boxes_[pair.shape_a], fat_boxes_[pair.shape_b]))) {
+            if (searched_count_ != 0 && has_left(pair)) {
                 ended_.set(numbers[lane]);
                 continue;
             }
@@ -1109,7 +1321,7 @@ void World::collide_pairs(u32 begin, u32 end, u32 worker) {
             }
             if (pair.has_mesh()) {
                 const bool reused = refresh_mesh_contact(
-                    contacts_, pair, from[pair.body_a], from[pair.body_b], shapes_, false);
+                    contacts_, pair, from[pair.body_a], from[pair.body_b], all_shapes_, false);
                 if (pair.cache.b > pair.cache.a) {
                     grown_.set(numbers[lane]);
                 } else {
@@ -1122,7 +1334,7 @@ void World::collide_pairs(u32 begin, u32 end, u32 worker) {
                 continue;
             }
             const bool reused = refresh_contact(pair, contacts_.manifold(pair.manifold), from[pair.body_a],
-                                                from[pair.body_b], shapes_);
+                                                from[pair.body_b], all_shapes_);
             mark_surface(pair.manifold);
             if (pair.point_count == 0) {
                 pair.manifold = no_index;
@@ -1146,6 +1358,13 @@ void World::finish_bodies(u32 begin, u32 end, u32 worker) {
         WIMBLE_ASSERT(is_finite(body.velocity) && is_finite(body.angular_velocity) && is_finite(body.delta_position),
                       "body %u is not finite after the step", index);
         BodyRecord& record = to[index];
+        if (bodies_[index].suspended) {
+            record = from[index];
+            if (desc_.allow_sleep && update_rest_timer(index, record)) {
+                ++rested;
+            }
+            continue;
+        }
         record.position = from[index].position + body.delta_position;
         record.rotation = normalize(body.delta_rotation * from[index].rotation);
         record.velocity = body.velocity;

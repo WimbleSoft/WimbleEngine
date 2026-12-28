@@ -55,7 +55,16 @@ HullContact collide_shapes(const Shape& a, const Shape& b, const Pose& pose, Sat
 
 // Çiftteki sıra: üçgen model, yoksa yarıçapı büyük olan A'dır.
 bool belongs_second(const Shape& shape, const Shape& other) {
-    return other.type == ShapeType::mesh || (shape.type != ShapeType::mesh && shape.radius < other.radius);
+    return is_made_of_triangles(other) || (!is_made_of_triangles(shape) && shape.radius < other.radius);
+}
+
+// A üçgen model ya da arazi. Sonuç onun ekseninde.
+u32 collide_surfaces(const Shape& a, const Shape& b, const Pose& pose, HullContact (&surfaces)[max_mesh_surfaces],
+                     f32& separation) {
+    const Pose shape = shape_pose(a, b, pose);
+    return a.type == ShapeType::terrain
+               ? collide_terrain(*a.terrain, b, shape.rotation, shape.position, surfaces, separation)
+               : collide_mesh(*a.mesh, b, shape.rotation, shape.position, surfaces, separation);
 }
 
 bool has_kept_still(const ContactPair& pair, const Pose& pose) {
@@ -98,7 +107,7 @@ OldSurface remember(const Manifold& manifold) {
 }
 
 // Noktalardan önce, yeni yuvanın kalan alanları.
-void start_surface(Manifold& manifold, const ContactPair& pair, const Shape* shapes) {
+void start_surface(Manifold& manifold, const ContactPair& pair, const ShapeTable& shapes) {
     const Material& a = shapes[pair.shape_a].material;
     const Material& b = shapes[pair.shape_b].material;
     manifold.friction = std::sqrt(a.friction * b.friction);
@@ -241,7 +250,7 @@ void ContactSet::unlink(u32 index, u32 side, u32 body) {
     }
 }
 
-u32 ContactSet::add(u64 key, const Shape* shapes) {
+u32 ContactSet::add(u64 key, const ShapeTable& shapes) {
     return available() == 0 ? no_index : fill(reserve(1), 0, key, shapes);
 }
 
@@ -249,7 +258,7 @@ ContactSet::NewPairs ContactSet::reserve(u32 count) {
     return {pair_pool_.take_batch(count), reserve_live(count)};
 }
 
-u32 ContactSet::fill(const NewPairs& reserved, u32 i, u64 key, const Shape* shapes) {
+u32 ContactSet::fill(const NewPairs& reserved, u32 i, u64 key, const ShapeTable& shapes) {
     u32 a = static_cast<u32>(key >> 32);
     u32 b = static_cast<u32>(key);
     if (belongs_second(shapes[a], shapes[b])) {
@@ -266,13 +275,13 @@ u32 ContactSet::fill(const NewPairs& reserved, u32 i, u64 key, const Shape* shap
     pair = {};
     pair.shape_a = a;
     pair.shape_b = b;
-    pair.body_a = shapes[a].body;
-    pair.body_b = shapes[b].body;
+    pair.body_a = shapes.body_of(a);
+    pair.body_b = shapes.body_of(b);
     pair.allowed_motion = -1.0f; // ilk adımda mutlaka hesaplanır
     pair.reuse_motion = quarter < 0.02f ? quarter : 0.02f;
     pair.radius_b = shapes[b].radius;
     pair.manifold = no_index;
-    if (shapes[a].type == ShapeType::mesh) {
+    if (is_made_of_triangles(shapes[a])) {
         pair.cache = {SatAxis::mesh, 0, 0};
     }
 
@@ -291,7 +300,7 @@ void ContactSet::release_manifold(u32 manifold) {
     manifold_pool_.give_back(manifold);
 }
 
-void ContactSet::grow(u32 index, const Shape* shapes) {
+void ContactSet::grow(u32 index, const ShapeTable& shapes) {
     ContactPair& pair = pairs_[index];
     WIMBLE_ASSERT(pair.has_mesh());
     u32 last = no_index;
@@ -556,7 +565,7 @@ u32 find_still_pairs(const ContactPair* const (&pairs)[8], u32 lanes, const Body
 }
 
 bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a, const BodyRecord& b,
-                     const Shape* shapes) {
+                     const ShapeTable& shapes) {
     const Pose pose = relative_pose(a, b);
     if (has_kept_still(pair, pose)) {
         if (pair.point_count != 0) {
@@ -583,7 +592,7 @@ bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a,
 }
 
 bool refresh_mesh_contact(ContactSet& contacts, ContactPair& pair, const BodyRecord& a, const BodyRecord& b,
-                          const Shape* shapes, bool final) {
+                          const ShapeTable& shapes, bool final) {
     const Pose pose = relative_pose(a, b);
     if (has_kept_still(pair, pose)) {
         if (pair.point_count != 0) {
@@ -596,10 +605,9 @@ bool refresh_mesh_contact(ContactSet& contacts, ContactPair& pair, const BodyRec
 
     const Shape& shape_a = shapes[pair.shape_a];
     const Shape& shape_b = shapes[pair.shape_b];
-    const Pose shape = shape_pose(shape_a, shape_b, pose);
     HullContact surfaces[max_mesh_surfaces];
     f32 separation = 0.0f;
-    const u32 found = collide_mesh(*shape_a.mesh, shape_b, shape.rotation, shape.position, surfaces, separation);
+    const u32 found = collide_surfaces(shape_a, shape_b, pose, surfaces, separation);
     const u32 held = pair.cache.a;
     if (found > held && !final) {
         pair.cache.b = static_cast<u8>(found);
@@ -654,11 +662,10 @@ bool are_touching(const Shape& a, const Shape& b, const BodyRecord& body_a, cons
         return are_touching(b, a, body_b, body_a);
     }
     const Pose pose = relative_pose(body_a, body_b);
-    if (a.type == ShapeType::mesh) {
-        const Pose shape = shape_pose(a, b, pose);
+    if (is_made_of_triangles(a)) {
         HullContact surfaces[max_mesh_surfaces];
         f32 separation = 0.0f;
-        return collide_mesh(*a.mesh, b, shape.rotation, shape.position, surfaces, separation) != 0;
+        return collide_surfaces(a, b, pose, surfaces, separation) != 0;
     }
     SatCache cache;
     return collide_shapes(a, b, pose, cache).point_count != 0;
