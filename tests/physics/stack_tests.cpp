@@ -60,7 +60,8 @@ TEST_CASE(pyramid_55) {
 }
 
 TEST_CASE(thrown_boxes_break_the_pyramids) {
-    // Yavaş derlemelerde yan yana iki piramit: dört kutunun ikisi onlara 29. adımda çarpar, ikisi boşluğa gider.
+    // Yavaş derlemelerde yan yana iki piramit, z = -1,5'te: dört kutunun ikisi onlara çarpar, ikisi boşluğa gider.
+    constexpr f64 front_z = test::slow_divisor == 1 ? 8.0 : -1.0;
     constexpr u32 pyramids = test::slow_divisor == 1 ? 36 : 2;
     constexpr u32 columns = test::slow_divisor == 1 ? 6 : 2;
     constexpr u32 hits = test::slow_divisor == 1 ? 4 : 2;
@@ -70,7 +71,7 @@ TEST_CASE(thrown_boxes_break_the_pyramids) {
     World world;
     world.init(samples::physics::pyramid_world());
     samples::physics::build_pyramids(world, pyramids, 10);
-    samples::physics::throw_boxes(world);
+    samples::physics::throw_boxes(world, front_z);
     for (u32 i = 1; i <= samples::physics::thrown_box_count; ++i) {
         REQUIRE(world.is_valid({boxes + i, 1}));
         REQUIRE_LT(std::abs(world.state({boxes + i, 1}).velocity.z + 60.0f), 1e-3f);

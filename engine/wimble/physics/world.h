@@ -6,6 +6,7 @@
 #include "wimble/physics/body.h"
 #include "wimble/physics/contacts.h"
 #include "wimble/physics/joints.h"
+#include "wimble/physics/sleep.h"
 #include "wimble/physics/solver_body.h"
 #include "wimble/physics/solver_contact.h"
 #include "wimble/physics/solver_joint.h"
@@ -39,8 +40,15 @@ public:
     [[nodiscard]] BodyState state(BodyId id) const;
     // Ondan bir önceki adımın sonundaki durum, çizim ikisinin arasını tamamlar. Gövdenin geçmişi yoksa state ile aynı.
     [[nodiscard]] BodyState previous_state(BodyId id) const;
-    // Sabit gövdeye verilemez.
+    // Sabit gövdeye verilemez. Uyuyanı uyandırır.
     void set_velocity(BodyId id, Vec3 linear, Vec3 angular);
+
+    // Yarım saniye duran, birbirine değen ya da ekli cisimler birlikte uyur. Uyanma da birliktedir ve sonraki step'in
+    // içinde olur; max_awake doluysa yer açılınca.
+    void wake(BodyId id);
+    // Sabit gövde hiç uyanık değildir, kinematik gövde hep uyanıktır.
+    [[nodiscard]] bool is_awake(BodyId id) const;
+    [[nodiscard]] u32 awake_count() const { return awake_count_; }
 
     // Gövdelerden en az biri hareketli olmalı. Yer yoksa ya da iki gövdede birden boş renk kalmadıysa geçersiz kimlik
     // döner; gövde başına 16 ekleme kadar renk hep vardır. Gövdesi silinen eklem de silinir.
@@ -61,7 +69,7 @@ private:
     friend struct WorldTesting;
     struct SolverStages;
 
-    // Aşama sürelerinin toplandığı evreler. new_pairs ve colors yalnızca tek parçalı aşama içerir.
+    // Aşama sürelerinin toplandığı evreler. new_pairs, colors ve sleep_lists yalnızca tek parçalı aşama içerir.
     enum Phase : u32 {
         phase_tree,
         phase_pairs,
@@ -74,6 +82,8 @@ private:
         phase_joints,
         phase_solve,
         phase_finish,
+        phase_sleep,
+        phase_sleep_lists,
         phase_count,
     };
     static_assert(phase_count <= StageRunner::max_phases);
@@ -85,6 +95,7 @@ private:
         u32 manifolds;
         u32 reused_manifolds;
         u32 points;
+        u32 rested_bodies;
     };
 
     // Aynı aşamada çözülen ardışık temas ya da eklem grupları: ya tek büyük renk ya da birkaç küçük renk. Küçükler tek
@@ -110,12 +121,25 @@ private:
     void collide_pairs(u32 begin, u32 end, u32 worker); // sekizer çiftlik öbekler
     void gather_color_changes(u32 begin, u32 end, u32 worker); // changed_ kelimeleri
     void finish_bodies(u32 begin, u32 end, u32 worker);
+    void wake_bodies(u32 begin, u32 end, u32); // uyanıklar listesine yeni girenler
+    void list_woken_pairs(u32 begin, u32 end, u32); // changing_pairs_ kelimeleri
+    void settle_bodies(u32 begin, u32 end, u32);
+    void begin_islands(u32 begin, u32 end, u32);
+    void join_pairs(u32 begin, u32 end, u32);
+    void join_joints(u32 begin, u32 end, u32);
+    void find_restless(u32 begin, u32 end, u32);
+    void put_to_sleep(u32 begin, u32 end, u32);
+    void drop_sleeping_colors(u32 begin, u32 end, u32);
     // Tek parçalı aşamalar. Sonrakilerin boyu bunların sonucuna bağlıdır, listeye onları kendileri ekler.
     void update_pairs(u32, u32, u32);
     void number_new_pairs(u32, u32, u32);
     void remove_ended_pairs(u32, u32, u32);
+    void finish_wake(u32, u32, u32);
+    void count_color_changes(u32, u32, u32);
     void update_colors(u32, u32, u32);
-    void update_moving_tree(u32, u32, u32);
+    void finish_step(u32, u32, u32);
+    void choose_sleepers(u32, u32, u32);
+    void finish_sleep(u32, u32, u32);
 
     void collect_moved_shapes();
     void push_new_pair(WorkerData& data, u64 key);
@@ -127,9 +151,21 @@ private:
     void add_solver_stages();
     // Bağlantı noktaları gövdelerin kökünde verilir.
     JointId add_joint(Joint& joint, BodyId a, BodyId b);
-    void add_moving_tree_build();
+    void add_tree_stages(BoxTree& tree);
+    void update_trees();
     [[nodiscard]] Aabb shape_box(const Shape& shape, const BodyRecord& record) const;
     [[nodiscard]] bool is_dynamic(u32 body) const { return bodies_[body].type == BodyType::dynamic; }
+
+    [[nodiscard]] bool is_asleep(u32 body) const { return solver_index_[body] == 0 && is_dynamic(body); }
+    [[nodiscard]] bool is_driven(u32 body) const;
+    void request_wake(u32 body);
+    void wake_touched(const ContactPair& pair);
+    [[nodiscard]] bool wake_islands();
+    void move_shapes(BoxTree& from, BoxTree& to);
+    [[nodiscard]] bool update_rest_timer(u32 body, const BodyRecord& record);
+    [[nodiscard]] bool is_rested(u32 body) const;
+    void add_island_stages();
+    void join_bodies(u32 a, u32 b);
 
     [[nodiscard]] const BodyRecord* records() const { return records_[current_]; }
     [[nodiscard]] BodyState state_in(const BodyRecord* copy, BodyId id) const;
@@ -147,7 +183,7 @@ private:
     IndexPool shape_pool_;
     u32* awake_bodies_ = nullptr; // hareketli ve kinematik
     u32 awake_count_ = 0;
-    u32* solver_index_ = nullptr; // gövde başına: awake_bodies_ içindeki yeri + 1, sabit gövdede 0
+    u32* solver_index_ = nullptr; // gövde başına: awake_bodies_ içindeki yeri + 1, sabit ve uyuyan gövdede 0
 
     SolverBodies solver_{}; // adım başında doldurulur
     SolverBody* solver_bodies_ = nullptr;
@@ -155,7 +191,9 @@ private:
     WorldInertia* gyroscopic_inertias_ = nullptr;
     u8* gyroscopic_lanes_ = nullptr;
     ContactSources contact_sources_{}; // adım başında doldurulur
-    void* batches_ = nullptr; // ContactBatch<f32x8> ya da testte ContactBatch<f32x8_ref>
+    // ContactBatch<f32x8> ya da testte ContactBatch<f32x8_ref>. Çözücü çalışmazken aynı bellek new_pairs_, sort_scratch_
+    // ve color_changes_'tır.
+    void* batches_ = nullptr;
     SolverRun runs_[ContactSet::color_count] = {};
     u32 run_count_ = 0;
     u32 color_first_batch_[ContactSet::color_count] = {};
@@ -167,15 +205,30 @@ private:
     bool reference_solver_ = false;
 
     BoxTree static_tree_;
-    BoxTree moving_tree_;
-    u32 moved_since_build_ = 0;
+    BoxTree moving_tree_; // yalnızca uyanıklar
+    BoxTree sleeping_tree_;
+
+    u32 step_index_ = 0;
+    u32 sleeping_count_ = 0;
+    RestTimer* rest_timers_ = nullptr; // gövde başına
+    IslandLink* island_links_ = nullptr; // gövde başına, yalnızca uyuyanda geçerli
+    IslandForest islands_;
+    AtomicBits restless_; // uyanıklar listesindeki yerler: grubu uyuyamayanlar
+    AtomicBits wake_requests_; // grubu uyandırılacak, uyuyan gövdeler
+    AtomicBits changing_pairs_; // uyuyan ya da uyanan gövdelerin, uyanıklık listesi değişen çiftleri
+    AtomicBits changing_shapes_; // aynı gövdelerin ağaç değiştiren şekilleri
+    u32* sleepers_ = nullptr; // son uyuyanlar
+    u32 sleeper_count_ = 0;
+    u32 settle_steps_ = 0; // sleepers_ kaç adım daha yazılacak
+    u32 first_woken_ = 0; // bu adımda uyananların awake_bodies_ içindeki ilk yeri
+    u32 first_woken_pair_ = 0; // çiftlerininki, ContactSet::live_pairs içinde
 
     ContactSet contacts_;
     u32 overflow_cursor_ = 0; // taşma kümesinde rengi yeniden aranacak ilk yer
     AtomicBits moved_; // kutusu değişen, sonraki adımda çifti aranacak şekiller
     AtomicBits searched_; // bu adımda çifti aranan şekiller
     AtomicBits ended_; // kutuları ayrılan çiftler
-    AtomicBits changed_; // yüzeyi doğan ya da kaybolan, çözücüde henüz yer bulamayan çiftler
+    AtomicBits changed_; // yüzeyi doğan ya da kaybolan, gövdesi uyanan, çözücüde henüz yer bulamayan çiftler
     ColorRequest* color_changes_ = nullptr; // changed_ içindekiler, numara sırasıyla
     u32* color_change_first_ = nullptr; // changed_ kelimesinin color_changes_ içindeki ilk yeri
     u32 color_change_count_ = 0;

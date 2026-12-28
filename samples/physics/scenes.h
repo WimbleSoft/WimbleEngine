@@ -15,11 +15,20 @@ void build_pyramids(wimble::physics::World& world, wimble::u32 pyramids, wimble:
 // z yönünde 20 m/s ile çekilir ve üsttekiler yıkılır.
 void topple_pyramids(wimble::physics::World& world, wimble::u32 pyramids, wimble::u32 base);
 
-// Yalnızca tabanı 10 kutuluk piramitlerle kurulmuş dünyada ve adımlar arasında: S1'in önünden, -z yönünde 60 m/s ile
-// giden 500 kg'lık küpler ekler. Ortadaki dört sütunun en öndeki piramitlerine gider, numaraları sonuncu kutudan sürer.
+// Yalnızca tabanı 10 kutuluk piramitlerle kurulmuş dünyada ve adımlar arasında: piramitlerin önünden, -z yönünde 60 m/s
+// ile giden 500 kg'lık küpler ekler. Ortadaki dört sütunun en öndeki piramitlerine gider, numaraları sonuncu kutudan
+// sürer. front_z o piramitlerin ön yüzüdür, varsayılanı S1'inki.
 inline constexpr wimble::u32 thrown_box_count = 4;
 inline constexpr wimble::f32 thrown_box_half_size = 1.0f;
-void throw_boxes(wimble::physics::World& world);
+void throw_boxes(wimble::physics::World& world, wimble::f64 front_z = 8.0);
+
+// Bütün cisimler uyuyana ya da most_steps adım atılana kadar ilerletir. Dönen: atılan adım.
+wimble::u32 run_until_asleep(wimble::physics::World& world, wimble::JobSystem& jobs, wimble::u32 most_steps);
+
+// S5, sabit şekiller olmadan: bir zemin, uyuyan 10 kutuluk piramitler (en çok 2.000) ve aralarındaki koridorlarda
+// hiç durmadan yuvarlanan küreler (en çok 10). Hareketli sınırı bütün kutuları birden almaz: öbek öbek eklenir ve
+// uyutulurlar. S5'in kendisi 2.000 piramit ve 10 küre, varsayılan sınırlarla.
+void build_sleeping_field(wimble::physics::World& world, wimble::JobSystem& jobs, wimble::u32 piles, wimble::u32 balls);
 
 // Yalnızca S1'in, yıkılmış hali ve atılan kutular da dahil, sığacağı kadar bellek, uyku kapalı.
 [[nodiscard]] wimble::physics::WorldDesc pyramid_world();

@@ -3,20 +3,18 @@
 #include "wimble/core/assert.h"
 
 #include <bit>
+#include <new>
 
 namespace wimble::physics {
 
-namespace {
-
-constexpr u32 type_count = 2;
-
-} // namespace
-
 void JointSet::init(Arena& arena, u32 max_joints) {
     joints_ = require_array<Joint>(arena, max_joints);
+    lists_ = require_array<std::atomic<u8>>(arena, max_joints);
     for (u32 i = 0; i < max_joints; ++i) {
         joints_[i].generation = 0;
+        new (&lists_[i]) std::atomic<u8>(no_list);
     }
+    awake_count_ = 0;
     pool_.init(arena, max_joints);
     order_ = require_array<u32>(arena, max_joints);
     group_capacity_ = max_joints / 8 + 1 + color_count * type_count;
@@ -27,7 +25,7 @@ void JointSet::init(Arena& arena, u32 max_joints) {
     changed_ = false;
 }
 
-u32 JointSet::add(const Joint& source, Body* bodies) {
+u32 JointSet::add(const Joint& source, Body* bodies, bool awake) {
     Body& a = bodies[source.body_a];
     Body& b = bodies[source.body_b];
     // Hareketli olmayan gövdenin maskesi hep 0'dır.
@@ -50,6 +48,7 @@ u32 JointSet::add(const Joint& source, Body* bodies) {
     a.first_joint = index * 2;
     joint.next[1] = b.first_joint;
     b.first_joint = index * 2 + 1;
+    set_awake(index, awake);
     changed_ = true;
     return index;
 }
@@ -72,6 +71,7 @@ void JointSet::remove(u32 index, Body* bodies) {
     unlink(b, index * 2 + 1);
     a.joint_colors &= ~(1u << joint.color);
     b.joint_colors &= ~(1u << joint.color);
+    set_awake(index, false);
     ++joint.generation;
     // Nesli başa dönen yuva yeniden kullanılmaz.
     if (joint.generation != 0) {
@@ -95,11 +95,11 @@ void JointSet::update_groups() {
         return;
     }
     changed_ = false;
-    const auto list_of = [](const Joint& joint) { return joint.color * type_count + static_cast<u32>(joint.type); };
     u32 next[color_count * type_count] = {}; // önce sayı, sonra listenin sıradaki yeri
     for (u32 i = 0; i < pool_.end(); ++i) {
-        if ((joints_[i].generation & 1) != 0) {
-            ++next[list_of(joints_[i])];
+        const u8 list = lists_[i].load(std::memory_order_relaxed);
+        if (list != no_list) {
+            ++next[list];
         }
     }
     u32 begin = 0;
@@ -117,10 +117,12 @@ void JointSet::update_groups() {
         begin += count;
     }
     color_first_group_[color_count] = group_count;
+    awake_count_ = begin;
     WIMBLE_ASSERT(group_count <= group_capacity_);
     for (u32 i = 0; i < pool_.end(); ++i) {
-        if ((joints_[i].generation & 1) != 0) {
-            order_[next[list_of(joints_[i])]++] = i;
+        const u8 list = lists_[i].load(std::memory_order_relaxed);
+        if (list != no_list) {
+            order_[next[list]++] = i;
         }
     }
 }

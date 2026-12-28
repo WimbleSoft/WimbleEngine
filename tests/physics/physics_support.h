@@ -89,6 +89,7 @@ inline physics::WorldDesc small_world() {
     desc.max_pairs = 16384;
     desc.max_manifolds = 16384;
     desc.max_joints = 1024;
+    desc.allow_sleep = false; // uykunun kendi testleri açar
     return desc;
 }
 

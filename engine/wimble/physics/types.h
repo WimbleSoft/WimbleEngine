@@ -51,7 +51,7 @@ struct BodyDesc {
     const ShapeDesc* shapes = nullptr;
     u32 shape_count = 0;
     u64 user = 0; // kayıtlarla birlikte okunacak
-    bool debris = false; // uykuyla birlikte okunacak
+    bool debris = false; // moloz: hareketli sayısı 2.000'i aşınca daha kolay uyur
 };
 
 // generation 0 geçersiz.
@@ -92,14 +92,14 @@ struct HingeDesc {
 
 struct WorldDesc {
     u32 max_bodies = 32768;
-    u32 max_awake = 4096; // kinematikler dahil
+    u32 max_awake = 4096; // kinematikler dahil. Doluyken uyandırılan grup, yer açılana kadar sabit davranır
     u32 max_shapes = 65536;
     u32 max_pairs = 65536;
     u32 max_manifolds = 98304;
     u32 max_joints = 8192;
     u32 substeps = 4;
     f32 gravity = 9.81f;
-    bool allow_sleep = true; // uykuyla birlikte okunacak
+    bool allow_sleep = true;
 };
 
 struct BodyState {
@@ -120,6 +120,7 @@ struct StepStats {
     u64 joints_ns; // eklemlerin hazırlanması dahil
     u64 solve_ns; // temaslar ve gövdelerin ilerletilmesi
     u64 finish_ns;
+    u64 sleep_ns; // grupların bulunması, uyutma ve uyandırma
     u64 serial_ns; // toplamın hep tek çekirdekte geçen kısmı; taşma kümesi ve küçük renkler gibi, boyu yüzünden tek
                    // parça kalan aşamalar hariç
     u64 yields; // uzun bekleyen worker'ların işletim sistemine yol vermesi
@@ -127,14 +128,15 @@ struct StepStats {
     u32 overflow_manifolds; // renk bulamayan, tek çekirdekte çözülenler
     // Çözücüde yer olmadığı için, sonraki adımda yeniden denenir. Hareketsiz cisimle olanlar en son düşer.
     u32 dropped_manifolds;
-    u32 awake_bodies;
-    u32 joints;
+    u32 awake_bodies; // adımın sonunda, kinematikler dahil
+    u32 sleeping_bodies;
+    u32 joints; // uyanık cisimlerin
     u32 moved_shapes; // büyütülmüş kutusundan çıkanlar
-    u32 pairs;
+    u32 pairs; // en az bir gövdesi uyanık
     u32 new_pairs;
     u32 ended_pairs;
     u32 dropped_pairs; // yer olmadığı için kurulmayan ya da çıkarılan, sonraki adımda yeniden aranır
-    u32 manifolds; // temas noktası olan yüzeyler
+    u32 manifolds; // temas noktası olan yüzeyler, bu adımda uyananlarınki hariç
     u32 reused_manifolds;
     u32 points;
 };

@@ -542,7 +542,7 @@ namespace {
 // Gövdenin zeminle, çözücüde yeri olan bir teması var mı.
 bool is_solved_with(const World& world, BodyId body, BodyId floor) {
     const ContactSet& contacts = world.contacts();
-    for (u32 i = 0; i < contacts.count(); ++i) {
+    for (u32 i = 0; i < contacts.live_count(); ++i) {
         const ContactPair& pair = contacts.pair(contacts.live_pairs()[i]);
         const bool matches = (pair.body_a == body.index && pair.body_b == floor.index) ||
                              (pair.body_a == floor.index && pair.body_b == body.index);

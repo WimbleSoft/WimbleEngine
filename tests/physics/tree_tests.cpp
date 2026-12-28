@@ -151,6 +151,76 @@ TEST_CASE(tree_matches_brute_force) {
     REQUIRE_GT(pairs, count);
 }
 
+TEST_CASE(tree_follows_inserts_and_removes) {
+    // Yeniden kurulmadan büyüyüp küçülen ağaç. Boyu 8, 64 ve 512'yi iki yönde de geçer: düzey eklenir ve kalkar.
+    constexpr u32 capacity = 600;
+    std::mt19937 random(25);
+    Arena arena;
+    REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 1 * mib}));
+    BoxTree tree;
+    tree.init(arena, capacity);
+    std::vector<Aabb> boxes(capacity);
+    for (Aabb& box : boxes) {
+        const Vec3 center = test::random_vec3(random) * 8.0f;
+        box = {center - Vec3{0.5f, 0.5f, 0.5f}, 0.0f, center + Vec3{0.5f, 0.5f, 0.5f}, 0.0f};
+    }
+    std::vector<u64> keys(capacity);
+    std::vector<u64> scratch(capacity);
+    std::vector<bool> inside(capacity, false);
+    std::vector<u32> found;
+    std::vector<u32> expected;
+    Stages stages(2);
+    constexpr u32 steps = 80;
+    u32 largest = 0;
+    for (u32 step = 0; step < steps; ++step) {
+        const bool grows = step % 40 < 20;
+        for (u32 edit = random() % 250; edit > 0; --edit) {
+            const u32 id = random() % capacity;
+            // Arada ters yönde değişiklik de olur.
+            if (inside[id] == grows && edit % 32 != 0) {
+                continue;
+            }
+            if (inside[id]) {
+                tree.remove(id);
+            } else {
+                tree.insert(id);
+            }
+            inside[id] = !inside[id];
+        }
+        if (step == steps - 1) {
+            for (u32 id = 0; id < capacity; ++id) {
+                if (inside[id]) {
+                    tree.remove(id);
+                    inside[id] = false;
+                }
+            }
+        }
+        largest = tree.size() > largest ? tree.size() : largest;
+        stages.run([&](StageRunner& runner) {
+            if (step == 30) {
+                tree.add_build_stages(runner, boxes.data(), keys.data(), scratch.data());
+            } else {
+                tree.add_refit_stages(runner, boxes.data());
+            }
+        });
+        REQUIRE(!tree.is_stale());
+        for (u32 i = step % 7; i < capacity; i += 7) {
+            found.clear();
+            tree.query(boxes[i], [&](u32 other) { found.push_back(other); });
+            std::sort(found.begin(), found.end());
+            expected.clear();
+            for (u32 j = 0; j < capacity; ++j) {
+                if (inside[j] && overlaps(boxes[i], boxes[j])) {
+                    expected.push_back(j);
+                }
+            }
+            REQUIRE(found == expected);
+        }
+    }
+    REQUIRE_GT(largest, 512u);
+    REQUIRE_EQ(tree.size(), 0u);
+}
+
 TEST_CASE(tree_refit_keeps_every_box) {
     // Bir kez kurulup hep yenilenen ağaç yavaşlar ama hiçbir kutuyu kaçırmaz.
     constexpr u32 count = 100;

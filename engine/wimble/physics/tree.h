@@ -34,6 +34,8 @@ static_assert(sizeof(Aabb) == 32);
 // yüzden çocuk adresi saklanmaz ve değişen kutunun yalnızca üstündeki düğümler yenilenir.
 // Sorgu değiştirmez, her thread'den aynı anda yapılabilir.
 //
+// Eklenen numara sıranın sonuna girer, çıkanın yerine sonuncusu gelir: birkaç değişiklik için yenileme yeter.
+//
 // Kurulum ve yenileme StageRunner'a aşama olarak eklenir. O aşamalar bitene kadar boxes, keys ve scratch yaşamalı,
 // sorgu yapılmamalı.
 class BoxTree {
@@ -44,23 +46,27 @@ public:
     // Numaralar da capacity'den küçüktür. Yer yoksa WIMBLE_CHECK.
     void init(Arena& arena, u32 capacity);
 
-    // Ağaç yeniden kurulana kadar sorgu yapılmaz.
+    // Ağaç yeniden kurulana ya da yenilenene kadar sorgu yapılmaz.
     void insert(u32 id);
     void remove(u32 id);
-    [[nodiscard]] bool needs_build() const { return needs_build_; }
+    [[nodiscard]] bool is_stale() const { return is_stale_; }
+    // Yenileme de doğru sonuç verir ama ağaç o kadar bozuldu ki sorgular yavaşlar. Süreye değil sayıya bakar: ağacın
+    // sırası her çalıştırmada aynı kalır.
+    [[nodiscard]] bool needs_build() const { return wear_ > count_; }
+    void count_moves(u32 moved) { wear_ += moved; }
     [[nodiscard]] u32 size() const { return count_; }
 
     // boxes numarayla dizinlenir. keys ve scratch, size() uzunluğunda çalışma alanıdır.
     void add_build_stages(StageRunner& runner, const Aabb* boxes, u64* keys, u64* scratch);
     // Kutusu değişen numara. Her thread'den, yenileme aşamalarından önce.
-    void mark_changed(u32 id) { mark(changed_[0], slots_[id] / 8); }
-    // Yalnızca işaretlenenlerin dalları. Kutular çok yer değiştirdiyse sorgular yavaşlar, sonuç değişmez.
+    void mark_changed(u32 id) { changed_[0].set_once(slots_[id] / 8); }
+    // Yalnızca işaretlenenlerin, eklenenlerin ve çıkanların dalları.
     void add_refit_stages(StageRunner& runner, const Aabb* boxes);
 
     // visit(u32 id), kutusu box'a değen her numara için. Sıra yalnızca ağaca ve box'a bağlıdır.
     template <class F>
     void query(const Aabb& box, const F& visit) const {
-        WIMBLE_ASSERT(!needs_build_, "tree is queried before it is built");
+        WIMBLE_ASSERT(!is_stale_, "tree is queried before it is updated");
         if (count_ == 0) {
             return;
         }
@@ -115,13 +121,8 @@ private:
     static void stage(void* context, u32 begin, u32 end, u32 worker) {
         (static_cast<BoxTree*>(context)->*Function)(begin, end, worker);
     }
-    // İşaretli bite yeniden yazılmaz: aynı daldaki kutular çoğunlukla birlikte değişir.
-    static void mark(AtomicBits& changed, u32 node) {
-        if (!changed.test(node)) {
-            changed.set(node);
-        }
-    }
 
+    void update_levels();
     void measure(u32 begin, u32 end, u32 worker);
     void choose_grid(u32, u32, u32);
     void write_keys(u32 begin, u32 end, u32 worker);
@@ -135,10 +136,12 @@ private:
     u32* slots_ = nullptr; // numaradan sıradaki yerine
     u32 capacity_ = 0;
     u32 count_ = 0;
+    u32 peak_count_ = 0; // son kurulumdan ya da yenilemeden beri en çok, işaretler buna kadar uzanır
+    u32 wear_ = 0; // son kurulumdan beri
+    bool is_stale_ = false;
     u32 level_count_ = 0;
-    u32 level_first_[max_levels] = {}; // 0. düzey yapraklar
+    u32 level_first_[max_levels] = {}; // 0. düzey yapraklar; üst sınıra göre, ağaç büyüyünce düğümler taşınmaz
     u32 level_size_[max_levels] = {};
-    bool needs_build_ = false;
     AtomicBits changed_[max_levels]; // düzey başına, kutusu değişen düğümler
 
     // Aşamalar sürerken kullanılanlar.

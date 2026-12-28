@@ -10,6 +10,8 @@ constexpr f32 infinity = std::numeric_limits<f32>::infinity();
 
 constexpr u32 items_per_part = 256;
 constexpr u32 nodes_per_part = 32;
+// Eklenen ya da çıkan bir numara, yer değiştiren kaç kutu kadar bozar: yerine gelen kutu hep uzaktandır.
+constexpr u32 edit_wear = 4;
 
 // Bitlerin arasına ikişer boşluk koyar.
 u32 spread_bits(u32 value) {
@@ -44,6 +46,7 @@ void BoxTree::init(Arena& arena, u32 capacity) {
     for (u32 size = capacity; levels == 0 || size > 1; ++levels) {
         WIMBLE_CHECK(capacity != 0 && levels < max_levels, "tree capacity %u is out of range", capacity);
         size = size / 8 + (size % 8 != 0 ? 1u : 0u);
+        level_first_[levels] = nodes;
         nodes += size;
         changed_[levels].init(arena, size);
     }
@@ -52,16 +55,20 @@ void BoxTree::init(Arena& arena, u32 capacity) {
     slots_ = require_array<u32>(arena, capacity);
     capacity_ = capacity;
     count_ = 0;
+    peak_count_ = 0;
+    wear_ = 0;
+    is_stale_ = false;
     level_count_ = 0;
-    level_size_[0] = 0;
-    needs_build_ = false;
 }
 
 void BoxTree::insert(u32 id) {
     WIMBLE_ASSERT(id < capacity_ && count_ < capacity_);
+    changed_[0].set_once(count_ / 8);
     slots_[id] = count_;
     ids_[count_++] = id;
-    needs_build_ = true;
+    peak_count_ = count_ > peak_count_ ? count_ : peak_count_;
+    wear_ += edit_wear;
+    is_stale_ = true;
 }
 
 void BoxTree::remove(u32 id) {
@@ -70,14 +77,27 @@ void BoxTree::remove(u32 id) {
     const u32 last = ids_[--count_];
     ids_[slot] = last;
     slots_[last] = slot;
-    needs_build_ = true;
+    changed_[0].set_once(slot / 8);
+    changed_[0].set_once(count_ / 8);
+    wear_ += edit_wear;
+    is_stale_ = true;
+}
+
+void BoxTree::update_levels() {
+    level_count_ = 0;
+    for (u32 nodes = count_; nodes > (level_count_ == 0 ? 0u : 1u); ++level_count_) {
+        nodes = (nodes + 7) / 8;
+        level_size_[level_count_] = nodes;
+    }
 }
 
 void BoxTree::add_build_stages(StageRunner& runner, const Aabb* boxes, u64* keys, u64* scratch) {
-    // Bütün düğümler yenileneceği için eski işaretlerin hükmü kalmaz. Eski yaprak sayısıyla silinir.
-    changed_[0].clear(level_size_[0]);
-    needs_build_ = false;
-    level_count_ = 0;
+    // Bütün düğümler yenileneceği için eski işaretlerin hükmü kalmaz.
+    changed_[0].clear((peak_count_ + 7) / 8);
+    peak_count_ = count_;
+    wear_ = 0;
+    is_stale_ = false;
+    update_levels();
     if (count_ == 0) {
         return;
     }
@@ -86,15 +106,6 @@ void BoxTree::add_build_stages(StageRunner& runner, const Aabb* boxes, u64* keys
     for (Range& range : ranges_) {
         range = {{infinity, infinity, infinity}, {-infinity, -infinity, -infinity}};
     }
-    u32 first = 0;
-    u32 nodes = count_;
-    do {
-        nodes = (nodes + 7) / 8;
-        level_first_[level_count_] = first;
-        level_size_[level_count_] = nodes;
-        first += nodes;
-        ++level_count_;
-    } while (nodes > 1);
 
     runner.add(&BoxTree::stage<&BoxTree::measure>, this, count_, items_per_part);
     runner.add(&BoxTree::stage<&BoxTree::choose_grid>, this, 1, 1);
@@ -108,12 +119,19 @@ void BoxTree::add_build_stages(StageRunner& runner, const Aabb* boxes, u64* keys
 }
 
 void BoxTree::add_refit_stages(StageRunner& runner, const Aabb* boxes) {
-    WIMBLE_ASSERT(!needs_build_);
     boxes_ = boxes;
-    for (u32 level = 0; level < level_count_; ++level) {
-        levels_[level] = {this, level};
-        runner.add(&BoxTree::refit_changed_nodes, &levels_[level], AtomicBits::words_for(level_size_[level]), 1);
+    is_stale_ = false;
+    update_levels();
+    u32 nodes = peak_count_;
+    if (count_ == 0) {
+        changed_[0].clear((nodes + 7) / 8);
     }
+    for (u32 level = 0; level < level_count_; ++level) {
+        nodes = (nodes + 7) / 8;
+        levels_[level] = {this, level};
+        runner.add(&BoxTree::refit_changed_nodes, &levels_[level], AtomicBits::words_for(nodes), 1);
+    }
+    peak_count_ = count_;
 }
 
 // --- Kurulum ---
@@ -177,9 +195,12 @@ void BoxTree::refit_changed_nodes(void* context, u32 begin, u32 end, u32) {
     for (u32 word = begin; word < end; ++word) {
         for (u64 left = tree.changed_[level.number].take_word(word); left != 0; left &= left - 1) {
             const u32 index = word * 64 + static_cast<u32>(std::countr_zero(left));
-            tree.refit(level.number, index);
+            // Ağaç küçülünce boşalan düğümün kendisi yoktur ama üstü onu hâlâ sayar.
+            if (index < tree.level_size_[level.number]) {
+                tree.refit(level.number, index);
+            }
             if (has_parent) {
-                mark(tree.changed_[level.number + 1], index / 8);
+                tree.changed_[level.number + 1].set_once(index / 8);
             }
         }
     }

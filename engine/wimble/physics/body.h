@@ -46,8 +46,10 @@ struct alignas(64) Body {
     Vec3 center; // kayıttaki konumun köke göre yeri
     BodyType type;
     bool gyroscopic; // asal eylemsizlikleri birbirinden belirgin biçimde farklı
+    bool debris; // kalabalıkta daha kolay uyur
     u32 first_joint; // eklem numarası * 2 + taraf ya da no_index
     u32 joint_colors; // hareketli gövdenin eklemlerinin tuttuğu renkler
+    f32 radius; // kayıttaki konumdan en uzak noktasına
 };
 static_assert(sizeof(Body) == 64);
 

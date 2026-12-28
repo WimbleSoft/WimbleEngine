@@ -81,6 +81,12 @@ public:
         }
     }
     void set(u32 index) { words_[index / 64].fetch_or(u64{1} << (index % 64), std::memory_order_relaxed); }
+    // Aynı biti birçok yerden işaretleyenler için: işaretli bite yeniden yazılmaz.
+    void set_once(u32 index) {
+        if (!test(index)) {
+            set(index);
+        }
+    }
     void reset(u32 index) { words_[index / 64].fetch_and(~(u64{1} << (index % 64)), std::memory_order_relaxed); }
     [[nodiscard]] bool test(u32 index) const {
         return ((words_[index / 64].load(std::memory_order_relaxed) >> (index % 64)) & 1) != 0;
@@ -105,7 +111,7 @@ public:
             target.words_[i].store(take_word(i), std::memory_order_relaxed);
         }
     }
-    // visit içinde yalnızca gezilen bit değiştirilebilir.
+    // visit içinde gezilenden başka bir bit değişirse, aynı kelimedekiler yine eski halleriyle gezilir.
     template <class F>
     void for_each(u32 end, const F& visit) const {
         for (u32 i = 0; i < words_for(end); ++i) {

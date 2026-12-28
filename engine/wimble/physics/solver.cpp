@@ -19,6 +19,7 @@ constexpr u32 overflow_retries = 64;
 constexpr u32 change_words_per_part = 4;
 constexpr u32 body_groups_per_part = 4;
 constexpr u32 finish_grain = 32;
+constexpr u32 settle_grain = 128;
 
 } // namespace
 
@@ -165,9 +166,15 @@ void World::remove_ended_pairs(u32, u32, u32) {
     if (stats_.ended_pairs != 0) {
         ended_.clear(end);
     }
+    // Uyananların yüzeyleri de renk alacaklara katılır, sayım onlardan sonra.
+    if (sleeping_count_ == 0 || !wake_islands()) {
+        count_color_changes(0, 1, 0);
+    }
+}
 
+void World::count_color_changes(u32, u32, u32) {
     // Her kelimenin yeri önceden belli olunca liste paralel doldurulur ve yine numara sırasında kalır.
-    const u32 words = AtomicBits::words_for(end);
+    const u32 words = AtomicBits::words_for(contacts_.end());
     color_change_count_ = 0;
     for (u32 i = 0; i < words; ++i) {
         color_change_first_[i] = color_change_count_;
@@ -193,12 +200,16 @@ void World::gather_color_changes(u32 begin, u32 end, u32) {
                 request.change = ColorChange::none;
                 continue;
             }
-            request = contacts_.color_request(pair.manifold, bodies_);
+            request = contacts_.color_request(pair.manifold, bodies_, solver_index_);
             request.pair = index;
             const Manifold& manifold = contacts_.manifold(pair.manifold);
             const bool solved = manifold.slot != no_index;
-            if (solved != (manifold.point_count != 0)) {
+            // Uyuyan cisim ile kinematik gövdenin teması çözülmez.
+            const bool wanted = manifold.point_count != 0 && (request.a_is_dynamic || request.b_is_dynamic);
+            if (solved != wanted) {
                 request.change = solved ? ColorChange::stop : ColorChange::start;
+            } else if (solved) {
+                request.change = ColorChange::restart;
             }
         }
     }
@@ -207,11 +218,14 @@ void World::gather_color_changes(u32 begin, u32 end, u32) {
 void World::update_colors(u32, u32, u32) {
     const ColorRequest* const end = color_changes_ + color_change_count_;
     for (const ColorRequest* it = color_changes_; it != end; ++it) {
-        if (it->change == ColorChange::stop) {
+        if (it->change == ColorChange::stop || it->change == ColorChange::restart) {
             contacts_.stop_solving(it->manifold);
         }
     }
     retry_overflow();
+    const auto starts = [](const ColorRequest& request) {
+        return request.change == ColorChange::start || request.change == ColorChange::restart;
+    };
 
     // Zeminden düşmek iç içe geçmekten kötüdür: önce hareketsiz cisimle olanlar yer alır, yetmezse öbürlerinden alır.
     const auto drop = [this](const ColorRequest& request) {
@@ -220,7 +234,7 @@ void World::update_colors(u32, u32, u32) {
     };
     u32 evict_end = contacts_.end();
     for (const ColorRequest* it = color_changes_; it != end; ++it) {
-        if (it->change != ColorChange::start || it->both_dynamic()) {
+        if (!starts(*it) || it->both_dynamic()) {
             continue;
         }
         bool started = contacts_.start_solving(*it);
@@ -232,7 +246,7 @@ void World::update_colors(u32, u32, u32) {
         }
     }
     for (const ColorRequest* it = color_changes_; it != end; ++it) {
-        if (it->change == ColorChange::start && it->both_dynamic() && !contacts_.start_solving(*it)) {
+        if (starts(*it) && it->both_dynamic() && !contacts_.start_solving(*it)) {
             drop(*it);
         }
     }
@@ -248,7 +262,7 @@ void World::retry_overflow() {
         overflow_cursor_ = overflow_cursor_ < overflow.count ? overflow_cursor_ : 0;
         // Çıkanın yerine listenin sonuncusu gelir, imleç o zaman ilerlemez.
         if (!contacts_.leave_overflow(
-                contacts_.color_request(overflow.manifolds[overflow_cursor_], bodies_))) {
+                contacts_.color_request(overflow.manifolds[overflow_cursor_], bodies_, solver_index_))) {
             ++overflow_cursor_;
         }
     }
@@ -365,7 +379,11 @@ void World::add_solver_stages() {
     }
     runner_.set_phase(phase_finish);
     runner_.add(&World::stage<&World::finish_bodies>, this, awake_count_, finish_grain);
-    runner_.add(&World::stage<&World::update_moving_tree>, this, 1, 1);
+    if (settle_steps_ != 0) {
+        --settle_steps_;
+        runner_.add(&World::stage<&World::settle_bodies>, this, sleeper_count_, settle_grain);
+    }
+    runner_.add(&World::stage<&World::finish_step>, this, 1, 1);
 }
 
 } // namespace wimble::physics

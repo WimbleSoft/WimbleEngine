@@ -23,6 +23,8 @@ constexpr u64 no_key = ~u64{0};
 constexpr u32 find_grain = 16;
 constexpr u32 fill_grain = 64;
 constexpr u32 pair_blocks_per_part = 8;
+// Uyuyacak grup bu kadar adımda bir aranır.
+constexpr u32 sleep_interval = 8;
 
 constexpr f32 min_box_margin = 0.02f;
 constexpr f32 max_box_margin = 0.10f;
@@ -163,36 +165,52 @@ void World::init(const WorldDesc& desc) {
 
     static_tree_.init(memory_, desc.max_shapes);
     moving_tree_.init(memory_, desc.max_shapes);
-    moved_since_build_ = 0;
+    sleeping_tree_.init(memory_, desc.max_shapes);
+
+    step_index_ = 0;
+    sleeping_count_ = 0;
+    rest_timers_ = require_array<RestTimer>(memory_, desc.max_bodies);
+    island_links_ = require_array<IslandLink>(memory_, desc.max_bodies);
+    islands_.init(memory_, desc.max_awake);
+    restless_.init(memory_, desc.max_awake);
+    wake_requests_.init(memory_, desc.max_bodies);
+    changing_pairs_.init(memory_, desc.max_pairs);
+    changing_shapes_.init(memory_, desc.max_shapes);
+    sleepers_ = require_array<u32>(memory_, desc.max_awake);
+    sleeper_count_ = 0;
+    settle_steps_ = 0;
 
     contacts_.init(memory_, desc.max_pairs, desc.max_manifolds, desc.max_bodies, desc.max_awake);
-    const usize batch_bytes = contacts_.batch_capacity() * sizeof(ContactBatch<f32x8>);
+    // Her worker'ın son parçası yarım kalabilir, max_pairs yine de sığsın.
+    new_pair_capacity_ =
+        ((desc.max_pairs + new_pair_block - 1) / new_pair_block + JobSystem::max_workers) * new_pair_block;
+    const usize key_count = new_pair_capacity_ > desc.max_shapes ? new_pair_capacity_ : desc.max_shapes;
+    const usize scratch_bytes = 2 * key_count * sizeof(u64) + desc.max_pairs * sizeof(ColorRequest);
+    const usize solver_bytes = contacts_.batch_capacity() * sizeof(ContactBatch<f32x8>);
+    // Çift arama, ağaç kurulumu ve renk dağıtımı çözücüyle hiç aynı anda çalışmaz.
+    const usize batch_bytes = solver_bytes > scratch_bytes ? solver_bytes : scratch_bytes;
     batches_ = memory_.alloc(batch_bytes, alignof(ContactBatch<f32x8>));
     check_memory(batches_ != nullptr, MemoryTag::physics, batch_bytes);
+    new_pairs_ = static_cast<u64*>(batches_);
+    sort_scratch_ = new_pairs_ + key_count;
+    color_changes_ = reinterpret_cast<ColorRequest*>(sort_scratch_ + key_count);
     overflow_cursor_ = 0;
     joints_.init(memory_, desc.max_joints);
     const usize joint_batch_bytes = joints_.group_capacity() * sizeof(JointBatch<f32x8>);
     joint_batches_ = memory_.alloc(joint_batch_bytes, alignof(JointBatch<f32x8>));
     check_memory(joint_batches_ != nullptr, MemoryTag::physics, joint_batch_bytes);
-    // Alt adımda iki gövde aşaması ve en çok üç tur renk. Dışında üç ağaç kurulumu, çift, temas, hazırlama, sekme ve
-    // bitirme.
+    // Alt adımda iki gövde aşaması ve en çok üç tur renk. Dışında başta üç, sonda iki ağaç kurulumu, çift, temas,
+    // uyandırma, hazırlama, sekme, bitirme ve uyutma.
     constexpr u32 solver_colors = ContactSet::color_count + JointSet::color_count;
-    runner_.init(memory_, 16 + 3 * BoxTree::max_build_stages + KeySort::max_stages + 2 * solver_colors +
+    runner_.init(memory_, 32 + 5 * BoxTree::max_build_stages + KeySort::max_stages + 2 * solver_colors +
                               desc.substeps * (2 + 3 * solver_colors));
 
     moved_.init(memory_, desc.max_shapes);
     searched_.init(memory_, desc.max_shapes);
     ended_.init(memory_, desc.max_pairs);
     changed_.init(memory_, desc.max_pairs);
-    color_changes_ = require_array<ColorRequest>(memory_, desc.max_pairs);
     color_change_first_ = require_array<u32>(memory_, AtomicBits::words_for(desc.max_pairs));
     shape_list_ = require_array<u32>(memory_, desc.max_shapes);
-    // Her worker'ın son parçası yarım kalabilir, max_pairs yine de sığsın.
-    new_pair_capacity_ =
-        ((desc.max_pairs + new_pair_block - 1) / new_pair_block + JobSystem::max_workers) * new_pair_block;
-    const usize key_count = new_pair_capacity_ > desc.max_shapes ? new_pair_capacity_ : desc.max_shapes;
-    new_pairs_ = require_array<u64>(memory_, key_count);
-    sort_scratch_ = require_array<u64>(memory_, key_count);
     workers_ = require_array<WorkerData>(memory_, JobSystem::max_workers);
     stats_ = {};
 }
@@ -218,6 +236,9 @@ BodyId World::create_body(const BodyDesc& desc) {
     ++body.generation;
     body.type = desc.type;
     body.gyroscopic = false;
+    body.debris = desc.debris;
+    body.radius = 0.0f;
+    rest_timers_[index] = {};
     body.first_shape = no_index;
     body.first_joint = no_index;
     body.joint_colors = 0;
@@ -272,6 +293,7 @@ BodyId World::create_body(const BodyDesc& desc) {
         shape.next = body.first_shape;
         shape.radius = length(shape.offset) + outer_radius(shape);
         shape.material = source.material;
+        body.radius = shape.radius > body.radius ? shape.radius : body.radius;
         body.first_shape = number;
 
         const Aabb box = shape_box(shape, record);
@@ -285,11 +307,19 @@ BodyId World::create_body(const BodyDesc& desc) {
 void World::destroy_body(BodyId id) {
     WIMBLE_CHECK(is_valid(id), "body %u (generation %u) does not exist", id.index, id.generation);
     Body& body = bodies_[id.index];
+    const bool sleeps = is_asleep(id.index);
+    joints_.for_each_of(bodies_, id.index, [this](u32, u32 other) { request_wake(other); });
+    contacts_.for_each_of(id.index, [this, id](u32 index) {
+        const ContactPair& pair = contacts_.pair(index);
+        if (pair.point_count != 0) {
+            request_wake(pair.body_a == id.index ? pair.body_b : pair.body_a);
+        }
+    });
     while (body.first_joint != no_index) {
         joints_.remove(body.first_joint / 2, bodies_);
     }
     contacts_.remove_all_of(id.index);
-    BoxTree& tree = body.type == BodyType::fixed ? static_tree_ : moving_tree_;
+    BoxTree& tree = body.type == BodyType::fixed ? static_tree_ : sleeps ? sleeping_tree_ : moving_tree_;
     for (u32 number = body.first_shape; number != no_index;) {
         const u32 next = shapes_[number].next;
         tree.remove(number);
@@ -297,7 +327,15 @@ void World::destroy_body(BodyId id) {
         shape_pool_.give_back(number);
         number = next;
     }
-    if (body.type != BodyType::fixed) {
+    if (sleeps) {
+        // Halkadan çıkar. Tek başına uyuyorsa kendisine bağlıdır.
+        const IslandLink link = island_links_[id.index];
+        island_links_[link.previous].next = link.next;
+        island_links_[link.next].previous = link.previous;
+        request_wake(link.next);
+        wake_requests_.reset(id.index);
+        --sleeping_count_;
+    } else if (body.type != BodyType::fixed) {
         const u32 place = solver_index_[id.index];
         const u32 last = awake_bodies_[--awake_count_];
         awake_bodies_[place - 1] = last;
@@ -358,10 +396,13 @@ JointId World::add_joint(Joint& joint, BodyId a, BodyId b) {
     joint.frame_b = normalize(joint.frame_b);
     joint.body_a = a.index;
     joint.body_b = b.index;
-    const u32 index = joints_.add(joint, bodies_);
+    const bool awake = (is_dynamic(a.index) && !is_asleep(a.index)) || (is_dynamic(b.index) && !is_asleep(b.index));
+    const u32 index = joints_.add(joint, bodies_, awake);
     if (index == no_index) {
         return {};
     }
+    request_wake(a.index);
+    request_wake(b.index);
     contacts_.remove_between(a.index, b.index);
     return {index, joints_.joint(index).generation};
 }
@@ -369,6 +410,8 @@ JointId World::add_joint(Joint& joint, BodyId a, BodyId b) {
 void World::destroy_joint(JointId id) {
     WIMBLE_CHECK(is_joint_valid(id), "joint %u (generation %u) does not exist", id.index, id.generation);
     const u32 body = joints_.joint(id.index).body_a;
+    request_wake(body);
+    request_wake(joints_.joint(id.index).body_b);
     joints_.remove(id.index, bodies_);
     // Artık çarpışabilirler: çift ancak kutusu yeniden aranan şekilde bulunur.
     for (u32 number = bodies_[body].first_shape; number != no_index; number = shapes_[number].next) {
@@ -400,9 +443,19 @@ void World::set_velocity(BodyId id, Vec3 linear, Vec3 angular) {
     WIMBLE_CHECK(is_valid(id), "body %u (generation %u) does not exist", id.index, id.generation);
     WIMBLE_CHECK(bodies_[id.index].type != BodyType::fixed, "fixed body %u cannot have a velocity", id.index);
     WIMBLE_CHECK(is_finite(linear) && is_finite(angular), "body velocity is not finite");
-    BodyRecord& record = records_[current_][id.index];
-    record.velocity = linear;
-    record.angular_velocity = angular;
+    // Uyuyanı adımlar kopyalamaz: uyanması gecikirse hız hangi kopya okunursa okunsun durmalı.
+    const bool sleeps = is_asleep(id.index);
+    for (u32 i = 0; i < 3; ++i) {
+        if (i == current_ || sleeps) {
+            records_[i][id.index].velocity = linear;
+            records_[i][id.index].angular_velocity = angular;
+        }
+    }
+    request_wake(id.index);
+    // Değdiklerini adım uyandırır, eklemle bağlı olanlarla ise teması yoktur.
+    if (!is_dynamic(id.index) && is_driven(id.index)) {
+        joints_.for_each_of(bodies_, id.index, [this](u32, u32 other) { request_wake(other); });
+    }
 }
 
 u64 World::state_hash() const {
@@ -432,6 +485,7 @@ void World::step(JobSystem& jobs) {
     const u64 start = platform::now_ns();
     stats_ = {};
     worker_count_ = jobs.worker_count();
+    ++step_index_;
     for (u32 i = 0; i < worker_count_; ++i) {
         workers_[i] = {};
     }
@@ -462,11 +516,14 @@ void World::step(JobSystem& jobs) {
     // Buradan sonraki aşamaları update_pairs ve ondan sonra gelen tek parçalılar ekler.
     runner_.begin(worker_count_);
     runner_.set_phase(phase_tree);
-    if (static_tree_.needs_build()) {
-        static_tree_.add_build_stages(runner_, fat_boxes_, new_pairs_, sort_scratch_);
+    if (static_tree_.is_stale()) {
+        add_tree_stages(static_tree_);
     }
-    if (moving_tree_.needs_build()) {
-        add_moving_tree_build();
+    if (sleeping_tree_.is_stale()) {
+        add_tree_stages(sleeping_tree_);
+    }
+    if (moving_tree_.is_stale()) {
+        add_tree_stages(moving_tree_);
     }
     runner_.set_phase(phase_pairs);
     runner_.add(&World::stage<&World::find_pairs>, this, searched_count_, find_grain);
@@ -486,8 +543,9 @@ void World::step(JobSystem& jobs) {
 
     const u64 outside_stages = (stages_start - start) + (end - stages_done);
     stats_.awake_bodies = awake_count_;
-    stats_.joints = joints_.count();
-    stats_.pairs = contacts_.count();
+    stats_.sleeping_bodies = sleeping_count_;
+    stats_.joints = joints_.awake_count();
+    stats_.pairs = contacts_.live_count();
     stats_.tree_ns = outside_stages + runner_.phase_ns(phase_tree);
     stats_.pairs_ns =
         runner_.phase_ns(phase_pairs) + runner_.phase_ns(phase_new_pairs) + runner_.phase_ns(phase_fill_pairs);
@@ -497,33 +555,45 @@ void World::step(JobSystem& jobs) {
     stats_.joints_ns = runner_.phase_ns(phase_joints);
     stats_.solve_ns = runner_.phase_ns(phase_solve);
     stats_.finish_ns = runner_.phase_ns(phase_finish);
+    stats_.sleep_ns = runner_.phase_ns(phase_sleep) + runner_.phase_ns(phase_sleep_lists);
     stats_.total_ns = end - start;
-    stats_.serial_ns = outside_stages + runner_.phase_ns(phase_new_pairs) + runner_.phase_ns(phase_colors);
+    stats_.serial_ns = outside_stages + runner_.phase_ns(phase_new_pairs) + runner_.phase_ns(phase_colors) +
+                       runner_.phase_ns(phase_sleep_lists);
     stats_.yields = runner_.yields();
 }
 
 // --- Ağaçlar ---
 
-void World::add_moving_tree_build() {
-    moving_tree_.add_build_stages(runner_, fat_boxes_, new_pairs_, sort_scratch_);
-    moved_since_build_ = 0;
+void World::add_tree_stages(BoxTree& tree) {
+    if (tree.needs_build()) {
+        tree.add_build_stages(runner_, fat_boxes_, new_pairs_, sort_scratch_);
+    } else {
+        tree.add_refit_stages(runner_, fat_boxes_);
+    }
 }
 
 // Kutular yazıldıktan sonra.
-void World::update_moving_tree(u32, u32, u32) {
+void World::finish_step(u32, u32, u32) {
+    u32 rested = 0;
     for (u32 i = 0; i < worker_count_; ++i) {
         stats_.moved_shapes += workers_[i].moved_shapes;
+        rested += workers_[i].rested_bodies;
     }
-    if (stats_.moved_shapes == 0) {
-        return;
-    }
-    runner_.set_phase(phase_tree);
-    // Sayıya bakar, süreye değil: ağacın sırası her çalıştırmada aynı kalır.
-    moved_since_build_ += stats_.moved_shapes;
-    if (moved_since_build_ > moving_tree_.size()) {
-        add_moving_tree_build();
+    if (rested != 0 && step_index_ % sleep_interval == 0) {
+        add_island_stages(); // ağaçları onların sonuncusu yeniler
     } else {
-        moving_tree_.add_refit_stages(runner_, fat_boxes_);
+        update_trees();
+    }
+}
+
+void World::update_trees() {
+    runner_.set_phase(phase_tree);
+    if (stats_.moved_shapes != 0 || moving_tree_.is_stale()) {
+        moving_tree_.count_moves(stats_.moved_shapes);
+        add_tree_stages(moving_tree_);
+    }
+    if (sleeping_tree_.is_stale()) {
+        add_tree_stages(sleeping_tree_);
     }
 }
 
@@ -600,11 +670,21 @@ void World::find_pairs(u32 begin, u32 end, u32 worker) {
                 return;
             }
             const u64 key = pair_key(number, other);
-            if (!contacts_.has(key)) {
-                push_new_pair(data, key);
+            if (contacts_.has(key)) {
+                return;
             }
+            // Uyuyanın yanına sabit cisim konmuş ya da iki uyuyanın eklemi silinmiş. Uyanık gövdesi olmayan çift
+            // kurulmaz: önce uyanırlar, çift sonraki adımda bulunur.
+            if (solver_index_[body] == 0 && solver_index_[other_body] == 0) {
+                request_wake(body);
+                request_wake(other_body);
+                moved_.set(number);
+                return;
+            }
+            push_new_pair(data, key);
         };
         moving_tree_.query(fat_boxes_[number], visit);
+        sleeping_tree_.query(fat_boxes_[number], visit);
         if (moves_freely) {
             static_tree_.query(fat_boxes_[number], visit);
         }
@@ -686,7 +766,9 @@ u32 World::choose_new_pairs(u32 count) {
 
     for (u32 index = contacts_.end(); index-- > 0 && contacts_.available() < kept;) {
         const ContactPair& pair = contacts_.pair(index);
-        if (pair.shape_a == no_index || !is_dynamic(pair.body_a) || !is_dynamic(pair.body_b)) {
+        // Uyuyanlarınki kalır: grup temaslarıyla birlikte uyanmalı.
+        if (pair.shape_a == no_index || !contacts_.is_live(index) || !is_dynamic(pair.body_a) ||
+            !is_dynamic(pair.body_b)) {
             continue;
         }
         moved_.set(pair.shape_a);
@@ -704,7 +786,7 @@ u32 World::choose_new_pairs(u32 count) {
 
 void World::add_contact_stages() {
     runner_.set_phase(phase_contacts);
-    runner_.add(&World::stage<&World::collide_pairs>, this, (contacts_.count() + 7) / 8, pair_blocks_per_part);
+    runner_.add(&World::stage<&World::collide_pairs>, this, (contacts_.live_count() + 7) / 8, pair_blocks_per_part);
     runner_.set_phase(phase_colors);
     runner_.add(&World::stage<&World::remove_ended_pairs>, this, 1, 1);
 }
@@ -714,7 +796,8 @@ void World::add_contact_stages() {
 void World::collide_pairs(u32 begin, u32 end, u32 worker) {
     WorkerData& data = workers_[worker];
     const BodyRecord* const from = records();
-    const u32 pair_count = contacts_.count();
+    const u32 pair_count = contacts_.live_count();
+    const bool some_sleep = sleeping_count_ != 0;
     for (u32 block = begin; block < end; ++block) {
         const u32* const numbers = contacts_.live_pairs() + static_cast<usize>(block) * 8;
         const ContactPair* pairs[8] = {};
@@ -752,6 +835,9 @@ void World::collide_pairs(u32 begin, u32 end, u32 worker) {
                 ++data.manifolds;
                 data.reused_manifolds += reused ? 1u : 0u;
                 data.points += pair.point_count;
+                if (some_sleep) {
+                    wake_touched(pair);
+                }
             }
         }
     }
@@ -763,6 +849,7 @@ void World::finish_bodies(u32 begin, u32 end, u32 worker) {
     const BodyRecord* const from = records();
     BodyRecord* const to = records_[(current_ + 1) % 3];
     u32 moved = 0;
+    u32 rested = 0;
     for (u32 i = begin; i < end; ++i) {
         const u32 index = awake_bodies_[i];
         const SolverBody& body = solver_bodies_[i + 1];
@@ -774,6 +861,9 @@ void World::finish_bodies(u32 begin, u32 end, u32 worker) {
         record.rotation = normalize(body.delta_rotation * from[index].rotation);
         record.velocity = body.velocity;
         record.angular_velocity = body.angular_velocity;
+        if (desc_.allow_sleep && update_rest_timer(index, record)) {
+            ++rested;
+        }
 
         for (u32 number = bodies_[index].first_shape; number != no_index; number = shapes_[number].next) {
             const Aabb box = shape_box(shapes_[number], record);
@@ -786,6 +876,7 @@ void World::finish_bodies(u32 begin, u32 end, u32 worker) {
         }
     }
     workers_[worker].moved_shapes += moved;
+    workers_[worker].rested_bodies += rested;
 }
 
 } // namespace wimble::physics

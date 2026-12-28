@@ -256,7 +256,7 @@ FrictionPatch prepare_friction(f32 tilt, f32 gap) {
                                  make_softness(60.0f, 5.0f, substep),
                                  1.0f / substep};
     REQUIRE(test_pair.contacts.start_solving(
-        test_pair.contacts.color_request(test_pair.pair().manifold, bodies)));
+        test_pair.contacts.color_request(test_pair.pair().manifold, bodies, solver_index)));
     const ContactColor color = test_pair.contacts.color(32); // sabit cisimle olan üstten başlar
     REQUIRE_EQ(color.count, 1u);
 

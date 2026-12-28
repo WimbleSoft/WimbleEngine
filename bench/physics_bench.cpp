@@ -38,13 +38,13 @@ constexpr TimeField time_fields[] = {
     {"total", &StepStats::total_ns},       {"tree", &StepStats::tree_ns},     {"pairs", &StepStats::pairs_ns},
     {"contacts", &StepStats::contacts_ns}, {"prepare", &StepStats::prepare_ns}, {"colors", &StepStats::colors_ns},
     {"solve", &StepStats::solve_ns},       {"finish", &StepStats::finish_ns}, {"serial", &StepStats::serial_ns},
-    {"joints", &StepStats::joints_ns},
+    {"joints", &StepStats::joints_ns},     {"sleep", &StepStats::sleep_ns},
 };
 constexpr usize time_field_count = std::size(time_fields);
 
 constexpr u32 no_step = ~0u;
 
-// build(dünya) sahneyi kurar, change(dünya, adım) her adımdan önce çağrılır. Bütün turlar bit bit aynı işi yapar, bu
+// build(dünya, jobs) sahneyi kurar, change(dünya, adım) her adımdan önce çağrılır. Bütün turlar bit bit aynı işi yapar, bu
 // yüzden her adımın turlardaki ortancası alınır: bilgisayardaki başka işlerin böldüğü adımlar elenir, sahnenin kendi
 // yavaş adımları kalır.
 template <class Build, class Change>
@@ -59,7 +59,7 @@ void measure_scene(bench::State& state, const WorldDesc& desc, const Build& buil
     for (u32 round = 0; round < rounds; ++round) {
         World world;
         world.init(desc);
-        build(world);
+        build(world, jobs);
         for (u32 step = 0; step < steps; ++step) {
             change(world, step);
             world.step(jobs);
@@ -98,13 +98,18 @@ void measure_scene(bench::State& state, const WorldDesc& desc, const Build& buil
     const StepStats& last = measured.back();
     double yields = 0.0;
     double dropped = 0.0;
+    u32 most_awake = 0;
     for (const StepStats& stats : measured) {
+        most_awake = std::max(most_awake, stats.awake_bodies);
         yields += static_cast<double>(stats.yields);
         dropped += static_cast<double>(stats.dropped_pairs) + static_cast<double>(stats.dropped_manifolds);
     }
     state.set_field("dropped_contacts", dropped);
-    state.set_field("bodies", last.awake_bodies);
-    state.set_field("us_per_body", mean_of(medians[0]) * 1e-3 / static_cast<double>(last.awake_bodies));
+    // Uyuyan sahnede sayılar adımdan adıma değişir: en çok uyanık ve son adımın iki sayısı.
+    state.set_field("most_awake_bodies", most_awake);
+    state.set_field("awake_bodies", last.awake_bodies);
+    state.set_field("sleeping_bodies", last.sleeping_bodies);
+    state.set_field("us_per_body", mean_of(medians[0]) * 1e-3 / static_cast<double>(most_awake));
     state.set_field("joints", last.joints);
     state.set_field("pairs", last.pairs);
     state.set_field("manifolds", last.manifolds);
@@ -121,7 +126,7 @@ void measure_scene(bench::State& state, const WorldDesc& desc, const Build& buil
 void measure_pyramids(bench::State& state, u32 topple_step) {
     measure_scene(
         state, samples::physics::pyramid_world(),
-        [](World& world) { samples::physics::build_pyramids(world, 36, 10); },
+        [](World& world, JobSystem&) { samples::physics::build_pyramids(world, 36, 10); },
         [topple_step](World& world, u32 step) {
             if (step == topple_step) {
                 samples::physics::topple_pyramids(world, 36, 10);
@@ -149,7 +154,38 @@ WIMBLE_BENCHMARK(physics_step_ragdolls, {.count = 1920}, {.count = 1920, .worker
                  {.count = 1920, .workers = 7}) {
     measure_scene(
         state, samples::physics::ragdoll_world(),
-        [](World& world) { samples::physics::build_ragdolls(world, 160); }, [](World&, u32) {});
+        [](World& world, JobSystem&) { samples::physics::build_ragdolls(world, 160); }, [](World&, u32) {});
+}
+
+// S5, sabit şekiller olmadan: 10 yuvarlanan küre, yanlarında 20.000 uyuyan kutu ya da hiç. Kapı 7 worker'da 0,06 ms;
+// uyuyanlar solve_mean_ms ile prepare_mean_ms'in toplamını %5'ten az değiştirmeli.
+WIMBLE_BENCHMARK(physics_step_sleeping, {.count = 10, .workers = 7}, {.count = 20'010},
+                 {.count = 20'010, .workers = 4}, {.count = 20'010, .workers = 7}) {
+    const u32 piles = static_cast<u32>(state.count()) / 10 - 1;
+    measure_scene(
+        state, WorldDesc{},
+        [piles](World& world, JobSystem& jobs) { samples::physics::build_sleeping_field(world, jobs, piles, 10); },
+        [](World&, u32) {});
+}
+
+// S1 uyurken bütün piramitler aynı adımda uyanır ve yine birlikte uyur. serial_worst_ms en çok 0,20 olmalı.
+WIMBLE_BENCHMARK(physics_step_woken, {.count = 1980}, {.count = 1980, .workers = 4}, {.count = 1980, .workers = 7}) {
+    WorldDesc desc = samples::physics::pyramid_world();
+    desc.allow_sleep = true;
+    measure_scene(
+        state, desc,
+        [](World& world, JobSystem& jobs) {
+            samples::physics::build_pyramids(world, 36, 10);
+            samples::physics::run_until_asleep(world, jobs, 1200);
+            WIMBLE_CHECK(world.awake_count() == 0, "%u bodies did not fall asleep", world.awake_count());
+        },
+        [](World& world, u32 step) {
+            if (step == 20) {
+                for (u32 pyramid = 0; pyramid < 36; ++pyramid) {
+                    world.wake({1 + pyramid * 55, 1});
+                }
+            }
+        });
 }
 
 // Bir adımdaki eşitlemenin bedeli: 170 boş aşama. Aşamalar çok parçalıdır, tek parçalılar hiç eşitlenmez.

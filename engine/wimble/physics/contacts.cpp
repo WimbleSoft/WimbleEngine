@@ -21,6 +21,11 @@ constexpr u32 solved_manifolds_per_body = 8;
 // Yüzeyin normali bundan çok dönünce eski sürtünme impulsu yeni düzlemde anlamsızdır.
 constexpr f32 same_plane_cosine = 0.9f;
 
+// Çözücü bu gövdenin hızını değiştirir mi.
+bool is_pushed(u32 body, const Body* bodies, const u32* solver_index) {
+    return solver_index[body] != 0 && bodies[body].type == BodyType::dynamic;
+}
+
 } // namespace
 
 void ContactSet::init(Arena& arena, u32 max_pairs, u32 max_manifolds, u32 max_bodies, u32 max_awake) {
@@ -34,6 +39,7 @@ void ContactSet::init(Arena& arena, u32 max_pairs, u32 max_manifolds, u32 max_bo
 
     live_ = require_array<u32>(arena, max_pairs);
     live_places_ = require_array<u32>(arena, max_pairs);
+    live_count_ = 0;
     doomed_.init(arena, max_pairs);
 
     body_links_ = require_array<std::atomic<u32>>(arena, max_bodies);
@@ -117,8 +123,7 @@ u32 ContactSet::add(u64 key, const Shape* shapes) {
 }
 
 ContactSet::NewPairs ContactSet::reserve(u32 count) {
-    const u32 first_live = pair_pool_.used();
-    return {pair_pool_.take_batch(count), manifold_pool_.take_batch(count), first_live};
+    return {pair_pool_.take_batch(count), manifold_pool_.take_batch(count), reserve_live(count)};
 }
 
 u32 ContactSet::fill(const NewPairs& reserved, u32 i, u64 key, const Shape* shapes) {
@@ -156,8 +161,7 @@ u32 ContactSet::fill(const NewPairs& reserved, u32 i, u64 key, const Shape* shap
     manifold.body_b = pair.body_b;
     manifold.slot = no_index;
 
-    live_[reserved.first_live + i] = index;
-    live_places_[index] = reserved.first_live + i;
+    set_live(reserved.first_live + i, index);
     insert_key(key);
     link(index, 0, pair.body_a);
     link(index, 1, pair.body_b);
@@ -174,10 +178,9 @@ void ContactSet::remove(u32 index) {
     }
     manifold_pool_.give_back(pair.manifold);
     pair_pool_.give_back(index);
-
-    const u32 last = live_[pair_pool_.used()];
-    live_[live_places_[index]] = last;
-    live_places_[last] = live_places_[index];
+    if (is_live(index)) {
+        put_to_sleep(index);
+    }
 
     const auto key_at = [this](u32 slot) { return keys_[slot].load(std::memory_order_relaxed); };
     u32 hole = find_slot(pair_key(pair.shape_a, pair.shape_b));
@@ -194,23 +197,26 @@ void ContactSet::remove(u32 index) {
     pair.shape_a = no_index;
 }
 
+// Boşalan yere listenin sonuncusu gelir.
+void ContactSet::put_to_sleep(u32 index) {
+    const u32 place = live_places_[index];
+    const u32 last = live_[--live_count_];
+    set_live(place, last);
+    live_places_[index] = no_index;
+}
+
 void ContactSet::remove_all_of(u32 body) {
     // Bağların sırası zamanlamaya bağlı, silme sırası ise sonra verilecek numaraları belirler.
-    for (u32 self = body_links_[body].load(std::memory_order_relaxed); self != no_index;
-         self = links_[self / 2].next[self % 2]) {
-        doomed_.set(self / 2);
-    }
+    for_each_of(body, [this](u32 index) { doomed_.set(index); });
     remove_doomed();
 }
 
 void ContactSet::remove_between(u32 body, u32 other) {
-    for (u32 self = body_links_[body].load(std::memory_order_relaxed); self != no_index;
-         self = links_[self / 2].next[self % 2]) {
-        const ContactPair& pair = pairs_[self / 2];
-        if (pair.body_a == other || pair.body_b == other) {
-            doomed_.set(self / 2);
+    for_each_of(body, [this, other](u32 index) {
+        if (pairs_[index].body_a == other || pairs_[index].body_b == other) {
+            doomed_.set(index);
         }
-    }
+    });
     remove_doomed();
 }
 
@@ -220,15 +226,15 @@ void ContactSet::remove_doomed() {
     doomed_.clear(pair_end);
 }
 
-ColorRequest ContactSet::color_request(u32 manifold, const Body* bodies) const {
+ColorRequest ContactSet::color_request(u32 manifold, const Body* bodies, const u32* solver_index) const {
     const Manifold& source = manifolds_[manifold];
     return {no_index,
             manifold,
             source.body_a,
             source.body_b,
             ColorChange::none,
-            bodies[source.body_a].type == BodyType::dynamic,
-            bodies[source.body_b].type == BodyType::dynamic,
+            is_pushed(source.body_a, bodies, solver_index),
+            is_pushed(source.body_b, bodies, solver_index),
             source.restitution > 0.0f};
 }
 
@@ -294,6 +300,37 @@ void ContactSet::stop_solving(u32 manifold) {
         body_colors_[target.body_b] &= ~bit;
     }
     bouncy_count_ -= target.restitution > 0.0f ? 1u : 0u;
+}
+
+void ContactSet::drop_sleeping(u32 color, const Body* bodies, const u32* solver_index) {
+    u32* const list = color_lists_[color];
+    const u32 count = color_sizes_[color];
+    u32 kept = 0;
+    u32 bouncy = 0;
+    for (u32 place = 0; place < count; ++place) {
+        Manifold& manifold = manifolds_[list[place]];
+        if (!is_pushed(manifold.body_a, bodies, solver_index) && !is_pushed(manifold.body_b, bodies, solver_index)) {
+            manifold.slot = no_index;
+            continue;
+        }
+        if (kept != place) {
+            list[kept] = list[place];
+            manifold.slot = (color << slot_shift) | kept;
+        }
+        ++kept;
+        bouncy += manifold.restitution > 0.0f ? 1u : 0u;
+    }
+    color_sizes_[color] = kept;
+    kept_bouncy_[color] = bouncy;
+}
+
+void ContactSet::finish_drop() {
+    batch_count_ = 0;
+    bouncy_count_ = 0;
+    for (u32 index = 0; index < color_count; ++index) {
+        batch_count_ += color(index).batch_count();
+        bouncy_count_ += kept_bouncy_[index];
+    }
 }
 
 Vec3 contact_tangent(const Vec3& normal) {

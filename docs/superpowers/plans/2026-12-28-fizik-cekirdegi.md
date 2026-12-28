@@ -193,11 +193,11 @@ Eklemle bağlı iki cisim çarpışmaz. Çözüm renk ve tür başına 8'li.
 
 **Dosyalar:** `sleep.*`, `contacts.*`, `tree.*`, testleri. `void World::wake(BodyId)`, `bool World::is_awake(BodyId) const`, `u32 World::awake_count() const`.
 
-- [ ] `stack_sleeps`: 5 s'de uyur, 600 adım sonra bitler aynı. `island_sleeps_together`.
-- [ ] Uyandıranlar: dokunma, hız verme, desteğin silinmesi. Kinematik hareket ederken üstündeki uyumaz.
-- [ ] `wake_when_full`: 4.096 doluysa grup sabit davranır, yer açılınca uyanır. `debris_rule`: 2.000 aşılınca gevşek eşik.
-- [ ] `sleeping_is_free`: 0 ve 20.000 uyuyan arasında çözücü süresi farkı %5'ten az (ölçüm).
-- [ ] **Kapı:** S5 sabit şekiller olmadan, 7 worker, 0,06 ms.
+- [x] `stack_sleeps`: 5 s'de uyur, 600 adım sonra bitler aynı. `island_sleeps_together`.
+- [x] Uyandıranlar: dokunma, hız verme, desteğin silinmesi. Kinematik hareket ederken üstündeki uyumaz.
+- [x] `wake_when_full`: 4.096 doluysa grup sabit davranır, yer açılınca uyanır. `debris_rule`: 2.000 aşılınca gevşek eşik.
+- [x] `sleeping_is_free`: 0 ve 20.000 uyuyan arasında çözücü süresi farkı %5'ten az (ölçüm).
+- [x] **Kapı:** S5 sabit şekiller olmadan, 7 worker, 0,06 ms. Ölçülen: 0,005 ms. 1.980 kutunun aynı adımda uyanması 0,17 ms.
 
 ### Görev 7: Karolar, arazi, moloz gövdeleri, üçgen modeller (adım 6'nın ilk yarısı)
 

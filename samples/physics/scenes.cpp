@@ -42,6 +42,15 @@ void add_box(World& world, const Hull& hull, BodyType type, const DVec3& positio
     WIMBLE_CHECK(id.generation != 0, "scene does not fit into the physics world");
 }
 
+void add_pyramid(World& world, f64 center_x, f64 center_z, u32 base) {
+    for (u32 row = 0; row < base; ++row) {
+        const u32 count = base - row;
+        for (u32 i = 0; i < count; ++i) {
+            add_box(world, unit_box(), BodyType::dynamic, {center_x + i - 0.5 * (count - 1), 0.5 + row, center_z});
+        }
+    }
+}
+
 } // namespace
 
 void build_pyramids(World& world, u32 pyramids, u32 base) {
@@ -57,15 +66,7 @@ void build_pyramids(World& world, u32 pyramids, u32 base) {
 
     add_box(world, ground_box(), BodyType::fixed, {0.0, -0.5, 0.0});
     for (u32 pyramid = 0; pyramid < pyramids; ++pyramid) {
-        const f64 center_x = (pyramid % columns - middle) * spacing_x;
-        const f64 center_z = (pyramid / columns - middle) * spacing_z;
-        for (u32 row = 0; row < base; ++row) {
-            const u32 count = base - row;
-            for (u32 i = 0; i < count; ++i) {
-                add_box(world, unit_box(), BodyType::dynamic,
-                        {center_x + i - 0.5 * (count - 1), 0.5 + row, center_z});
-            }
-        }
+        add_pyramid(world, (pyramid % columns - middle) * spacing_x, (pyramid / columns - middle) * spacing_z, base);
     }
 }
 
@@ -78,10 +79,10 @@ void topple_pyramids(World& world, u32 pyramids, u32 base) {
     }
 }
 
-void throw_boxes(World& world) {
-    // Adımda 1 m yol alırlar, bu yüzden ilk temas derin olabilir. 20. adımın sonunda S1'in ön yüzüne (z = 8) 25 cm girmiş
-    // olurlar: yanlardaki örtüşme daha büyüktür ve temasın normali hareketin yönünde kalır.
-    constexpr f64 start_z = 8.0 + 19.75 + 1.0;
+void throw_boxes(World& world, f64 front_z) {
+    // Adımda 1 m yol alırlar, bu yüzden ilk temas derin olabilir. 20. adımın sonunda ön yüze 25 cm girmiş olurlar:
+    // yanlardaki örtüşme daha büyüktür ve temasın normali hareketin yönünde kalır.
+    const f64 start_z = front_z + 19.75 + 1.0;
     // Yayın tepesi de o andadır: küp altıncı ve yedinci sıraları, y = 5 ile 7 arasını, tam karşılar.
     constexpr f64 start_y = 6.0 - 0.538;
     constexpr f32 rise_speed = 3.27f;
@@ -90,6 +91,48 @@ void throw_boxes(World& world) {
     for (u32 i = 0; i < thrown_box_count; ++i) {
         const f64 x = (i - 0.5 * (thrown_box_count - 1)) * column_spacing;
         add_box(world, thrown_box(), BodyType::dynamic, {x, start_y, start_z}, density, {0.0f, rise_speed, -60.0f});
+    }
+}
+
+u32 run_until_asleep(World& world, JobSystem& jobs, u32 most_steps) {
+    u32 steps = 0;
+    while (steps < most_steps && world.awake_count() != 0) {
+        world.step(jobs);
+        ++steps;
+    }
+    return steps;
+}
+
+void build_sleeping_field(World& world, JobSystem& jobs, u32 piles, u32 balls) {
+    constexpr u32 columns = 40;
+    constexpr u32 rows = 50;
+    constexpr f64 spacing_x = 4.8;
+    constexpr f64 spacing_z = 3.0;
+    constexpr u32 pile_base = 4;
+    constexpr u32 piles_at_once = 400;
+    WIMBLE_CHECK(piles <= columns * rows && balls <= rows / 5, "%u piles and %u balls do not fit on the ground", piles,
+                 balls);
+    const auto row_z = [](u32 row) { return (row - 0.5 * (rows - 1)) * spacing_z; };
+
+    add_box(world, ground_box(), BodyType::fixed, {0.0, -0.5, 0.0});
+    for (u32 pile = 0; pile < piles; ++pile) {
+        add_pyramid(world, (pile % columns - 0.5 * (columns - 1)) * spacing_x, row_z(pile / columns), pile_base);
+        if ((pile + 1) % piles_at_once == 0 || pile + 1 == piles) {
+            run_until_asleep(world, jobs, 1200);
+            WIMBLE_CHECK(world.awake_count() == 0, "%u bodies did not fall asleep", world.awake_count());
+        }
+    }
+
+    for (u32 i = 0; i < balls; ++i) {
+        ShapeDesc shape;
+        shape.type = ShapeType::sphere;
+        shape.radius = 0.3f;
+        BodyDesc ball;
+        ball.position = {-90.0, 0.3, row_z(i * 5) + 0.5 * spacing_z};
+        ball.velocity = {5.0f, 0.0f, 0.0f};
+        ball.shapes = &shape;
+        ball.shape_count = 1;
+        WIMBLE_CHECK(world.create_body(ball).generation != 0, "scene does not fit into the physics world");
     }
 }
 

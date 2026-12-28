@@ -47,7 +47,7 @@ struct ContactColor {
 
 // Renk verirken gerekenler, yan yana: renkler tek çekirdekte dağıtılır, yüzeylerin kendisi okunsa her biri ayrı bir
 // önbellek kaçırması olurdu.
-enum class ColorChange : u8 { none, start, stop };
+enum class ColorChange : u8 { none, start, stop, restart }; // restart: gövdesi uyandı, artık sabit sayılmaz
 struct ColorRequest {
     u32 pair; // çağıranın, ContactSet kullanmaz
     u32 manifold;
@@ -101,6 +101,14 @@ public:
     void remove(u32 index);
     void remove_all_of(u32 body);
     void remove_between(u32 body, u32 other);
+    // visit(çift), gövdenin her çifti için. Sıra zamanlamaya bağlıdır, sonuca yansıtılmaz.
+    template <class F>
+    void for_each_of(u32 body, const F& visit) const {
+        for (u32 self = body_links_[body].load(std::memory_order_relaxed); self != no_index;
+             self = links_[self / 2].next[self % 2]) {
+            visit(self / 2);
+        }
+    }
 
     // Toplu ekleme: reserve numaraları verir, i. çifti fill doldurur. Dolduranlar aynı anda çalışabilir; hepsi bitene
     // kadar bu nesneden başka bir şey okunmaz. Sonuç, sırayla add çağırmakla aynıdır.
@@ -113,8 +121,8 @@ public:
     [[nodiscard]] NewPairs reserve(u32 count);
     u32 fill(const NewPairs& reserved, u32 i, u64 key, const Shape* shapes);
 
-    // pair ve change boş kalır.
-    [[nodiscard]] ColorRequest color_request(u32 manifold, const Body* bodies) const;
+    // pair ve change boş kalır. solver_index'i 0 olan gövde, yani uyuyan da, sabit sayılır.
+    [[nodiscard]] ColorRequest color_request(u32 manifold, const Body* bodies, const u32* solver_index) const;
     // Yüzeye renk verir. Renk, stop_solving'e kadar değişmez. Çözücüde yer yoksa false.
     [[nodiscard]] bool start_solving(const ColorRequest& request);
     void stop_solving(u32 manifold);
@@ -123,6 +131,11 @@ public:
     [[nodiscard]] ContactColor color(u32 index) const {
         return {color_lists_[index], color_sizes_[index], index == overflow_color};
     }
+    // Topluca uyutma: rengin listesinden, uyanık hareketli gövdesi kalmayan yüzeyleri çıkarır. Renkler aynı anda
+    // işlenebilir. Uyuyan gövdelerin maskesini forget_colors siler, sonunda finish_drop çağrılır.
+    void drop_sleeping(u32 color, const Body* bodies, const u32* solver_index);
+    void forget_colors(u32 body) { body_colors_[body] = 0; }
+    void finish_drop();
     // Bütün renklerin gruplarının toplamı bunu aşmaz.
     [[nodiscard]] u32 batch_capacity() const { return batch_capacity_; }
     // Çözülen yüzeylerden sekmesi olanlar.
@@ -138,8 +151,22 @@ public:
     }
     [[nodiscard]] ContactPair& pair(u32 index) { return pairs_[index]; }
     [[nodiscard]] const ContactPair& pair(u32 index) const { return pairs_[index]; }
-    // Var olan çiftlerin numaraları, count() tane, sırasız ama her çalıştırmada aynı.
+    // Adımın baktığı çiftlerin numaraları, live_count() tane, sırasız ama her çalıştırmada aynı. Yeni çift buraya girer,
+    // iki gövdesinden hiçbiri uyanık kalmayan çıkar.
     [[nodiscard]] const u32* live_pairs() const { return live_; }
+    [[nodiscard]] u32 live_count() const { return live_count_; }
+    [[nodiscard]] bool is_live(u32 index) const { return live_places_[index] != no_index; }
+    void put_to_sleep(u32 index);
+    // Topluca uyandırma: ayrılan yerleri set_live doldurur, birden çok thread'den.
+    [[nodiscard]] u32 reserve_live(u32 count) {
+        const u32 first = live_count_;
+        live_count_ += count;
+        return first;
+    }
+    void set_live(u32 place, u32 index) {
+        live_[place] = index;
+        live_places_[index] = place;
+    }
     [[nodiscard]] Manifold& manifold(u32 index) { return manifolds_[index]; }
     [[nodiscard]] const Manifold& manifold(u32 index) const { return manifolds_[index]; }
 
@@ -165,7 +192,8 @@ private:
     Links* links_ = nullptr;
     Manifold* manifolds_ = nullptr;
     u32* live_ = nullptr;
-    u32* live_places_ = nullptr; // çift numarasından live_ içindeki yerine
+    u32* live_places_ = nullptr; // çift numarasından live_ içindeki yerine, uyuyorsa no_index
+    u32 live_count_ = 0;
     // İkisinin düzeni fill'lerin zamanlamasına bağlıdır, sonuca yansıtılmaz.
     std::atomic<u32>* body_links_ = nullptr; // gövdenin ilk bağı ya da no_index
     std::atomic<u64>* keys_ = nullptr; // açık adresli tablo, en çok yarısı dolu
@@ -180,6 +208,7 @@ private:
     u32* body_colors_ = nullptr; // hareketli gövdenin kullandığı renkler: bit k, k + 1. renk
     u32* color_lists_[color_count] = {};
     u32 color_sizes_[color_count] = {};
+    u32 kept_bouncy_[color_count] = {}; // yalnızca drop_sleeping ile finish_drop arasında
     u32 batch_count_ = 0;
     u32 batch_capacity_ = 0;
     u32 bouncy_count_ = 0;

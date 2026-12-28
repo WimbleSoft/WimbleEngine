@@ -6,6 +6,8 @@
 #include "wimble/physics/testing.h"
 #include "wimble/physics/world.h"
 
+#include <vector>
+
 using namespace wimble;
 using namespace wimble::physics;
 
@@ -42,9 +44,13 @@ TEST_CASE(wide_matches_ref) {
 }
 
 TEST_CASE(same_hash_any_workers) {
-    constexpr u32 steps = 600 / test::slow_divisor;
+    // Yavaş derlemede büyük renklerin paralel çözümünü sınayan tek test budur. Kutu sayısı bu yüzden kalır, adımlar ve
+    // worker çeşidi azalır.
+    constexpr u32 steps = test::slow_divisor == 1 ? 600 : 20;
+    const std::vector<u32> worker_counts =
+        test::slow_divisor == 1 ? std::vector<u32>{1, 2, 7, 32} : std::vector<u32>{1, 7};
     u64 expected = 0;
-    for (const u32 worker_count : {1u, 2u, 7u, 32u}) {
+    for (const u32 worker_count : worker_counts) {
         test::JobScope jobs(JobSystemDesc{.worker_count = worker_count});
         const u64 hash = run_pyramids(*jobs, steps, false);
         if (worker_count == 1) {
