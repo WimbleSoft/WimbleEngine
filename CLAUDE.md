@@ -6,10 +6,10 @@ Sıfırdan yazılan, üretim seviyesinde bir 3D oyun motoru. Bu dosya 27 Aralık
 
 - 27 Aralık 2026: Fatih C++'ı seçti, 1. aşama bitti. Ne elde edildiği, ne harcandığı ve bilinen sınırlar: `docs/asama-1-sonuc.md`. Kodun uyduğu sözleşme: `docs/asama-1.md`.
 - 2. aşama 27 Aralık'ta bitti, kodu `main` dalında. Sonuç, ölçümler ve denenmeyenler: `docs/asama-2-sonuc.md`. Sözleşme: `docs/asama-2.md`. Yeni bir aşamaya Fatih "başla" demeden geçme.
-- Sıradaki iş fizik motoru (Fatih, 28 Aralık). Tasarım: `docs/superpowers/specs/2026-12-28-fizik-motoru-design.md`, sabitler ve biçimler: `docs/fizik-ayrinti.md`, araştırma: `docs/fizik-arastirma.md`. Tasarım Fatih'in onayını bekliyor, onaydan önce kod yazılmaz.
+- Sıradaki iş fizik motoru (Fatih, 28 Aralık). Tasarım: `docs/superpowers/specs/2026-12-28-fizik-motoru-design.md`, sabitler ve biçimler: `docs/fizik-ayrinti.md`, araştırma: `docs/fizik-arastirma.md`. Fatih tasarımı ve 1. bölümü 28 Aralık'ta onayladı, 2. bölüm ayrı onay ister. Plan: `docs/superpowers/plans/2026-12-28-fizik-cekirdegi.md`.
 - Bir program ya da kütüphane indirmeden önce Fatih'e sor.
 - Kurulu: Visual Studio 2026 C++ (MSVC 14.52), Windows SDK 10.0.26100, Git. CMake 4.3 ve Ninja Visual Studio'nun içinde, PATH'te değil. Vulkan SDK 1.4.370.0 `C:\VulkanSDK` altında. MSVC'nin ARM64 derleyicisi yalnızca Visual Studio Build Tools'ta kurulu, `build.ps1 -Preset arm64` onu kendisi bulur.
-- `.tools/` (git'e girmez): Godot 4.8, dışa aktarma şablonu ve godot-cpp. Yalnızca `bench/godot/run.ps1` kullanıyor.
+- `.tools/` (git'e girmez): Godot 4.8, dışa aktarma şablonu ve godot-cpp, yalnızca `bench/godot/run.ps1` kullanıyor. Box3D (804557e, Fatih 28 Aralık'ta izin verdi) yalnızca hız ölçüsü, motora girmez. `shared/benchmarks.c` içinde piramit sayısı 14x14'ten 6x6'ya indirildi.
 - Unreal Engine 5.9 `D:\Epic Games\UE_5.9` klasöründe kurulu. `bench/unreal/run.ps1` onunla aynı kalabalığı ve hafif döngüyü ölçer, sonuç: `docs/unreal-karsilastirma.md`.
 - Derleme ve test: `tools/build.ps1 -Preset release -Test`. Diğer preset'ler `debug`, `asan`, `stress`, `arm64` (yalnızca derleme).
 

@@ -1,6 +1,6 @@
 # Fizik motorunun çekirdeği: tasarım
 
-28 Aralık 2026. **Durum: Fatih'in onayı bekleniyor. Onaydan önce kod yazılmaz.**
+28 Aralık 2026. **Durum: Fatih 28 Aralık 2026'da onayladı (1. bölüm). 2. bölüm ayrı onay ister.**
 
 Bu motorda henüz hiçbir fizik süresi ölçülmedi. "Hedef" istenen sayı, "tahmin" yayımlanmış ölçümlerden yapılan hesap. Kaynaklar `docs/fizik-arastirma.md` dosyasında, kodu yazana gereken sabitler ve biçimler `docs/fizik-ayrinti.md` dosyasında.
 
@@ -28,7 +28,7 @@ Elimizde konsol olmadığı için ölçüm sağdaki sütuna göre yapılır. Sa�
 - **Büyük dünya:** adımın süresi yüklü dünyanın büyüklüğüne bağlı değildir. Merkezden 100 km uzakta da doğru çalışır.
 - **Haberleşme:** bir çarpışmanın yeri ve gücü bir kez yazılır, bütün sistemler aynı kaydı okur.
 
-**Hedef ne kadar zor:** Box3D, bilinen en hızlı açık kaynak motorlardan biri. Yayımlanmış süreleri bizim sahneye ölçeklenince Fatih'in bilgisayarında yaklaşık 0,56 ms çıkıyor (tahmin). O ölçümde ragdoll'ların yaklaşık yarısı havada; hepsi yerdeyken 0,7 ms'yi geçebilir. Yani hedef o motorun seviyesinde ve yedek payı yok. Yapım sırası bunu erken görecek şekilde kuruldu.
+**Hedef ne kadar zor:** Box3D, bilinen en hızlı açık kaynak motorlardan biri. Yayımlanmış süreleri bizim sahneye ölçeklenince Fatih'in bilgisayarında yaklaşık 0,56 ms çıkıyor (tahmin). O ölçümde ragdoll'ların yaklaşık yarısı havada; hepsi yerdeyken 0,7 ms'yi geçebilir. Onaydan sonra Box3D bu bilgisayarda ölçüldü: ragdoll sahnesinde 7 çekirdekte parça başına 0,30 mikrosaniye, yani aynı hesap yaklaşık 0,62 ms veriyor (tahmin). Yani hedef o motorun seviyesinde ve yedek payı yok. Yapım sırası bunu erken görecek şekilde kuruldu.
 
 ## Kapsam dışı
 
@@ -140,7 +140,7 @@ Hangisi karenin tamamını kısaltırsa o kalır. Ölçülmeden söylenebilen te
 - **Testlerin kendisi:** bilerek bozulan yaklaşık on sürümün her birini en az bir test yakalar.
 - **Hız:** altı sabit sahne, 1, 4, 7, 8 ve 16 çekirdek. Ortalama, en yavaş %1 ve en kötü adım ayrı yazılır.
 - **Chaos:** iki motor aynı sahne dosyasını okur. Gömülmeyi, kaymayı ve eklem hatasını ayrı bir program ölçer. İki motorun da bu sınırlardan geçen en hızlı ayarı karşılaştırılır.
-- **Box3D (Fatih izin verirse):** aynı sahnelerde ölçü olarak çalışır, motora girmez. Tahminlerin yerine Fatih'in bilgisayarında ölçülmüş sayı koyar.
+- **Box3D (Fatih izin verdi):** aynı sahnelerde ölçü olarak çalışır, motora girmez. Tahminlerin yerine Fatih'in bilgisayarında ölçülmüş sayı koyar.
 
 ## Yapım sırası
 
