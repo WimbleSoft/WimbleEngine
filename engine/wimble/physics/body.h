@@ -46,17 +46,29 @@ struct alignas(64) Body {
     Vec3 center; // kayıttaki konumun köke göre yeri
     BodyType type;
     bool gyroscopic; // asal eylemsizlikleri birbirinden belirgin biçimde farklı
+    u32 first_joint; // eklem numarası * 2 + taraf ya da no_index
+    u32 joint_colors; // hareketli gövdenin eklemlerinin tuttuğu renkler
 };
 static_assert(sizeof(Body) == 64);
 
+// Kendi Y eksenindeki doğru parçasının çevresi. Kürede half_height 0'dır.
+struct RoundShape {
+    f32 radius;
+    f32 half_height;
+};
+
 struct alignas(64) Shape {
-    const Hull* hull;
+    union {
+        const Hull* hull; // type hull ise
+        RoundShape round; // değilse
+    };
     Vec3 offset; // kayıttaki konuma göre
     Quat rotation;
     u32 body;
     u32 next; // gövdenin sonraki şekli ya da no_index
     f32 radius; // kayıttaki konumdan en uzak noktaya
     Material material;
+    ShapeType type = ShapeType::hull;
 };
 static_assert(sizeof(Shape) == 64);
 

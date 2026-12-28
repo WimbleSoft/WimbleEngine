@@ -59,7 +59,9 @@ Hull make_box(Vec3 half_extents) {
                 half_edge = 2 * edge;
                 const Vec3 start = get_lane(hull.vertices, from);
                 set_lane(hull.edge_points, edge, start);
-                set_lane(hull.edge_directions, edge, normalize(get_lane(hull.vertices, to) - start));
+                const Vec3 along = get_lane(hull.vertices, to) - start;
+                set_lane(hull.edge_directions, edge, normalize(along));
+                hull.edge_lengths[edge] = length(along);
                 set_lane(hull.edge_left, edge, normals[face]);
             } else {
                 half_edge = opposite + 1u;

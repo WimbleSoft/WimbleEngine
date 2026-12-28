@@ -4,6 +4,7 @@
 #include "wimble/core/platform.h"
 #include "wimble/core/simd.h"
 #include "wimble/math/mat3.h"
+#include "wimble/physics/collide_round.h"
 #include "wimble/physics/hull.h"
 #include "wimble/physics/mass.h"
 #include "wimble/physics/sort.h"
@@ -35,13 +36,19 @@ bool is_unit(const Quat& q) {
 }
 
 void check_shape(const ShapeDesc& shape) {
-    WIMBLE_CHECK(shape.type == ShapeType::hull, "sphere and capsule bodies are not supported yet, use a hull");
-    WIMBLE_CHECK(shape.hull != nullptr, "shape has no hull");
-    const Hull& hull = *shape.hull;
-    WIMBLE_CHECK(hull.inner_radius > 0.0f && hull.volume > 0.0f && std::isfinite(hull.volume) &&
-                     std::isfinite(hull.radius),
-                 "hull has no volume: inner radius %g, volume %g", static_cast<f64>(hull.inner_radius),
-                 static_cast<f64>(hull.volume));
+    if (shape.type == ShapeType::hull) {
+        WIMBLE_CHECK(shape.hull != nullptr, "shape has no hull");
+        const Hull& hull = *shape.hull;
+        WIMBLE_CHECK(hull.inner_radius > 0.0f && hull.volume > 0.0f && std::isfinite(hull.volume) &&
+                         std::isfinite(hull.radius),
+                     "hull has no volume: inner radius %g, volume %g", static_cast<f64>(hull.inner_radius),
+                     static_cast<f64>(hull.volume));
+    } else {
+        WIMBLE_CHECK(shape.radius > 0.0f && std::isfinite(shape.radius), "shape radius must be positive: %g",
+                     static_cast<f64>(shape.radius));
+        WIMBLE_CHECK(shape.type == ShapeType::sphere || (shape.half_height >= 0.0f && std::isfinite(shape.half_height)),
+                     "capsule half height must be finite and not negative: %g", static_cast<f64>(shape.half_height));
+    }
     WIMBLE_CHECK(is_finite(shape.offset), "shape offset is not finite");
     WIMBLE_CHECK(is_unit(shape.rotation), "shape rotation is not a unit quaternion");
     WIMBLE_CHECK(shape.density > 0.0f && std::isfinite(shape.density), "shape density must be positive: %g",
@@ -63,6 +70,14 @@ void check_body(const BodyDesc& desc) {
     for (u32 i = 0; i < desc.shape_count; ++i) {
         check_shape(desc.shapes[i]);
     }
+}
+
+constexpr f32 half_turn = 3.14159265f;
+// Çözücünün hiç ulaşamayacağı açı. Sınır tam pi olsaydı eklem, açının pi'den -pi'ye atladığı yerde takılırdı.
+constexpr f32 free_angle = 10.0f;
+
+f32 angle_limit(f32 angle) {
+    return angle >= half_turn ? free_angle : angle;
 }
 
 // Merkezden çok uzakta f32 santimetrelerce yuvarlanır. Kutu hep dışarı yuvarlanır ki çift kaçmasın.
@@ -107,7 +122,7 @@ void World::init(const WorldDesc& desc) {
     WIMBLE_CHECK(bodies_ == nullptr, "physics world is already initialized");
     check_cpu_features();
     WIMBLE_CHECK(desc.max_bodies != 0 && desc.max_awake != 0 && desc.max_shapes != 0 && desc.max_pairs != 0 &&
-                     desc.max_manifolds != 0,
+                     desc.max_manifolds != 0 && desc.max_joints != 0,
                  "physics world limits must not be zero");
     WIMBLE_CHECK(desc.substeps >= 1 && desc.substeps <= 64, "substep count %u is out of range", desc.substeps);
     WIMBLE_CHECK(std::isfinite(desc.gravity), "gravity is not finite");
@@ -155,10 +170,15 @@ void World::init(const WorldDesc& desc) {
     batches_ = memory_.alloc(batch_bytes, alignof(ContactBatch<f32x8>));
     check_memory(batches_ != nullptr, MemoryTag::physics, batch_bytes);
     overflow_cursor_ = 0;
+    joints_.init(memory_, desc.max_joints);
+    const usize joint_batch_bytes = joints_.group_capacity() * sizeof(JointBatch<f32x8>);
+    joint_batches_ = memory_.alloc(joint_batch_bytes, alignof(JointBatch<f32x8>));
+    check_memory(joint_batches_ != nullptr, MemoryTag::physics, joint_batch_bytes);
     // Alt adımda iki gövde aşaması ve en çok üç tur renk. Dışında üç ağaç kurulumu, çift, temas, hazırlama, sekme ve
     // bitirme.
-    runner_.init(memory_, 16 + 3 * BoxTree::max_build_stages + KeySort::max_stages + 2 * ContactSet::color_count +
-                              desc.substeps * (2 + 3 * ContactSet::color_count));
+    constexpr u32 solver_colors = ContactSet::color_count + JointSet::color_count;
+    runner_.init(memory_, 16 + 3 * BoxTree::max_build_stages + KeySort::max_stages + 2 * solver_colors +
+                              desc.substeps * (2 + 3 * solver_colors));
 
     moved_.init(memory_, desc.max_shapes);
     searched_.init(memory_, desc.max_shapes);
@@ -199,6 +219,8 @@ BodyId World::create_body(const BodyDesc& desc) {
     body.type = desc.type;
     body.gyroscopic = false;
     body.first_shape = no_index;
+    body.first_joint = no_index;
+    body.joint_colors = 0;
     body.inverse_mass = 0.0f;
     body.center = {};
     for (f32& value : body.inverse_inertia) {
@@ -238,17 +260,22 @@ BodyId World::create_body(const BodyDesc& desc) {
         const ShapeDesc& source = desc.shapes[i];
         const u32 number = shape_pool_.take();
         Shape& shape = shapes_[number];
-        shape.hull = source.hull;
+        shape.type = source.type;
+        if (source.type == ShapeType::hull) {
+            shape.hull = source.hull;
+        } else {
+            shape.round = {source.radius, source.type == ShapeType::capsule ? source.half_height : 0.0f};
+        }
         shape.offset = source.offset - body.center;
         shape.rotation = normalize(source.rotation);
         shape.body = index;
         shape.next = body.first_shape;
-        shape.radius = length(shape.offset) + source.hull->radius;
+        shape.radius = length(shape.offset) + outer_radius(shape);
         shape.material = source.material;
         body.first_shape = number;
 
         const Aabb box = shape_box(shape, record);
-        fat_boxes_[number] = moves ? grow_box(box, source.hull->radius, record.velocity) : box;
+        fat_boxes_[number] = moves ? grow_box(box, outer_radius(shape), record.velocity) : box;
         (moves ? moving_tree_ : static_tree_).insert(number);
         moved_.set(number);
     }
@@ -258,6 +285,9 @@ BodyId World::create_body(const BodyDesc& desc) {
 void World::destroy_body(BodyId id) {
     WIMBLE_CHECK(is_valid(id), "body %u (generation %u) does not exist", id.index, id.generation);
     Body& body = bodies_[id.index];
+    while (body.first_joint != no_index) {
+        joints_.remove(body.first_joint / 2, bodies_);
+    }
     contacts_.remove_all_of(id.index);
     BoxTree& tree = body.type == BodyType::fixed ? static_tree_ : moving_tree_;
     for (u32 number = body.first_shape; number != no_index;) {
@@ -277,6 +307,72 @@ void World::destroy_body(BodyId id) {
     // Nesli başa dönen yuva yeniden kullanılmaz.
     if (body.generation != 0) {
         body_pool_.give_back(id.index);
+    }
+}
+
+JointId World::create_joint(const SphericalDesc& desc) {
+    WIMBLE_CHECK(desc.cone >= 0.0f && desc.cone <= half_turn && desc.twist >= 0.0f && desc.twist <= half_turn,
+                 "joint limits must be between 0 and pi: %g, %g", static_cast<f64>(desc.cone),
+                 static_cast<f64>(desc.twist));
+    Joint joint{};
+    joint.type = JointType::spherical;
+    joint.anchor_a = desc.anchor_a;
+    joint.anchor_b = desc.anchor_b;
+    joint.frame_a = desc.frame_a;
+    joint.frame_b = desc.frame_b;
+    joint.cone = angle_limit(desc.cone);
+    joint.lower = -angle_limit(desc.twist);
+    joint.upper = angle_limit(desc.twist);
+    joint.friction_torque = desc.friction_torque;
+    return add_joint(joint, desc.a, desc.b);
+}
+
+JointId World::create_joint(const HingeDesc& desc) {
+    WIMBLE_CHECK(desc.lower >= -half_turn && desc.lower <= desc.upper && desc.upper <= half_turn,
+                 "hinge limits must be ordered and between -pi and pi: %g, %g", static_cast<f64>(desc.lower),
+                 static_cast<f64>(desc.upper));
+    Joint joint{};
+    joint.type = JointType::hinge;
+    joint.anchor_a = desc.anchor_a;
+    joint.anchor_b = desc.anchor_b;
+    joint.frame_a = desc.frame_a;
+    joint.frame_b = desc.frame_b;
+    const bool turns_freely = desc.lower <= -half_turn && desc.upper >= half_turn;
+    joint.lower = turns_freely ? -free_angle : desc.lower;
+    joint.upper = turns_freely ? free_angle : desc.upper;
+    joint.friction_torque = desc.friction_torque;
+    return add_joint(joint, desc.a, desc.b);
+}
+
+JointId World::add_joint(Joint& joint, BodyId a, BodyId b) {
+    WIMBLE_CHECK(is_valid(a) && is_valid(b), "joint needs two bodies that exist");
+    WIMBLE_CHECK(a.index != b.index && (is_dynamic(a.index) || is_dynamic(b.index)),
+                 "joint needs two different bodies, at least one of them dynamic");
+    WIMBLE_CHECK(is_finite(joint.anchor_a) && is_finite(joint.anchor_b), "joint anchor is not finite");
+    WIMBLE_CHECK(is_unit(joint.frame_a) && is_unit(joint.frame_b), "joint frame is not a unit quaternion");
+    WIMBLE_CHECK(joint.friction_torque >= 0.0f && std::isfinite(joint.friction_torque),
+                 "joint friction torque must be finite and not negative: %g", static_cast<f64>(joint.friction_torque));
+    joint.anchor_a = joint.anchor_a - bodies_[a.index].center;
+    joint.anchor_b = joint.anchor_b - bodies_[b.index].center;
+    joint.frame_a = normalize(joint.frame_a);
+    joint.frame_b = normalize(joint.frame_b);
+    joint.body_a = a.index;
+    joint.body_b = b.index;
+    const u32 index = joints_.add(joint, bodies_);
+    if (index == no_index) {
+        return {};
+    }
+    contacts_.remove_between(a.index, b.index);
+    return {index, joints_.joint(index).generation};
+}
+
+void World::destroy_joint(JointId id) {
+    WIMBLE_CHECK(is_joint_valid(id), "joint %u (generation %u) does not exist", id.index, id.generation);
+    const u32 body = joints_.joint(id.index).body_a;
+    joints_.remove(id.index, bodies_);
+    // Artık çarpışabilirler: çift ancak kutusu yeniden aranan şekilde bulunur.
+    for (u32 number = bodies_[body].first_shape; number != no_index; number = shapes_[number].next) {
+        moved_.set(number);
     }
 }
 
@@ -360,6 +456,9 @@ void World::step(JobSystem& jobs) {
                         make_softness(60.0f, 5.0f, substep_dt_),
                         1.0f / substep_dt_};
 
+    joint_sources_ = {records(), inertias_, solver_index_, make_softness(60.0f, 2.0f, substep_dt_), substep_dt_};
+    joints_.update_groups();
+
     // Buradan sonraki aşamaları update_pairs ve ondan sonra gelen tek parçalılar ekler.
     runner_.begin(worker_count_);
     runner_.set_phase(phase_tree);
@@ -387,6 +486,7 @@ void World::step(JobSystem& jobs) {
 
     const u64 outside_stages = (stages_start - start) + (end - stages_done);
     stats_.awake_bodies = awake_count_;
+    stats_.joints = joints_.count();
     stats_.pairs = contacts_.count();
     stats_.tree_ns = outside_stages + runner_.phase_ns(phase_tree);
     stats_.pairs_ns =
@@ -394,6 +494,7 @@ void World::step(JobSystem& jobs) {
     stats_.contacts_ns = runner_.phase_ns(phase_contacts);
     stats_.colors_ns = runner_.phase_ns(phase_colors) + runner_.phase_ns(phase_color_changes);
     stats_.prepare_ns = runner_.phase_ns(phase_prepare);
+    stats_.joints_ns = runner_.phase_ns(phase_joints);
     stats_.solve_ns = runner_.phase_ns(phase_solve);
     stats_.finish_ns = runner_.phase_ns(phase_finish);
     stats_.total_ns = end - start;
@@ -427,17 +528,25 @@ void World::update_moving_tree(u32, u32, u32) {
 }
 
 Aabb World::shape_box(const Shape& shape, const BodyRecord& record) const {
-    const Mat3 turn = mat3_from_quat(record.rotation * shape.rotation);
-    const Hull& hull = *shape.hull;
-    const Vec3 center = rotate(record.rotation, shape.offset) + turn * hull.bounds_center;
-    const Vec3& e = hull.bounds_extent;
     // İki kutunun payı birlikte contact_margin eder: temas mesafesindeki çift hep bulunur.
     const f32 margin = 0.5f * contact_margin;
-    const Vec3 extent{
-        std::abs(turn.cx.x) * e.x + std::abs(turn.cy.x) * e.y + std::abs(turn.cz.x) * e.z + margin,
-        std::abs(turn.cx.y) * e.x + std::abs(turn.cy.y) * e.y + std::abs(turn.cz.y) * e.z + margin,
-        std::abs(turn.cx.z) * e.x + std::abs(turn.cy.z) * e.y + std::abs(turn.cz.z) * e.z + margin,
-    };
+    Vec3 center = rotate(record.rotation, shape.offset);
+    Vec3 extent{};
+    if (shape.type == ShapeType::hull) {
+        const Mat3 turn = mat3_from_quat(record.rotation * shape.rotation);
+        const Hull& hull = *shape.hull;
+        center = center + turn * hull.bounds_center;
+        const Vec3& e = hull.bounds_extent;
+        extent = {
+            std::abs(turn.cx.x) * e.x + std::abs(turn.cy.x) * e.y + std::abs(turn.cz.x) * e.z + margin,
+            std::abs(turn.cx.y) * e.x + std::abs(turn.cy.y) * e.y + std::abs(turn.cz.y) * e.z + margin,
+            std::abs(turn.cx.z) * e.x + std::abs(turn.cy.z) * e.y + std::abs(turn.cz.z) * e.z + margin,
+        };
+    } else {
+        const Vec3 core = rotate(record.rotation * shape.rotation, Vec3{0.0f, shape.round.half_height, 0.0f});
+        const f32 around = shape.round.radius + margin;
+        extent = {std::abs(core.x) + around, std::abs(core.y) + around, std::abs(core.z) + around};
+    }
     const DVec3 lower = record.position + (center - extent);
     const DVec3 upper = record.position + (center + extent);
     return {{round_down(lower.x), round_down(lower.y), round_down(lower.z)},
@@ -477,9 +586,13 @@ void World::find_pairs(u32 begin, u32 end, u32 worker) {
         const u32 number = shape_list_[i];
         const u32 body = shapes_[number].body;
         const bool moves_freely = is_dynamic(body);
+        const bool has_joints = bodies_[body].first_joint != no_index;
         const auto visit = [&](u32 other) {
             const u32 other_body = shapes_[other].body;
             if (other_body == body || (!moves_freely && !is_dynamic(other_body))) {
+                return;
+            }
+            if (has_joints && joints_.connects(bodies_, body, other_body)) {
                 return;
             }
             // İkisi de aranıyorsa çifti küçük numaralı yazar.
@@ -665,7 +778,7 @@ void World::finish_bodies(u32 begin, u32 end, u32 worker) {
         for (u32 number = bodies_[index].first_shape; number != no_index; number = shapes_[number].next) {
             const Aabb box = shape_box(shapes_[number], record);
             if (!contains(fat_boxes_[number], box)) {
-                fat_boxes_[number] = grow_box(box, shapes_[number].hull->radius, record.velocity);
+                fat_boxes_[number] = grow_box(box, outer_radius(shapes_[number]), record.velocity);
                 moved_.set(number);
                 moving_tree_.mark_changed(number);
                 ++moved;

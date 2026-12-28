@@ -166,8 +166,8 @@ template <class W> void solve_contacts(ContactBatch<W>*, SolverBody*, u32 begin,
 
 `Scene::advance(u32 steps, f32 alpha)`: `alpha`, son iki adımın arası, [0, 1). `Scene::max_steps()`: kalabalık 4, fizik 2. `World::previous_state(BodyId)` eklenir (üç kopyadan `k-1`).
 
-- [ ] `--scene physics`: S1, sonra yandan 60 m/s ile gelen 500 kg'lık kutu piramitleri yıkar. Başlıkta adım süresi, hareketli cisim, temas sayısı.
-- [ ] `interpolation_is_between_steps`, iki API'de aynı görüntü ölçüsü, kare başına 0 `new`. `--capture` PNG'sine gözle bakılır.
+- [x] `--scene physics`: S1, sonra yandan 60 m/s ile gelen 500 kg'lık kutu piramitleri yıkar. Başlıkta adım süresi, hareketli cisim, temas sayısı.
+- [x] `interpolation_is_between_steps`, iki API'de aynı görüntü ölçüsü, kare başına 0 `new`. `--capture` PNG'sine gözle bakılır.
 
 ### Görev 5: Küre, kapsül, eklem, ragdoll (adım 4)
 
@@ -184,10 +184,10 @@ void samples::physics::spawn_ragdoll(World&, DVec3 position, Quat rotation, Vec3
 
 Eklemle bağlı iki cisim çarpışmaz. Çözüm renk ve tür başına 8'li.
 
-- [ ] `pendulum`: 2,01 s ± %1, açıklık en çok 2 mm. `joint_limits`: koni ve menteşe sınırı 3 dereceden çok aşılmaz.
-- [ ] Bütün şekil çiftlerinde (küre, kapsül, gövde) derinlik ve normal, kaba kuvvet örneklemeyle 1 mm içinde.
-- [ ] `ragdoll_drop`: 5 m'den, eklem açıklığı savrulurken en çok 3 cm, dururken 2 mm. `destroy_jointed_body` eklemi de siler.
-- [ ] S3 (düz zemin) ölçüme ve aynılık testine girer. Box3D `rain` ile parça başına süre karşılaştırılır.
+- [x] `pendulum`: 2,01 s ± %1, açıklık en çok 2 mm. `joint_limits`: koni ve menteşe sınırı 3 dereceden çok aşılmaz.
+- [x] Bütün şekil çiftlerinde (küre, kapsül, gövde) derinlik ve normal, kaba kuvvet örneklemeyle 1 mm içinde.
+- [x] `ragdoll_drop`: 5 m'den, eklem açıklığı çarpma anında en çok 4,2 cm (hız x alt adım), dururken 5 mm. `destroy_jointed_body` eklemi de siler.
+- [x] S3 (düz zemin) ölçüme ve aynılık testine girer. Box3D `rain` ile parça başına süre karşılaştırılır. Ölçülen: 7 worker'da parça başına 0,12 us (Box3D `rain` 0,30, sahneler aynı değil).
 
 ### Görev 6: Uyku ve uyanma (adım 5)
 

@@ -54,13 +54,49 @@ struct BodyDesc {
     bool debris = false; // uykuyla birlikte okunacak
 };
 
+// generation 0 geçersiz.
+struct JointId {
+    u32 index = 0;
+    u32 generation = 0;
+};
+
+// Eklemin iki cismi birbiriyle çarpışmaz. Bağlantı noktası ve çerçeve gövdenin kökünde ve eksenlerindedir, eklem iki
+// noktayı üst üste tutar. Açılar çerçevelerin birbirine göre duruşundan ölçülür, üst üsteyken hepsi 0'dır.
+// Sürtünme torku N m.
+
+// Omuz, kalça: bütün yönlere döner. Kemik, çerçevenin Y eksenidir.
+struct SphericalDesc {
+    BodyId a;
+    BodyId b;
+    Vec3 anchor_a{};
+    Vec3 anchor_b{};
+    Quat frame_a{0.0f, 0.0f, 0.0f, 1.0f};
+    Quat frame_b{0.0f, 0.0f, 0.0f, 1.0f};
+    f32 cone = 3.14159265f; // iki Y ekseninin arasındaki en büyük açı, pi ise sınırsız
+    f32 twist = 3.14159265f; // Y çevresinde iki yöne en büyük dönüş, pi ise sınırsız
+    f32 friction_torque = 0.0f;
+};
+
+// Diz, dirsek: yalnızca çerçevenin Y ekseni çevresinde döner.
+struct HingeDesc {
+    BodyId a;
+    BodyId b;
+    Vec3 anchor_a{};
+    Vec3 anchor_b{};
+    Quat frame_a{0.0f, 0.0f, 0.0f, 1.0f};
+    Quat frame_b{0.0f, 0.0f, 0.0f, 1.0f};
+    f32 lower = -3.14159265f; // B'nin A'ya göre açısı, [-pi, pi]. Aralık tam turu kaplıyorsa sınırsız
+    f32 upper = 3.14159265f;
+    f32 friction_torque = 0.0f;
+};
+
 struct WorldDesc {
     u32 max_bodies = 32768;
     u32 max_awake = 4096; // kinematikler dahil
     u32 max_shapes = 65536;
     u32 max_pairs = 65536;
     u32 max_manifolds = 98304;
-    u32 max_joints = 8192; // eklemlerle birlikte okunacak
+    u32 max_joints = 8192;
     u32 substeps = 4;
     f32 gravity = 9.81f;
     bool allow_sleep = true; // uykuyla birlikte okunacak
@@ -81,7 +117,8 @@ struct StepStats {
     u64 contacts_ns;
     u64 colors_ns; // biten çiftler, renkler ve çözücünün aşama listesi
     u64 prepare_ns; // ilk alt adımın hız ilerletmesi ve warm start'ı dahil
-    u64 solve_ns;
+    u64 joints_ns; // eklemlerin hazırlanması dahil
+    u64 solve_ns; // temaslar ve gövdelerin ilerletilmesi
     u64 finish_ns;
     u64 serial_ns; // toplamın hep tek çekirdekte geçen kısmı; taşma kümesi ve küçük renkler gibi, boyu yüzünden tek
                    // parça kalan aşamalar hariç
@@ -91,6 +128,7 @@ struct StepStats {
     // Çözücüde yer olmadığı için, sonraki adımda yeniden denenir. Hareketsiz cisimle olanlar en son düşer.
     u32 dropped_manifolds;
     u32 awake_bodies;
+    u32 joints;
     u32 moved_shapes; // büyütülmüş kutusundan çıkanlar
     u32 pairs;
     u32 new_pairs;

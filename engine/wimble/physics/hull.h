@@ -35,6 +35,7 @@ struct alignas(64) Hull {
     f32 edge_directions[3][edge_capacity]; // birim, 2k yarım kenarının yönünde
     f32 edge_left[3][edge_capacity]; // 2k'nın yüzünün normali
     f32 edge_right[3][edge_capacity]; // 2k + 1'in yüzünün normali
+    f32 edge_lengths[edge_capacity];
 
     u8 half_edge_origin[2 * edge_capacity];
     u8 half_edge_next[2 * edge_capacity];

@@ -1,4 +1,5 @@
 #include "bench.h"
+#include "physics/ragdoll.h"
 #include "physics/scenes.h"
 #include "wimble/jobs/job_system.h"
 #include "wimble/memory/arena.h"
@@ -37,15 +38,17 @@ constexpr TimeField time_fields[] = {
     {"total", &StepStats::total_ns},       {"tree", &StepStats::tree_ns},     {"pairs", &StepStats::pairs_ns},
     {"contacts", &StepStats::contacts_ns}, {"prepare", &StepStats::prepare_ns}, {"colors", &StepStats::colors_ns},
     {"solve", &StepStats::solve_ns},       {"finish", &StepStats::finish_ns}, {"serial", &StepStats::serial_ns},
+    {"joints", &StepStats::joints_ns},
 };
 constexpr usize time_field_count = std::size(time_fields);
 
 constexpr u32 no_step = ~0u;
 
-// 36 piramit, 1.980 kutu, uyku kapalı; topple_step'ten önce yıkılır. Bütün turlar bit bit aynı işi yapar, bu yüzden
-// her adımın turlardaki ortancası alınır: bilgisayardaki başka işlerin böldüğü adımlar elenir, sahnenin kendi yavaş
-// adımları kalır.
-void measure_pyramids(bench::State& state, u32 topple_step) {
+// build(dünya) sahneyi kurar, change(dünya, adım) her adımdan önce çağrılır. Bütün turlar bit bit aynı işi yapar, bu
+// yüzden her adımın turlardaki ortancası alınır: bilgisayardaki başka işlerin böldüğü adımlar elenir, sahnenin kendi
+// yavaş adımları kalır.
+template <class Build, class Change>
+void measure_scene(bench::State& state, const WorldDesc& desc, const Build& build, const Change& change) {
     constexpr u32 rounds = 5;
     constexpr u32 steps = 300;
 
@@ -55,12 +58,10 @@ void measure_pyramids(bench::State& state, u32 topple_step) {
     u64 hash = 0;
     for (u32 round = 0; round < rounds; ++round) {
         World world;
-        world.init(samples::physics::pyramid_world());
-        samples::physics::build_pyramids(world, 36, 10);
+        world.init(desc);
+        build(world);
         for (u32 step = 0; step < steps; ++step) {
-            if (step == topple_step) {
-                samples::physics::topple_pyramids(world, 36, 10);
-            }
+            change(world, step);
             world.step(jobs);
             measured[round * steps + step] = world.stats();
         }
@@ -102,6 +103,9 @@ void measure_pyramids(bench::State& state, u32 topple_step) {
         dropped += static_cast<double>(stats.dropped_pairs) + static_cast<double>(stats.dropped_manifolds);
     }
     state.set_field("dropped_contacts", dropped);
+    state.set_field("bodies", last.awake_bodies);
+    state.set_field("us_per_body", mean_of(medians[0]) * 1e-3 / static_cast<double>(last.awake_bodies));
+    state.set_field("joints", last.joints);
     state.set_field("pairs", last.pairs);
     state.set_field("manifolds", last.manifolds);
     state.set_field("reused_manifolds", last.reused_manifolds);
@@ -111,6 +115,18 @@ void measure_pyramids(bench::State& state, u32 topple_step) {
     state.set_field("yields_per_step", yields / static_cast<double>(measured.size()));
     state.set_samples(std::move(medians[0]), 1);
     state.set_worker_masks(worker_masks(jobs));
+}
+
+// 36 piramit, 1.980 kutu, uyku kapalı; topple_step'ten önce yıkılır.
+void measure_pyramids(bench::State& state, u32 topple_step) {
+    measure_scene(
+        state, samples::physics::pyramid_world(),
+        [](World& world) { samples::physics::build_pyramids(world, 36, 10); },
+        [topple_step](World& world, u32 step) {
+            if (step == topple_step) {
+                samples::physics::topple_pyramids(world, 36, 10);
+            }
+        });
 }
 
 } // namespace
@@ -125,6 +141,15 @@ WIMBLE_BENCHMARK(physics_step, {.count = 1980}, {.count = 1980, .workers = 4}, {
 WIMBLE_BENCHMARK(physics_step_toppled, {.count = 1980}, {.count = 1980, .workers = 4},
                  {.count = 1980, .workers = 7}) {
     measure_pyramids(state, 30);
+}
+
+// S3, düz zeminde: 160 ragdoll, 1.920 parça, 1.760 eklem. 5 saniyenin ilk yarım saniyesinde hepsi havadadır, sonra
+// yığılırlar. us_per_body, Box3D'nin rain sahnesindeki 0,30 ile karşılaştırılır.
+WIMBLE_BENCHMARK(physics_step_ragdolls, {.count = 1920}, {.count = 1920, .workers = 4},
+                 {.count = 1920, .workers = 7}) {
+    measure_scene(
+        state, samples::physics::ragdoll_world(),
+        [](World& world) { samples::physics::build_ragdolls(world, 160); }, [](World&, u32) {});
 }
 
 // Bir adımdaki eşitlemenin bedeli: 170 boş aşama. Aşamalar çok parçalıdır, tek parçalılar hiç eşitlenmez.

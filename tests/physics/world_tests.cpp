@@ -217,10 +217,18 @@ CHILD_CASE(child_physics_no_shapes) {
     create_shape({}, test::opaque(0u));
 }
 
-CHILD_CASE(child_physics_sphere) {
+CHILD_CASE(child_physics_flat_sphere) {
     ShapeDesc shape;
     shape.type = ShapeType::sphere;
-    shape.radius = test::opaque(1.0f);
+    shape.radius = test::opaque(0.0f);
+    create_shape(shape);
+}
+
+CHILD_CASE(child_physics_nan_capsule) {
+    ShapeDesc shape;
+    shape.type = ShapeType::capsule;
+    shape.radius = 1.0f;
+    shape.half_height = test::opaque(std::numeric_limits<f32>::quiet_NaN());
     create_shape(shape);
 }
 
@@ -248,7 +256,8 @@ TEST_CASE(bad_shape_checks) {
     test::require_child_stops("child_physics_infinite_friction", "friction and restitution must be finite");
     test::require_child_stops("child_physics_infinite_restitution", "friction and restitution must be finite");
     test::require_child_stops("child_physics_no_shapes", "body needs 1 to 32 shapes, got 0");
-    test::require_child_stops("child_physics_sphere", "sphere and capsule bodies are not supported yet");
+    test::require_child_stops("child_physics_flat_sphere", "shape radius must be positive");
+    test::require_child_stops("child_physics_nan_capsule", "capsule half height must be finite");
     test::require_child_stops("child_physics_destroys_twice", "does not exist");
     test::require_child_stops("child_physics_moves_a_fixed_body", "cannot have a velocity");
 }

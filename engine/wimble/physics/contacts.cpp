@@ -1,6 +1,7 @@
 #include "wimble/physics/contacts.h"
 
 #include "wimble/math/mat3.h"
+#include "wimble/physics/collide_round.h"
 #include "wimble/physics/hull.h"
 #include "wimble/physics/lanes.h"
 
@@ -128,8 +129,8 @@ u32 ContactSet::fill(const NewPairs& reserved, u32 i, u64 key, const Shape* shap
         a = b;
         b = kept;
     }
-    const f32 inner_a = shapes[a].hull->inner_radius;
-    const f32 inner_b = shapes[b].hull->inner_radius;
+    const f32 inner_a = inner_radius(shapes[a]);
+    const f32 inner_b = inner_radius(shapes[b]);
     const f32 quarter = 0.25f * (inner_a < inner_b ? inner_a : inner_b);
 
     const u32 index = reserved.pairs[i];
@@ -199,6 +200,21 @@ void ContactSet::remove_all_of(u32 body) {
          self = links_[self / 2].next[self % 2]) {
         doomed_.set(self / 2);
     }
+    remove_doomed();
+}
+
+void ContactSet::remove_between(u32 body, u32 other) {
+    for (u32 self = body_links_[body].load(std::memory_order_relaxed); self != no_index;
+         self = links_[self / 2].next[self % 2]) {
+        const ContactPair& pair = pairs_[self / 2];
+        if (pair.body_a == other || pair.body_b == other) {
+            doomed_.set(self / 2);
+        }
+    }
+    remove_doomed();
+}
+
+void ContactSet::remove_doomed() {
     const u32 pair_end = end();
     doomed_.for_each(pair_end, [this](u32 index) { remove(index); });
     doomed_.clear(pair_end);
@@ -368,9 +384,12 @@ bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a,
     const Shape& shape_a = shapes[pair.shape_a];
     const Shape& shape_b = shapes[pair.shape_b];
     const Quat to_shape_a = conjugate(shape_a.rotation);
+    const Quat shape_rotation = normalize(to_shape_a * rotation * shape_b.rotation);
+    const Vec3 shape_position = rotate(to_shape_a, position + rotate(rotation, shape_b.offset) - shape_a.offset);
     const HullContact contact =
-        collide_hulls(*shape_a.hull, *shape_b.hull, normalize(to_shape_a * rotation * shape_b.rotation),
-                      rotate(to_shape_a, position + rotate(rotation, shape_b.offset) - shape_a.offset), pair.cache);
+        shape_a.type == ShapeType::hull && shape_b.type == ShapeType::hull
+            ? collide_hulls(*shape_a.hull, *shape_b.hull, shape_rotation, shape_position, pair.cache)
+            : collide_round_shapes(shape_a, shape_b, shape_rotation, shape_position);
     pair.position = position;
     pair.rotation = rotation;
     // Noktasız çift ancak aradaki boşluk kapanınca temas kurabilir.

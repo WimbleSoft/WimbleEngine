@@ -33,6 +33,16 @@ struct World::SolverStages {
     StageFunction relax;
     StageFunction relax_and_store;
     StageFunction bounce_and_store;
+    StageFunction prepare_joints;
+    StageFunction warm_start_joints;
+    StageFunction solve_joints;
+    StageFunction relax_joints;
+    StageFunction relax_and_store_joints;
+
+    template <class W>
+    static JointBatch<W>* joint_batches_of(const World& world) {
+        return static_cast<JointBatch<W>*>(world.joint_batches_);
+    }
 
     template <class W>
     static ContactBatch<W>* batches_of(const SolverRun& run) {
@@ -108,6 +118,38 @@ struct World::SolverStages {
             const SolverRun& run = *static_cast<const SolverRun*>(context);
             apply_restitution(batches_of<W>(run), run.world->solver_bodies_, begin, end);
             store_run<W>(run, begin, end);
+        };
+        stages.prepare_joints = [](void* context, u32 begin, u32 end, u32) {
+            const SolverRun& run = *static_cast<const SolverRun*>(context);
+            const World& world = *run.world;
+            JointBatch<W>* const batches = joint_batches_of<W>(world);
+            physics::prepare_joints(world.joint_sources_, world.joints_, batches, run.first_batch + begin,
+                                    run.first_batch + end);
+            physics::warm_start_joints<W>(batches, world.solver_bodies_, run.first_batch + begin,
+                                          run.first_batch + end);
+        };
+        stages.warm_start_joints = [](void* context, u32 begin, u32 end, u32) {
+            const SolverRun& run = *static_cast<const SolverRun*>(context);
+            physics::warm_start_joints<W>(joint_batches_of<W>(*run.world), run.world->solver_bodies_,
+                                          run.first_batch + begin, run.first_batch + end);
+        };
+        stages.solve_joints = [](void* context, u32 begin, u32 end, u32) {
+            const SolverRun& run = *static_cast<const SolverRun*>(context);
+            physics::solve_joints(run.world->joint_sources_, joint_batches_of<W>(*run.world),
+                                  run.world->solver_bodies_, run.first_batch + begin, run.first_batch + end, true);
+        };
+        stages.relax_joints = [](void* context, u32 begin, u32 end, u32) {
+            const SolverRun& run = *static_cast<const SolverRun*>(context);
+            physics::solve_joints(run.world->joint_sources_, joint_batches_of<W>(*run.world),
+                                  run.world->solver_bodies_, run.first_batch + begin, run.first_batch + end, false);
+        };
+        stages.relax_and_store_joints = [](void* context, u32 begin, u32 end, u32) {
+            const SolverRun& run = *static_cast<const SolverRun*>(context);
+            JointBatch<W>* const batches = joint_batches_of<W>(*run.world);
+            physics::solve_joints(run.world->joint_sources_, batches, run.world->solver_bodies_,
+                                  run.first_batch + begin, run.first_batch + end, false);
+            physics::store_joint_impulses<W>(run.world->joints_, batches, run.first_batch + begin,
+                                             run.first_batch + end);
         };
         return stages;
     }
@@ -229,6 +271,24 @@ bool World::evict_dynamic_manifold(u32& end) {
     return false;
 }
 
+// Küçük renk öncekilerin zincirine eklenir, büyük renk kendi aşaması olur.
+void World::add_run(SolverRun* runs, u32& run_count, u32 color, u32 first_batch, u32 batch_count, bool splittable) {
+    const bool small = batch_count <= single_part_batches;
+    SolverRun* const chain = run_count != 0 && runs[run_count - 1].single_part ? &runs[run_count - 1] : nullptr;
+    const bool chain_is_full =
+        chain != nullptr && batch_count > batches_per_part && chain->batch_count + batch_count > max_chained_batches;
+    if (small && chain != nullptr && !chain_is_full) {
+        chain->batch_count += batch_count;
+        chain->end_color = color + 1;
+        return;
+    }
+    const bool single_part = !splittable || (small && !chain_is_full);
+    runs[run_count++] = {this,      first_batch,
+                         batch_count, color,
+                         color + 1, small ? batches_per_small_part : batches_per_part,
+                         single_part};
+}
+
 void World::add_solver_stages() {
     run_count_ = 0;
     u32 batch_count = 0;
@@ -245,24 +305,20 @@ void World::add_solver_stages() {
         } else {
             ++stats_.colors;
         }
-        const bool small = count <= single_part_batches;
-        SolverRun* const chain = run_count_ != 0 && runs_[run_count_ - 1].single_part ? &runs_[run_count_ - 1] : nullptr;
-        const bool chain_is_full =
-            chain != nullptr && count > batches_per_part && chain->batch_count + count > max_chained_batches;
-        if (small && chain != nullptr && !chain_is_full) {
-            chain->batch_count += count;
-            chain->end_color = index + 1;
-        } else {
-            // Taşma kümesi parçalanamaz: grupları aynı gövdeye dokunur.
-            const bool single_part = overflow || (small && !chain_is_full);
-            runs_[run_count_++] = {this,      batch_count,
-                                   count,     index,
-                                   index + 1, small ? batches_per_small_part : batches_per_part,
-                                   single_part};
-        }
+        // Taşma kümesi parçalanamaz: grupları aynı gövdeye dokunur.
+        add_run(runs_, run_count_, index, batch_count, count, !overflow);
         batch_count += count;
     }
     WIMBLE_ASSERT(batch_count <= contacts_.batch_capacity());
+
+    joint_run_count_ = 0;
+    for (u32 color = 0; color < JointSet::color_count; ++color) {
+        const u32 first = joints_.color_begin(color);
+        const u32 count = joints_.color_begin(color + 1) - first;
+        if (count != 0) {
+            add_run(joint_runs_, joint_run_count_, color, first, count, true);
+        }
+    }
 
     static const SolverStages native = SolverStages::make<f32x8>();
     static const SolverStages reference = SolverStages::make<f32x8_ref>();
@@ -271,26 +327,37 @@ void World::add_solver_stages() {
     const auto add_bodies = [&](StageFunction function) {
         runner_.add(function, this, body_groups, body_groups_per_part);
     };
-    const auto add_runs = [&](StageFunction function) {
-        for (u32 i = 0; i < run_count_; ++i) {
-            SolverRun& run = runs_[i];
+    const auto add_run_stages = [&](StageFunction function, SolverRun* runs, u32 run_count) {
+        for (u32 i = 0; i < run_count; ++i) {
+            SolverRun& run = runs[i];
             runner_.add(function, &run, run.batch_count, run.single_part ? run.batch_count : run.part_batches);
         }
     };
+    const auto add_runs = [&](StageFunction function) { add_run_stages(function, runs_, run_count_); };
+    const auto add_joints = [&](StageFunction function, Phase next_phase) {
+        runner_.set_phase(phase_joints);
+        add_run_stages(function, joint_runs_, joint_run_count_);
+        runner_.set_phase(next_phase);
+    };
 
+    // Her turda önce eklemler, sonra temaslar: zemine girmek, açılan eklemden daha çok göze batar.
     runner_.set_phase(phase_prepare);
     add_bodies(stages.begin_bodies);
+    add_joints(stages.prepare_joints, phase_prepare);
     add_runs(stages.prepare);
     runner_.set_phase(phase_solve);
     const bool bounces = contacts_.bouncy_count() != 0;
     for (u32 substep = 0; substep < desc_.substeps; ++substep) {
         if (substep != 0) {
             add_bodies(stages.integrate_velocities);
+            add_joints(stages.warm_start_joints, phase_solve);
             add_runs(stages.warm_start);
         }
+        add_joints(stages.solve_joints, phase_solve);
         add_runs(stages.solve);
         add_bodies(stages.integrate_positions);
         const bool last = substep + 1 == desc_.substeps;
+        add_joints(last ? stages.relax_and_store_joints : stages.relax_joints, phase_solve);
         add_runs(last && !bounces ? stages.relax_and_store : stages.relax);
     }
     if (bounces) {

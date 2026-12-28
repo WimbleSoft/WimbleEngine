@@ -32,13 +32,6 @@ Vec3W<W> keep(const typename W::Mask& mask, const Vec3W<W>& v) {
     return {select(mask, v.x, zero), select(mask, v.y, zero), select(mask, v.z, zero)};
 }
 
-// value sıfırsa ya da eksiyse 0: iki tarafı da itilemeyen boş şerit.
-template <class W>
-W inverse_or_zero(const W& value) {
-    const W zero = splat<W>(0.0f);
-    return select(less(zero, value), splat<W>(1.0f) / value, zero);
-}
-
 // Normale dik bir birim vektör. A'nın eksenlerinde hesaplanır: normal orada değişmedikçe yön de değişmez ve
 // saklanan sürtünme impulsu sonraki adımda aynı yöndedir. Kural contact_tangent'takiyle aynı kalmalı: normal
 // değişince impulsu yeni yönlere o çevirir.
@@ -72,14 +65,6 @@ RecordMotion<W> load_velocity(const BodyRecord* const (&records)[8]) {
     W rows[8];
     load_rows(rows, [&](u32 lane) { return as_floats(*records[lane]) + 8; });
     return {{rows[2], rows[3], rows[4]}, {rows[5], rows[6], rows[7]}};
-}
-
-template <class W>
-void load_inertia(const BodyInertia* inertias, const u32 (&index)[8], W& inverse_mass, SymmetricW<W>& inverse_inertia) {
-    W rows[8];
-    load_rows(rows, [&](u32 lane) { return as_floats(inertias[index[lane]]); });
-    inverse_mass = rows[0];
-    inverse_inertia = {rows[1], rows[2], rows[3], rows[4], rows[5], rows[6]};
 }
 
 // Birden çok yuvada geçen gövdeleri bulur ve parçalarının kütlesine göre ters kütleleri büyütür.

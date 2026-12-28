@@ -8,35 +8,6 @@ constexpr f32 max_push_speed = 3.0f;
 constexpr f32 min_bounce_speed = 1.0f;
 constexpr f32 tiny = 1e-30f;
 
-template <class W>
-struct Motion {
-    Vec3W<W> linear;
-    Vec3W<W> angular;
-    W kept[2]; // SolverBody'nin aynı sekizlideki öbür alanları
-};
-
-template <class W>
-Motion<W> load_motion(const SolverBody* bodies, const u32 (&index)[8]) {
-    W rows[8];
-    load_rows(rows, [&](u32 lane) { return as_floats(bodies[index[lane]]); });
-    return {{rows[0], rows[1], rows[2]}, {rows[3], rows[4], rows[5]}, {rows[6], rows[7]}};
-}
-
-template <class W>
-void store_motion(SolverBody* bodies, const u32 (&index)[8], u32 lanes, const Motion<W>& motion) {
-    if (lanes == 0) {
-        return;
-    }
-    W rows[8] = {motion.linear.x,  motion.linear.y,  motion.linear.z, motion.angular.x,
-                 motion.angular.y, motion.angular.z, motion.kept[0],  motion.kept[1]};
-    transpose8x8(rows);
-    for (u32 lane = 0; lane < 8; ++lane) {
-        if (((lanes >> lane) & 1) != 0) {
-            store(as_floats(bodies[index[lane]]), rows[lane]);
-        }
-    }
-}
-
 // Birkaç yuvada geçen gövdenin hızı, parçalarının ortalamasıdır. Farklar toplanır ki SolverBody'nin öbür alanları
 // yuvarlanmasın.
 template <class W>

@@ -100,6 +100,7 @@ public:
     u32 add(u64 key, const Shape* shapes);
     void remove(u32 index);
     void remove_all_of(u32 body);
+    void remove_between(u32 body, u32 other);
 
     // Toplu ekleme: reserve numaraları verir, i. çifti fill doldurur. Dolduranlar aynı anda çalışabilir; hepsi bitene
     // kadar bu nesneden başka bir şey okunmaz. Sonuç, sırayla add çağırmakla aynıdır.
@@ -158,6 +159,7 @@ private:
     void insert_key(u64 key);
     void link(u32 index, u32 side, u32 body);
     void unlink(u32 index, u32 side, u32 body);
+    void remove_doomed();
 
     ContactPair* pairs_ = nullptr;
     Links* links_ = nullptr;
@@ -167,7 +169,7 @@ private:
     // İkisinin düzeni fill'lerin zamanlamasına bağlıdır, sonuca yansıtılmaz.
     std::atomic<u32>* body_links_ = nullptr; // gövdenin ilk bağı ya da no_index
     std::atomic<u64>* keys_ = nullptr; // açık adresli tablo, en çok yarısı dolu
-    AtomicBits doomed_; // remove_all_of'un sıralaması
+    AtomicBits doomed_; // topluca silinecek çiftlerin sıralaması
     u32 key_mask_ = 0;
     u32 key_shift_ = 0;
     IndexPool pair_pool_;

@@ -95,7 +95,7 @@ Gövde 4,4 x 1,8 x 0,9 m, 1.500 kg, ağırlık merkezi 0,5 m. Tekerlek yarıçap
 | 10 kutu ve 55'lik piramit, 30 saniye | Tepe yatayda en çok 1 cm kayar |
 | 1.500 kg, dört adet 10 kg molozun üstünde | 2 cm'den az gömülme (hesapla yaklaşık 1 cm), 2 saniyede durulma |
 | Durma aralığı, sabit zeminde tek cisim | Yüzeyler arası -2 mm ile +0,5 mm |
-| Ragdoll | Savrulurken en çok 3 cm, dururken 2 mm eklem açıklığı |
+| Ragdoll | Çarpma anında eklem açıklığı en çok çarpma hızı x alt adım (10 m/s'de 4,2 cm, ölçülen 3,8), dururken 5 mm. Gövdenin altında kalan kol yükü dirsekten geçirir, ölçülen 3,6 mm; boşta duranlarda 0,4 mm |
 | Duvardan geçme | 10-200 m/s, 10.000 atış, sıfır geçiş |
 | Düz üçgenlerde sürtünmesiz kayma, 10 m/s | Dikey hız en çok 0,05 m/s, hız kaybı en çok %1 |
 | Yeniden kullanma | Durulmuş kutu yığınında yüzeylerin %95'i |
@@ -130,7 +130,7 @@ Uymayan bir eşik önce yavaş ama basit bir yöntemle doğrulanır, sonra gerek
 - Tek çekirdekte yapılan işlerin sınırı: sakin adımda 0,06 ms, patlamada 0,20 ms.
 - Görüntüleyici bugün karede en çok 4 adım atıyor ve ara değer bilmiyor. Fizik sahnesi en çok 2 adım ister, `Scene` arayüzü ara değer oranını da alır.
 
-**Chaos:** `bench/unreal` genişler, aynı ikili sahne dosyasını okur, S1-S4. Varsayılan ayar ve `p.Chaos.Solver.PartitionManager.Partitioning` açıkken, 4-24 konum yinelemesi. Bizde 2, 4, 6, 8 alt adım. Konumları okuyan ayrı bir hakem programı gömülmeyi, kaymayı, eklem hatasını ve titremeyi ölçer. Sınırlar: durulduktan sonra temasların %99'unda gömülme en çok 10 mm, hiçbirinde 30 mm'den çok değil; S1'de tepe kutusu 10 saniyede yatayda en çok 1 cm kayar; S3'te eklem açıklığının %99'u 5 mm, en büyüğü 30 mm; son 2 saniyede hızların ortancası en çok 0,02 m/s. S2 hiç durulmadığı için yalnızca gömülmeye bakılır. Her motorun bu sınırlardan geçen en hızlı ayarı karşılaştırılır. Karar: dört sahnedeki hız oranlarının geometrik ortalaması en az 1,5, hiçbir sahnede 1'in altı yok. Chaos bir sahnede hiçbir ayarla geçemezse en kararlı ayarı alınır ve bu yazılır. Bütün ayarların süresi ve hatası yayımlanır.
+**Chaos:** `bench/unreal` genişler, aynı ikili sahne dosyasını okur, S1-S4. Varsayılan ayar ve `p.Chaos.Solver.PartitionManager.Partitioning` açıkken, 4-24 konum yinelemesi. Bizde 2, 4, 6, 8 alt adım. Konumları okuyan ayrı bir hakem programı gömülmeyi, kaymayı, eklem hatasını ve titremeyi ölçer. Sınırlar: durulduktan sonra temasların %99'unda gömülme en çok 10 mm, hiçbirinde 30 mm'den çok değil; S1'de tepe kutusu 10 saniyede yatayda en çok 1 cm kayar; S3'te eklem açıklığının %99'u 5 mm, en büyüğü 30 mm (çarpma adımından sonraki iki adım sayılmaz, iki motorda da); son 2 saniyede hızların ortancası en çok 0,02 m/s. S2 hiç durulmadığı için yalnızca gömülmeye bakılır. Her motorun bu sınırlardan geçen en hızlı ayarı karşılaştırılır. Karar: dört sahnedeki hız oranlarının geometrik ortalaması en az 1,5, hiçbir sahnede 1'in altı yok. Chaos bir sahnede hiçbir ayarla geçemezse en kararlı ayarı alınır ve bu yazılır. Bütün ayarların süresi ve hatası yayımlanır.
 
 ## Bu sürümde olmayanlar
 

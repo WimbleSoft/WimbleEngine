@@ -73,6 +73,30 @@ template <class W>
     return {{one - (yy + zz), xy + wz, xz - wy}, {xy - wz, one - (xx + zz), yz + wx}, {xz + wy, yz - wx, one - (xx + yy)}};
 }
 
+// Önce b, sonra a döndürür.
+template <class W>
+[[nodiscard]] QuatW<W> operator*(const QuatW<W>& a, const QuatW<W>& b) {
+    return {fnma(a.z, b.y, fma(a.y, b.z, fma(a.x, b.w, a.w * b.x))),
+            fma(a.z, b.x, fma(a.y, b.w, fnma(a.x, b.z, a.w * b.y))),
+            fma(a.z, b.w, fnma(a.y, b.x, fma(a.x, b.y, a.w * b.z))),
+            fnma(a.z, b.z, fnma(a.y, b.y, fnma(a.x, b.x, a.w * b.w)))};
+}
+// q birim olmalı.
+template <class W>
+[[nodiscard]] Vec3W<W> rotate(const QuatW<W>& q, const Vec3W<W>& v) {
+    const Vec3W<W> axis{q.x, q.y, q.z};
+    const Vec3W<W> half = cross(axis, v);
+    const Vec3W<W> twice = half + half;
+    return add_scaled(v, twice, q.w) + cross(axis, twice);
+}
+
+// value sıfırsa ya da eksiyse 0: iki tarafı da itilemeyen boş şerit.
+template <class W>
+[[nodiscard]] W inverse_or_zero(const W& value) {
+    const W zero = splat<W>(0.0f);
+    return select(less(zero, value), splat<W>(1.0f) / value, zero);
+}
+
 template <class T>
 [[nodiscard]] const f32* as_floats(const T& value) {
     return reinterpret_cast<const f32*>(&value);
@@ -107,6 +131,45 @@ void store_rows(W (&rows)[8], const Address& address) {
     store(address(5), rows[5]);
     store(address(6), rows[6]);
     store(address(7), rows[7]);
+}
+
+// Sekiz gövdenin hızı.
+template <class W>
+struct Motion {
+    Vec3W<W> linear;
+    Vec3W<W> angular;
+    W kept[2]; // SolverBody'nin aynı sekizlideki öbür alanları
+};
+
+template <class W>
+[[nodiscard]] Motion<W> load_motion(const SolverBody* bodies, const u32 (&index)[8]) {
+    W rows[8];
+    load_rows(rows, [&](u32 lane) { return as_floats(bodies[index[lane]]); });
+    return {{rows[0], rows[1], rows[2]}, {rows[3], rows[4], rows[5]}, {rows[6], rows[7]}};
+}
+
+// Yalnızca lanes'teki şeritlerin gövdeleri yazılır.
+template <class W>
+void store_motion(SolverBody* bodies, const u32 (&index)[8], u32 lanes, const Motion<W>& motion) {
+    if (lanes == 0) {
+        return;
+    }
+    W rows[8] = {motion.linear.x,  motion.linear.y,  motion.linear.z, motion.angular.x,
+                 motion.angular.y, motion.angular.z, motion.kept[0],  motion.kept[1]};
+    transpose8x8(rows);
+    for (u32 lane = 0; lane < 8; ++lane) {
+        if (((lanes >> lane) & 1) != 0) {
+            store(as_floats(bodies[index[lane]]), rows[lane]);
+        }
+    }
+}
+
+template <class W>
+void load_inertia(const BodyInertia* inertias, const u32 (&index)[8], W& inverse_mass, SymmetricW<W>& inverse_inertia) {
+    W rows[8];
+    load_rows(rows, [&](u32 lane) { return as_floats(inertias[index[lane]]); });
+    inverse_mass = rows[0];
+    inverse_inertia = {rows[1], rows[2], rows[3], rows[4], rows[5], rows[6]};
 }
 
 } // namespace wimble::physics

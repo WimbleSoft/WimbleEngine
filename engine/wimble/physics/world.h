@@ -5,8 +5,10 @@
 #include "wimble/memory/arena.h"
 #include "wimble/physics/body.h"
 #include "wimble/physics/contacts.h"
+#include "wimble/physics/joints.h"
 #include "wimble/physics/solver_body.h"
 #include "wimble/physics/solver_contact.h"
+#include "wimble/physics/solver_joint.h"
 #include "wimble/physics/sort.h"
 #include "wimble/physics/stages.h"
 #include "wimble/physics/storage.h"
@@ -40,6 +42,13 @@ public:
     // Sabit gövdeye verilemez.
     void set_velocity(BodyId id, Vec3 linear, Vec3 angular);
 
+    // Gövdelerden en az biri hareketli olmalı. Yer yoksa ya da iki gövdede birden boş renk kalmadıysa geçersiz kimlik
+    // döner; gövde başına 16 ekleme kadar renk hep vardır. Gövdesi silinen eklem de silinir.
+    JointId create_joint(const SphericalDesc& desc);
+    JointId create_joint(const HingeDesc& desc);
+    void destroy_joint(JointId id);
+    [[nodiscard]] bool is_joint_valid(JointId id) const { return bodies_ != nullptr && joints_.is_valid(id); }
+
     // step_dt kadar ilerletir. jobs'un bir worker'ından çağrılır.
     void step(JobSystem& jobs);
 
@@ -62,6 +71,7 @@ private:
         phase_colors,
         phase_color_changes,
         phase_prepare,
+        phase_joints,
         phase_solve,
         phase_finish,
         phase_count,
@@ -77,8 +87,8 @@ private:
         u32 points;
     };
 
-    // Aynı aşamada çözülen ardışık gruplar: ya tek büyük renk ya da birkaç küçük renk. Küçükler tek parçada, renk
-    // sırasıyla çözülür; her biri için bütün worker'ları beklemek çözmekten uzun sürerdi.
+    // Aynı aşamada çözülen ardışık temas ya da eklem grupları: ya tek büyük renk ya da birkaç küçük renk. Küçükler tek
+    // parçada, renk sırasıyla çözülür; her biri için bütün worker'ları beklemek çözmekten uzun sürerdi.
     struct SolverRun {
         World* world;
         u32 first_batch;
@@ -113,7 +123,10 @@ private:
     void add_contact_stages();
     void retry_overflow();
     [[nodiscard]] bool evict_dynamic_manifold(u32& end);
+    void add_run(SolverRun* runs, u32& run_count, u32 color, u32 first_batch, u32 batch_count, bool splittable);
     void add_solver_stages();
+    // Bağlantı noktaları gövdelerin kökünde verilir.
+    JointId add_joint(Joint& joint, BodyId a, BodyId b);
     void add_moving_tree_build();
     [[nodiscard]] Aabb shape_box(const Shape& shape, const BodyRecord& record) const;
     [[nodiscard]] bool is_dynamic(u32 body) const { return bodies_[body].type == BodyType::dynamic; }
@@ -146,6 +159,11 @@ private:
     SolverRun runs_[ContactSet::color_count] = {};
     u32 run_count_ = 0;
     u32 color_first_batch_[ContactSet::color_count] = {};
+    JointSet joints_;
+    JointSources joint_sources_{}; // adım başında doldurulur
+    void* joint_batches_ = nullptr; // JointBatch<W>, W batches_'inkiyle aynı
+    SolverRun joint_runs_[JointSet::color_count] = {};
+    u32 joint_run_count_ = 0;
     bool reference_solver_ = false;
 
     BoxTree static_tree_;

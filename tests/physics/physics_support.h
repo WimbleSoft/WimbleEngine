@@ -62,6 +62,25 @@ inline physics::BodyId add_body(physics::World& world, const physics::Hull& hull
     return world.create_body(body);
 }
 
+// half_height 0 ise küre, değilse kendi Y ekseninde kapsül. Kök şeklin ortasıdır.
+inline physics::BodyId add_round(physics::World& world, f32 radius, f32 half_height, physics::BodyType type,
+                                 const DVec3& position, const Quat& rotation = no_rotation, const Vec3& velocity = {},
+                                 const Vec3& angular_velocity = {}) {
+    physics::ShapeDesc shape;
+    shape.type = half_height > 0.0f ? physics::ShapeType::capsule : physics::ShapeType::sphere;
+    shape.radius = radius;
+    shape.half_height = half_height;
+    physics::BodyDesc body;
+    body.type = type;
+    body.position = position;
+    body.rotation = rotation;
+    body.velocity = velocity;
+    body.angular_velocity = angular_velocity;
+    body.shapes = &shape;
+    body.shape_count = 1;
+    return world.create_body(body);
+}
+
 inline physics::WorldDesc small_world() {
     physics::WorldDesc desc;
     desc.max_bodies = 1024;
@@ -69,6 +88,7 @@ inline physics::WorldDesc small_world() {
     desc.max_shapes = 2048;
     desc.max_pairs = 16384;
     desc.max_manifolds = 16384;
+    desc.max_joints = 1024;
     return desc;
 }
 
