@@ -13,13 +13,13 @@ Yollar: **1** hepsi işlemcide, **2** hepsi ekran kartında, **3** bölünmüş.
 - En iyi aday, aşağıda düzeltilmiş haliyle 3. yol. İşlemci çözücüsü her yolda gerekli, çünkü oyuncu, araç ve ışın sorguları anında sonuç ister.
 - Kalabalık açık dünyada darboğaz çoğu zaman işlemci. Bu 3. yolun aleyhine, o yüzden fiziğin sert bir süre sınırı olmalı.
 
-## Düzeltilmiş 3. yol (öneri, Fatih'in onayı bekleniyor)
+## Düzeltilmiş 3. yol (Fatih 28 Aralık'ta seçti)
 
 1. Ayrım cismin türüne göre değil, sonucun oyunu etkileyip etkilemediğine göre. İten, durduran, yaralayan ya da kendi sesi duyulan her cisim işlemcide.
 2. Su ikiye ayrılır. Tekneyi kaldıran, insanı sürükleyen yükseklik ve akıntı işlemcide (formül ya da kaba ızgara). Dalga ayrıntısı, köpük ve serpinti ekran kartında.
 3. Ekran kartındaki toz ve küçük kırıntı işlemcideki cisimlere çarpar ama onları itmez. Bilgi işlemciden ekran kartına akar, geri dönmesi gerekmez.
 4. İşlemcideki fiziğin sınırı konsolda ortalama 2 ms. Sınır aşılırsa moloz uyutulur, birleştirilir ya da görüntüye çevrilir.
-5. Kapasite hedefi aynı anda 2.000 uyanık cisim: örneğin 12 parçalı 100 ragdoll, 30 araç, 700 moloz. Yürüyen kalabalık dahil değil.
+5. Kapasite hedefi aynı anda 2.000 uyanık cisim: örneğin 12 parçalı 100 ragdoll, 30 araç, 700 moloz. Buna ek olarak 1.000 yakın NPC tam kapsül ve yer çekimiyle yürür, ayrı bütçeleri vardır.
 6. Çözücünün verisi düz dizilerde ve renk gruplarında durur, gerekirse ekran kartına taşınabilir.
 
 Ekran kartına rijit cisim çözücüsü ancak ölçüm gerektirirse yazılır: en ağır sahne sınıra sığmıyorsa ve ekran kartı çözücüsü, ışık da çalışırken karenin tamamını kısaltıyorsa.
@@ -46,8 +46,9 @@ Ekran kartına rijit cisim çözücüsü ancak ölçüm gerektirirse yazılır: 
 | Kutu piramitleri (uyku kapalı) | 10.780 | 12,65 ms | 3,15 ms | 1,64 ms |
 | Dönen tambur | 8.000 | 15,68 ms | 4,43 ms | 2,54 ms |
 | Taş yığını | 10.584 | 22,52 ms | 6,31 ms | 3,65 ms |
+| Yağan ragdoll'lar (12 parçalı, ortalama 198 tane, yaklaşık yarısı havada) | 2.376 | 4,59 ms | 1,37 ms | 0,82 ms |
 
-PS5 tahmini: saat hızı, çekirdek nesli, zayıflatılmış vektör birimi ve iki çekirdek kümesi için toplam 0,40 çarpanı. 7 thread ile 2 ms'de yaklaşık 2.100 karışık cisim, 10.000 cisimde yaklaşık 9 ms. Hata payı en az %30, hiçbir çarpan fizikle ölçülmedi. Nexus benzeri bir ekran kartı çözücüsü PS5'te 1.024 cisimde 1,4-2,9 ms, 10.000 cisimde 2,6-6,0 ms sürebilir (tahmin).
+PS5 tahmini: saat hızı, çekirdek nesli, zayıflatılmış vektör birimi ve iki çekirdek kümesi için toplam 0,40 çarpanı. 7 thread ile 2 ms'de yaklaşık 2.100 karışık cisim, 10.000 cisimde yaklaşık 9 ms. Hata payı en az %30, hiçbir çarpan fizikle ölçülmedi. 7 thread'de ragdoll parçası başına 0,38, taş başına 0,38 mikrosaniye düşüyor: 1.200 parça, 700 moloz ve 30 araç o makinede yaklaşık 0,75 ms, Fatih'in bilgisayarında 0,54 ms, PS5'te 1,9 ms eder (tahmin). Nexus benzeri bir ekran kartı çözücüsü PS5'te 1.024 cisimde 1,4-2,9 ms, 10.000 cisimde 2,6-6,0 ms sürebilir (tahmin).
 
 ## Yayınlanmış oyunlar
 

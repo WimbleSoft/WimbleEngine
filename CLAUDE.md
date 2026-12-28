@@ -6,7 +6,7 @@ Sıfırdan yazılan, üretim seviyesinde bir 3D oyun motoru. Bu dosya 27 Aralık
 
 - 27 Aralık 2026: Fatih C++'ı seçti, 1. aşama bitti. Ne elde edildiği, ne harcandığı ve bilinen sınırlar: `docs/asama-1-sonuc.md`. Kodun uyduğu sözleşme: `docs/asama-1.md`.
 - 2. aşama 27 Aralık'ta bitti, kodu `main` dalında. Sonuç, ölçümler ve denenmeyenler: `docs/asama-2-sonuc.md`. Sözleşme: `docs/asama-2.md`. Yeni bir aşamaya Fatih "başla" demeden geçme.
-- Sıradaki iş fizik motoru (Fatih, 28 Aralık). Yolu konuşuluyor: Claude düzeltilmiş üçüncü yolu ve 2.000 cisim hedefini önerdi, onay bekleniyor. Araştırma ve öneri: `docs/fizik-arastirma.md`. Önce tasarım yazılır, onaydan önce kod yazılmaz.
+- Sıradaki iş fizik motoru (Fatih, 28 Aralık). Tasarım: `docs/superpowers/specs/2026-12-28-fizik-motoru-design.md`, sabitler ve biçimler: `docs/fizik-ayrinti.md`, araştırma: `docs/fizik-arastirma.md`. Tasarım Fatih'in onayını bekliyor, onaydan önce kod yazılmaz.
 - Bir program ya da kütüphane indirmeden önce Fatih'e sor.
 - Kurulu: Visual Studio 2026 C++ (MSVC 14.52), Windows SDK 10.0.26100, Git. CMake 4.3 ve Ninja Visual Studio'nun içinde, PATH'te değil. Vulkan SDK 1.4.370.0 `C:\VulkanSDK` altında. MSVC'nin ARM64 derleyicisi yalnızca Visual Studio Build Tools'ta kurulu, `build.ps1 -Preset arm64` onu kendisi bulur.
 - `.tools/` (git'e girmez): Godot 4.8, dışa aktarma şablonu ve godot-cpp. Yalnızca `bench/godot/run.ps1` kullanıyor.
@@ -25,6 +25,7 @@ Sıfırdan yazılan, üretim seviyesinde bir 3D oyun motoru. Bu dosya 27 Aralık
 - Amaç (27 Aralık): gerçek olayların yaşandığı ve bir bilginin oyundaki bütün nesneler arasında iletilebildiği açık dünya. Etkileşim çoğunlukla yapay zekâ ile yapay zekâ, yapay zekâ ile oyuncu arasında. Ses gerçek fizikten çıkar. Araç, su, insan, hayvan ve yer çekimi gerçekçi fizikle hareket eder. Unreal'deki fazlalıklar olmadan, bu amaca uygun daha rafine bir motor.
 - Odak motor sistemleridir, oyun mekaniği değil: Lumen ve Nanite'den iyi çalışan ışık ve render, Chaos ve PhysX'ten verimli fizik (27 Aralık).
 - Önce fizik motoru yapılır, "optimum verimlilik gerekli" (28 Aralık).
+- Fizikte oyunu etkileyen her cisim işlemcide, yalnızca görüntü olanlar ekran kartında. Hedef aynı anda 2.000 hareketli cisim ve tam kapsülle, yer çekimiyle yürüyen 1.000 yakın NPC. Uzaktaki NPC yalnızca zemin yüksekliğini izler (28 Aralık).
 - Sistemler birbiriyle haberleşir. Birkaç çekirdek ayrı ayrı bu sistemlere ayrılır, kalanlar birlikte omurgayı taşır (27 Aralık).
 - Fatih'in Unreal'de rahatsız olduğu görüntü: sürekli bulanıklık ve karakterlerin çevresindeki ince hale (27 Aralık).
 - Yalnızca oyun motoru. Film, archviz gibi oyun dışı kullanımlar için özellik eklenmez (27 Aralık).
