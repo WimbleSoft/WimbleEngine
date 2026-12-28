@@ -27,6 +27,7 @@ struct alignas(64) Hull {
     f32 volume;
     Vec3 center; // ağırlık merkezi
     Mat3 inertia; // birim yoğunlukla, ağırlık merkezine göre
+    f32 bounds_radius; // bounds_center'dan en uzak köşeye
 
     alignas(64) f32 vertices[3][vertex_capacity];
     f32 normals[3][face_capacity];
@@ -67,6 +68,20 @@ void store_lanes(f32 (&values)[3][N], u32 first, const Vec3W<f32x8>& value) {
     store(values[1] + first, value.y);
     store(values[2] + first, value.z);
 }
+
+// Köşeleri yazılmış gövdeye yüzleri sırayla ekler ve kenarları onlardan kurar. Boş yuvaları doldurmaz.
+class HullFaceBuilder {
+public:
+    explicit HullFaceBuilder(Hull& hull);
+    // loop, dışarıdan bakınca saatin tersine köşe numaraları. Her kenar iki yüzde, ters yönlerde geçmeli.
+    void add(const u8* loop, u32 count, const Vec3& normal, f32 offset);
+
+private:
+    static constexpr u8 no_edge = 0xFF;
+
+    Hull& hull_;
+    u8 edge_between_[Hull::vertex_capacity][Hull::vertex_capacity]; // iki köşe arasındaki yarım kenar
+};
 
 // Boyutları burada denetlemez, bozuk gövdeyi World::create_body durdurur.
 [[nodiscard]] Hull make_box(Vec3 half_extents);

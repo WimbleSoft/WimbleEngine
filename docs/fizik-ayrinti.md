@@ -59,7 +59,7 @@ Adım, kendisine verilen `JobSystem` üzerinde çalışır ve bütün worker'lar
 
 - En hızlı noktası 0,5 saniye 0,05 m/s'nin altında kalan cisim durgundur. Her 8 adımda bir, birbirine değen gruplar bulunur; grubun tamamı durgunsa birlikte uyur.
 - Moloz bayraklı cisim, hareketli sayısı (NPC gövdeleri hariç) 2.000'i aşınca 0,1 saniye ve 0,3 m/s ile durgun sayılır.
-- Uyanan grup saklanan impulslarla geri gelir. 4.096 sınırı doluysa grup uyanmaz, yer açılana kadar sabit davranır. Yüzey sınırı (98.304) dolunca sabit dünyayla olan yüzeyler korunur, en büyük numaralı hareketli çiftler düşer.
+- Uyanan grup saklanan impulslarla geri gelir. 4.096 sınırı doluysa grup uyanmaz, yer açılana kadar sabit davranır. Çift sınırı 98.304, yüzey sınırı 65.536, yuva çift değince alınır. Yüzey sınırı dolunca sabit dünyayla olan yüzeyler korunur, en büyük numaralı hareketli çiftler düşer.
 
 ## NPC ve ragdoll
 

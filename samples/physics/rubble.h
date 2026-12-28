@@ -1,0 +1,27 @@
+#pragma once
+
+#include "wimble/memory/arena.h"
+#include "wimble/physics/hull.h"
+#include "wimble/physics/mesh.h"
+#include "wimble/physics/world.h"
+
+namespace samples::physics {
+
+inline constexpr wimble::u32 stone_kinds = 64;
+
+struct RubbleGeometry {
+    const wimble::physics::Hull* stones[stone_kinds]; // 8-20 köşe, yarıçapları 0,15-0,35 m
+    const wimble::physics::TriangleMesh* floor; // y = 0'da 40 m'lik düz zemin, 1 m'lik karelerden 3.200 üçgen
+};
+
+// Arena, geometriyi kullanan dünyadan uzun yaşamalı. Sığmazsa WIMBLE_CHECK.
+[[nodiscard]] RubbleGeometry cook_rubble(wimble::Arena& arena);
+
+// S4, arazi yerine düz üçgen zeminle: count taş, 100'er taşlık katlar halinde ortaya düşer ve tek yığın olur. S4'ün
+// kendisi 2.000 taş. Dünya boşsa zemin 0. gövdedir.
+void build_rubble(wimble::physics::World& world, const RubbleGeometry& geometry, wimble::u32 count);
+
+// Yalnızca S4'ün sığacağı kadar bellek, uyku kapalı.
+[[nodiscard]] wimble::physics::WorldDesc rubble_world();
+
+} // namespace samples::physics

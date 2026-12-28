@@ -1,6 +1,7 @@
 #include "wimble/physics/contacts.h"
 
 #include "wimble/math/mat3.h"
+#include "wimble/physics/collide_mesh.h"
 #include "wimble/physics/collide_round.h"
 #include "wimble/physics/hull.h"
 #include "wimble/physics/lanes.h"
@@ -26,21 +27,132 @@ bool is_pushed(u32 body, const Body* bodies, const u32* solver_index) {
     return solver_index[body] != 0 && bodies[body].type == BodyType::dynamic;
 }
 
-// rotation ve position, B'nin gövdesinin A'nınkine göre duruşu. Sonuç A şeklinin ekseninde.
-HullContact collide_shapes(const Shape& a, const Shape& b, const Quat& rotation, const Vec3& position,
-                           SatCache& cache) {
+// B'nin A'ya göre duruşu.
+struct Pose {
+    Quat rotation;
+    Vec3 position;
+};
+
+Pose relative_pose(const BodyRecord& a, const BodyRecord& b) {
     const Quat to_a = conjugate(a.rotation);
-    const Quat shape_rotation = normalize(to_a * rotation * b.rotation);
-    const Vec3 shape_position = rotate(to_a, position + rotate(rotation, b.offset) - a.offset);
+    return {to_a * b.rotation, rotate(to_a, to_vec3(b.position - a.position))};
+}
+
+// Gövdelerin duruşundan şekillerinkine.
+Pose shape_pose(const Shape& a, const Shape& b, const Pose& pose) {
+    const Quat to_a = conjugate(a.rotation);
+    return {normalize(to_a * pose.rotation * b.rotation),
+            rotate(to_a, pose.position + rotate(pose.rotation, b.offset) - a.offset)};
+}
+
+// Sonuç A şeklinin ekseninde.
+HullContact collide_shapes(const Shape& a, const Shape& b, const Pose& pose, SatCache& cache) {
+    const Pose shapes = shape_pose(a, b, pose);
     return a.type == ShapeType::hull && b.type == ShapeType::hull
-               ? collide_hulls(*a.hull, *b.hull, shape_rotation, shape_position, cache)
-               : collide_round_shapes(a, b, shape_rotation, shape_position);
+               ? collide_hulls(*a.hull, *b.hull, shapes.rotation, shapes.position, cache)
+               : collide_round_shapes(a, b, shapes.rotation, shapes.position);
+}
+
+// Çiftteki sıra: üçgen model, yoksa yarıçapı büyük olan A'dır.
+bool belongs_second(const Shape& shape, const Shape& other) {
+    return other.type == ShapeType::mesh || (shape.type != ShapeType::mesh && shape.radius < other.radius);
+}
+
+bool has_kept_still(const ContactPair& pair, const Pose& pose) {
+    // theta kadar dönüş, r uzaklıktaki noktayı en çok 2 sin(theta / 2) r oynatır.
+    const Quat change = conjugate(pair.rotation) * pose.rotation;
+    const f32 motion = length(pose.position - pair.position) +
+                       2.0f * length(Vec3{change.x, change.y, change.z}) * pair.radius_b;
+    return motion <= pair.allowed_motion;
+}
+
+void update_separations(Manifold& manifold, const Mat3& turn, const Vec3& position) {
+    for (u32 i = 0; i < manifold.point_count; ++i) {
+        ManifoldPoint& point = manifold.points[i];
+        point.separation = dot(manifold.normal, turn * point.anchor_b + position - point.anchor_a);
+    }
+}
+
+// Yeniden hesaptan önceki yüzeyden kalanlar.
+struct OldSurface {
+    Vec3 normal{};
+    u32 point_count = 0;
+    u32 ids[4] = {};
+    f32 normal_impulses[4] = {};
+    f32 friction_impulse[2] = {};
+    f32 twist_impulse = 0.0f;
+};
+
+OldSurface remember(const Manifold& manifold) {
+    OldSurface old;
+    old.point_count = manifold.point_count;
+    for (u32 i = 0; i < old.point_count; ++i) {
+        old.ids[i] = manifold.points[i].id;
+        old.normal_impulses[i] = manifold.points[i].normal_impulse;
+    }
+    old.normal = manifold.normal;
+    old.friction_impulse[0] = manifold.friction_impulse[0];
+    old.friction_impulse[1] = manifold.friction_impulse[1];
+    old.twist_impulse = manifold.twist_impulse;
+    return old;
+}
+
+// Noktalardan önce, yeni yuvanın kalan alanları.
+void start_surface(Manifold& manifold, const ContactPair& pair, const Shape* shapes) {
+    const Material& a = shapes[pair.shape_a].material;
+    const Material& b = shapes[pair.shape_b].material;
+    manifold.friction = std::sqrt(a.friction * b.friction);
+    manifold.restitution = a.restitution > b.restitution ? a.restitution : b.restitution;
+    manifold.body_a = pair.body_a;
+    manifold.body_b = pair.body_b;
+    manifold.point_count = 0;
+    manifold.set_next(no_index);
+    manifold.slot = no_index;
+}
+
+void write_surface(Manifold& manifold, const OldSurface& old, const Shape& shape_a, const Shape& shape_b,
+                   const HullContact& contact) {
+    manifold.point_count = static_cast<u8>(contact.point_count);
+    if (contact.point_count == 0) {
+        return;
+    }
+    const Vec3 normal = rotate(shape_a.rotation, contact.normal);
+    if (old.point_count == 0 || dot(old.normal, normal) < same_plane_cosine) {
+        manifold.friction_impulse[0] = 0.0f;
+        manifold.friction_impulse[1] = 0.0f;
+        manifold.twist_impulse = 0.0f;
+    } else {
+        // Normal azıcık dönünce de teğetler çeyrek ya da yarım tur atlayabilir. İmpuls eski yönünde kalmalı.
+        const Vec3 old_tangent = contact_tangent(old.normal);
+        const Vec3 kept =
+            old_tangent * old.friction_impulse[0] + cross(old.normal, old_tangent) * old.friction_impulse[1];
+        const Vec3 tangent = contact_tangent(normal);
+        manifold.friction_impulse[0] = dot(kept, tangent);
+        manifold.friction_impulse[1] = dot(kept, cross(normal, tangent));
+        manifold.twist_impulse = old.twist_impulse;
+    }
+    manifold.normal = normal;
+    for (u32 i = 0; i < contact.point_count; ++i) {
+        const HullContactPoint& from = contact.points[i];
+        ManifoldPoint& to = manifold.points[i];
+        to.anchor_a = shape_a.offset + rotate(shape_a.rotation, from.on_a);
+        to.anchor_b = shape_b.offset + rotate(shape_b.rotation, from.on_b);
+        to.separation = from.separation;
+        to.id = from.id;
+        to.normal_impulse = 0.0f;
+        for (u32 j = 0; j < old.point_count; ++j) {
+            if (old.ids[j] == from.id) {
+                to.normal_impulse = old.normal_impulses[j];
+            }
+        }
+    }
 }
 
 } // namespace
 
 void ContactSet::init(Arena& arena, u32 max_pairs, u32 max_manifolds, u32 max_bodies, u32 max_awake) {
     WIMBLE_CHECK(max_pairs != 0 && max_pairs <= (1u << 28), "pair limit %u is out of range", max_pairs);
+    WIMBLE_CHECK(max_manifolds < (1u << 24), "manifold limit %u is out of range", max_manifolds);
     WIMBLE_CHECK(max_awake != 0 && max_awake <= (1u << 20), "awake body limit %u is out of range", max_awake);
     pairs_ = require_array<ContactPair>(arena, max_pairs);
     links_ = require_array<Links>(arena, max_pairs);
@@ -134,13 +246,13 @@ u32 ContactSet::add(u64 key, const Shape* shapes) {
 }
 
 ContactSet::NewPairs ContactSet::reserve(u32 count) {
-    return {pair_pool_.take_batch(count), manifold_pool_.take_batch(count), reserve_live(count)};
+    return {pair_pool_.take_batch(count), reserve_live(count)};
 }
 
 u32 ContactSet::fill(const NewPairs& reserved, u32 i, u64 key, const Shape* shapes) {
     u32 a = static_cast<u32>(key >> 32);
     u32 b = static_cast<u32>(key);
-    if (shapes[a].radius < shapes[b].radius) {
+    if (belongs_second(shapes[a], shapes[b])) {
         const u32 kept = a;
         a = b;
         b = kept;
@@ -159,18 +271,10 @@ u32 ContactSet::fill(const NewPairs& reserved, u32 i, u64 key, const Shape* shap
     pair.allowed_motion = -1.0f; // ilk adımda mutlaka hesaplanır
     pair.reuse_motion = quarter < 0.02f ? quarter : 0.02f;
     pair.radius_b = shapes[b].radius;
-    pair.manifold = reserved.manifolds[i];
-
-    const Material& material_a = shapes[a].material;
-    const Material& material_b = shapes[b].material;
-    Manifold& manifold = manifolds_[pair.manifold];
-    manifold = {};
-    manifold.friction = std::sqrt(material_a.friction * material_b.friction);
-    manifold.restitution =
-        material_a.restitution > material_b.restitution ? material_a.restitution : material_b.restitution;
-    manifold.body_a = pair.body_a;
-    manifold.body_b = pair.body_b;
-    manifold.slot = no_index;
+    pair.manifold = no_index;
+    if (shapes[a].type == ShapeType::mesh) {
+        pair.cache = {SatAxis::mesh, 0, 0};
+    }
 
     set_live(reserved.first_live + i, index);
     insert_key(key);
@@ -179,15 +283,59 @@ u32 ContactSet::fill(const NewPairs& reserved, u32 i, u64 key, const Shape* shap
     return index;
 }
 
+void ContactSet::release_manifold(u32 manifold) {
+    if (manifolds_[manifold].slot != no_index) {
+        stop_solving(manifold);
+    }
+    manifolds_[manifold].body_a = no_index;
+    manifold_pool_.give_back(manifold);
+}
+
+void ContactSet::grow(u32 index, const Shape* shapes) {
+    ContactPair& pair = pairs_[index];
+    WIMBLE_ASSERT(pair.has_mesh());
+    u32 last = no_index;
+    for_each_manifold(pair, [&last](u32 manifold) { last = manifold; });
+    while (pair.cache.a < pair.cache.b && manifold_pool_.available() != 0) {
+        const u32 added = manifold_pool_.take();
+        start_surface(manifolds_[added], pair, shapes);
+        if (last == no_index) {
+            pair.manifold = added;
+        } else {
+            manifolds_[last].set_next(added);
+        }
+        last = added;
+        ++pair.cache.a;
+    }
+}
+
+void ContactSet::cut_chain(ContactPair& pair) {
+    if (pair.cache.a == pair.cache.b) {
+        return;
+    }
+    WIMBLE_ASSERT(pair.cache.b < pair.cache.a);
+    if (pair.cache.b == 0) {
+        pair.manifold = no_index;
+    } else {
+        u32 last = pair.manifold;
+        for (u32 i = 1; i < pair.cache.b; ++i) {
+            last = manifolds_[last].next();
+        }
+        manifolds_[last].set_next(no_index);
+    }
+    pair.cache.a = pair.cache.b;
+}
+
 void ContactSet::remove(u32 index) {
     ContactPair& pair = pairs_[index];
     WIMBLE_ASSERT(pair.shape_a != no_index);
     unlink(index, 0, pair.body_a);
     unlink(index, 1, pair.body_b);
-    if (manifolds_[pair.manifold].slot != no_index) {
-        stop_solving(pair.manifold);
+    for (u32 manifold = pair.manifold; manifold != no_index;) {
+        const u32 next = manifolds_[manifold].next();
+        release_manifold(manifold);
+        manifold = next;
     }
-    manifold_pool_.give_back(pair.manifold);
     pair_pool_.give_back(index);
     if (is_live(index)) {
         put_to_sleep(index);
@@ -239,8 +387,7 @@ void ContactSet::remove_doomed() {
 
 ColorRequest ContactSet::color_request(u32 manifold, const Body* bodies, const u32* solver_index) const {
     const Manifold& source = manifolds_[manifold];
-    return {no_index,
-            manifold,
+    return {manifold,
             source.body_a,
             source.body_b,
             ColorChange::none,
@@ -410,87 +557,111 @@ u32 find_still_pairs(const ContactPair* const (&pairs)[8], u32 lanes, const Body
 
 bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a, const BodyRecord& b,
                      const Shape* shapes) {
-    const Quat to_a = conjugate(a.rotation);
-    const Quat rotation = to_a * b.rotation;
-    const Vec3 position = rotate(to_a, to_vec3(b.position - a.position));
-
-    // theta kadar dönüş, r uzaklıktaki noktayı en çok 2 sin(theta / 2) r oynatır.
-    const Quat change = conjugate(pair.rotation) * rotation;
-    const f32 motion = length(position - pair.position) +
-                       2.0f * length(Vec3{change.x, change.y, change.z}) * pair.radius_b;
-    if (motion <= pair.allowed_motion) {
+    const Pose pose = relative_pose(a, b);
+    if (has_kept_still(pair, pose)) {
         if (pair.point_count != 0) {
-            const Mat3 turn = mat3_from_quat(rotation);
-            for (u32 i = 0; i < pair.point_count; ++i) {
-                ManifoldPoint& point = manifold.points[i];
-                point.separation = dot(manifold.normal, turn * point.anchor_b + position - point.anchor_a);
-            }
+            update_separations(manifold, mat3_from_quat(pose.rotation), pose.position);
         }
         return true;
     }
 
     const Shape& shape_a = shapes[pair.shape_a];
     const Shape& shape_b = shapes[pair.shape_b];
-    const HullContact contact = collide_shapes(shape_a, shape_b, rotation, position, pair.cache);
-    pair.position = position;
-    pair.rotation = rotation;
+    const HullContact contact = collide_shapes(shape_a, shape_b, pose, pair.cache);
+    pair.position = pose.position;
+    pair.rotation = pose.rotation;
     // Noktasız çift ancak aradaki boşluk kapanınca temas kurabilir.
     pair.allowed_motion = contact.point_count != 0 ? pair.reuse_motion : contact.separation - contact_margin;
-
-    const u32 old_count = pair.point_count;
-    u32 old_ids[4] = {};
-    f32 old_impulses[4] = {};
-    for (u32 i = 0; i < old_count; ++i) {
-        old_ids[i] = manifold.points[i].id;
-        old_impulses[i] = manifold.points[i].normal_impulse;
-    }
+    const bool is_new = pair.point_count == 0;
     pair.point_count = static_cast<u8>(contact.point_count);
-    manifold.point_count = contact.point_count;
-    if (contact.point_count == 0) {
+    const OldSurface old = is_new ? OldSurface{} : remember(manifold);
+    if (is_new && contact.point_count != 0) {
+        start_surface(manifold, pair, shapes);
+    }
+    write_surface(manifold, old, shape_a, shape_b, contact);
+    return false;
+}
+
+bool refresh_mesh_contact(ContactSet& contacts, ContactPair& pair, const BodyRecord& a, const BodyRecord& b,
+                          const Shape* shapes, bool final) {
+    const Pose pose = relative_pose(a, b);
+    if (has_kept_still(pair, pose)) {
+        if (pair.point_count != 0) {
+            const Mat3 turn = mat3_from_quat(pose.rotation);
+            contacts.for_each_manifold(
+                pair, [&](u32 index) { update_separations(contacts.manifold(index), turn, pose.position); });
+        }
+        return true;
+    }
+
+    const Shape& shape_a = shapes[pair.shape_a];
+    const Shape& shape_b = shapes[pair.shape_b];
+    const Pose shape = shape_pose(shape_a, shape_b, pose);
+    HullContact surfaces[max_mesh_surfaces];
+    f32 separation = 0.0f;
+    const u32 found = collide_mesh(*shape_a.mesh, shape_b, shape.rotation, shape.position, surfaces, separation);
+    const u32 held = pair.cache.a;
+    if (found > held && !final) {
+        pair.cache.b = static_cast<u8>(found);
         return false;
     }
+    const u32 kept = found < held ? found : held;
+    pair.position = pose.position;
+    pair.rotation = pose.rotation;
+    pair.allowed_motion = found == 0 ? separation - contact_margin : (found > held ? -1.0f : pair.reuse_motion);
+    pair.cache.b = static_cast<u8>(kept);
 
-    const Vec3 normal = rotate(shape_a.rotation, contact.normal);
-    if (old_count == 0 || dot(manifold.normal, normal) < same_plane_cosine) {
-        manifold.friction_impulse[0] = 0.0f;
-        manifold.friction_impulse[1] = 0.0f;
-        manifold.twist_impulse = 0.0f;
-    } else {
-        // Normal azıcık dönünce de teğetler çeyrek ya da yarım tur atlayabilir. İmpuls eski yönünde kalmalı.
-        const Vec3 old_tangent = contact_tangent(manifold.normal);
-        const Vec3 kept = old_tangent * manifold.friction_impulse[0] +
-                          cross(manifold.normal, old_tangent) * manifold.friction_impulse[1];
-        const Vec3 tangent = contact_tangent(normal);
-        manifold.friction_impulse[0] = dot(kept, tangent);
-        manifold.friction_impulse[1] = dot(kept, cross(normal, tangent));
-    }
-    manifold.normal = normal;
-    for (u32 i = 0; i < contact.point_count; ++i) {
-        const HullContactPoint& from = contact.points[i];
-        ManifoldPoint& to = manifold.points[i];
-        to.anchor_a = shape_a.offset + rotate(shape_a.rotation, from.on_a);
-        to.anchor_b = shape_b.offset + rotate(shape_b.rotation, from.on_b);
-        to.separation = from.separation;
-        to.id = from.id;
-        to.normal_impulse = 0.0f;
-        for (u32 j = 0; j < old_count; ++j) {
-            if (old_ids[j] == from.id) {
-                to.normal_impulse = old_impulses[j];
+    OldSurface old[max_mesh_surfaces];
+    u32 old_count = 0;
+    contacts.for_each_manifold(pair, [&](u32 index) {
+        if (contacts.manifold(index).point_count != 0) {
+            old[old_count++] = remember(contacts.manifold(index));
+        }
+    });
+    // Yüzeylerin sırası derinliğe bağlı, her hesapta değişebilir: impulslar normali en yakın olandan gelir.
+    bool taken[max_mesh_surfaces] = {};
+    u32 number = 0;
+    u32 points = 0;
+    contacts.for_each_manifold(pair, [&](u32 index) {
+        Manifold& manifold = contacts.manifold(index);
+        if (number >= kept) {
+            manifold.point_count = 0;
+            return;
+        }
+        const HullContact& contact = surfaces[number++];
+        const Vec3 normal = rotate(shape_a.rotation, contact.normal);
+        u32 match = max_mesh_surfaces;
+        f32 closest = same_plane_cosine;
+        for (u32 i = 0; i < old_count; ++i) {
+            const f32 cosine = dot(old[i].normal, normal);
+            if (!taken[i] && cosine >= closest) {
+                closest = cosine;
+                match = i;
             }
         }
-    }
+        if (match != max_mesh_surfaces) {
+            taken[match] = true;
+        }
+        write_surface(manifold, match != max_mesh_surfaces ? old[match] : OldSurface{}, shape_a, shape_b, contact);
+        points += manifold.point_count;
+    });
+    pair.point_count = static_cast<u8>(points);
     return false;
 }
 
 bool are_touching(const Shape& a, const Shape& b, const BodyRecord& body_a, const BodyRecord& body_b) {
-    // Sıra çiftteki gibi: A, yarıçapı büyük olandır.
-    if (a.radius < b.radius) {
+    if (belongs_second(a, b)) {
         return are_touching(b, a, body_b, body_a);
     }
-    const Quat to_a = conjugate(body_a.rotation);
+    const Pose pose = relative_pose(body_a, body_b);
+    if (a.type == ShapeType::mesh) {
+        const Pose shape = shape_pose(a, b, pose);
+        HullContact surfaces[max_mesh_surfaces];
+        f32 separation = 0.0f;
+        return collide_mesh(*a.mesh, b, shape.rotation, shape.position, surfaces, separation) != 0;
+    }
     SatCache cache;
-    return collide_shapes(a, b, to_a * body_b.rotation, rotate(to_a, to_vec3(body_b.position - body_a.position)), cache)
-               .point_count != 0;
+    return collide_shapes(a, b, pose, cache).point_count != 0;
 }
 
 } // namespace wimble::physics

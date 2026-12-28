@@ -96,6 +96,8 @@ private:
         u32 reused_manifolds;
         u32 points;
         u32 rested_bodies;
+        u32 unlisted_surfaces; // zincire sığmayan üçgen model yüzeyleri
+        u32 staged_surface; // staged_ içinde bu worker'ın aldığı boş yer ya da no_index
     };
 
     // Aynı aşamada çözülen ardışık temas ya da eklem grupları: ya tek büyük renk ya da birkaç küçük renk. Küçükler tek
@@ -119,6 +121,7 @@ private:
     void find_pairs(u32 begin, u32 end, u32 worker);
     void fill_new_pairs(u32 begin, u32 end, u32 worker);
     void collide_pairs(u32 begin, u32 end, u32 worker); // sekizer çiftlik öbekler
+    void finish_new_surfaces(u32 begin, u32 end, u32 worker); // touched_ ve grown_ kelimeleri
     void gather_color_changes(u32 begin, u32 end, u32 worker); // changed_ kelimeleri
     void finish_bodies(u32 begin, u32 end, u32 worker);
     void wake_bodies(u32 begin, u32 end, u32); // uyanıklar listesine yeni girenler
@@ -133,6 +136,7 @@ private:
     // Tek parçalı aşamalar. Sonrakilerin boyu bunların sonucuna bağlıdır, listeye onları kendileri ekler.
     void update_pairs(u32, u32, u32);
     void number_new_pairs(u32, u32, u32);
+    void place_new_surfaces(u32, u32, u32);
     void remove_ended_pairs(u32, u32, u32);
     void finish_wake(u32, u32, u32);
     void count_color_changes(u32, u32, u32);
@@ -145,6 +149,14 @@ private:
     void push_new_pair(WorkerData& data, u64 key);
     [[nodiscard]] u32 choose_new_pairs(u32 count);
     void add_contact_stages();
+    void search_later(u32 shape);
+    void retry_dropped_pairs();
+    void refresh_new_pair(WorkerData& data, u32 index);
+    void mark_surface(u32 manifold);
+    [[nodiscard]] u32 count_touched_pairs();
+    void make_room_for_surfaces(u32 mesh_surfaces);
+    void finish_mesh_pair(WorkerData& data, ContactPair& pair, bool reused);
+    void count_contact(WorkerData& data, const ContactPair& pair, bool reused);
     void retry_overflow();
     [[nodiscard]] bool evict_dynamic_manifold(u32& end);
     void add_run(SolverRun* runs, u32& run_count, u32 color, u32 first_batch, u32 batch_count, bool splittable);
@@ -153,7 +165,6 @@ private:
     JointId add_joint(Joint& joint, BodyId a, BodyId b);
     void add_tree_stages(BoxTree& tree);
     void update_trees();
-    [[nodiscard]] Aabb shape_box(const Shape& shape, const BodyRecord& record) const;
     [[nodiscard]] bool is_dynamic(u32 body) const { return bodies_[body].type == BodyType::dynamic; }
 
     [[nodiscard]] bool is_asleep(u32 body) const { return solver_index_[body] == 0 && is_dynamic(body); }
@@ -181,6 +192,7 @@ private:
     Shape* shapes_ = nullptr;
     Aabb* fat_boxes_ = nullptr; // şekil başına, ağaçtaki kutu
     IndexPool shape_pool_;
+    u32 mesh_shape_count_ = 0;
     u32* awake_bodies_ = nullptr; // hareketli ve kinematik
     u32 awake_count_ = 0;
     u32* solver_index_ = nullptr; // gövde başına: awake_bodies_ içindeki yeri + 1, sabit ve uyuyan gövdede 0
@@ -192,7 +204,7 @@ private:
     u8* gyroscopic_lanes_ = nullptr;
     ContactSources contact_sources_{}; // adım başında doldurulur
     // ContactBatch<f32x8> ya da testte ContactBatch<f32x8_ref>. Çözücü çalışmazken aynı bellek new_pairs_, sort_scratch_
-    // ve color_changes_'tır.
+    // ve color_changes_'tır, temas hesabı sürerken de staged_.
     void* batches_ = nullptr;
     SolverRun runs_[ContactSet::color_count] = {};
     u32 run_count_ = 0;
@@ -229,8 +241,18 @@ private:
     u32 overflow_cursor_ = 0; // taşma kümesinde rengi yeniden aranacak ilk yer
     AtomicBits moved_; // kutusu değişen ya da gövdesi uyanan, sonraki adımda çifti aranacak şekiller
     AtomicBits searched_; // bu adımda çifti aranan şekiller
+    AtomicBits waiting_; // çifti yer olmadığı için düşen, sırası gelince yeniden aranacak şekiller
+    u32 waiting_count_ = 0;
+    u32 waiting_cursor_ = 0; // waiting_ içinde sıradaki kelime
     AtomicBits ended_; // kutuları ayrılan çiftler
-    AtomicBits changed_; // yüzeyi doğan ya da kaybolan, gövdesi uyanan, çözücüde henüz yer bulamayan çiftler
+    AtomicBits grown_; // yüzeyleri zincirine sığmayan üçgen model çiftleri
+    // Bu adımda değmeye başlayan çiftler, üçgen modelinkiler hariç. Yüzeyleri staged_'de bekler: gerçek numaralar tek
+    // çekirdekte, çift numarası sırasıyla verilir. staged_'de yer bulamayan çiftin manifold'u no_index kalır.
+    AtomicBits touched_;
+    Manifold* staged_ = nullptr;
+    u32 staged_capacity_ = 0;
+    IndexPool::Batch new_surfaces_{};
+    AtomicBits changed_; // doğan ya da noktası kalmayan, gövdesi uyanan, çözücüde henüz yer bulamayan yüzeyler
     ColorRequest* color_changes_ = nullptr; // changed_ içindekiler, numara sırasıyla
     u32* color_change_first_ = nullptr; // changed_ kelimesinin color_changes_ içindeki ilk yeri
     u32 color_change_count_ = 0;
@@ -246,6 +268,7 @@ private:
     WorkerData* workers_ = nullptr;
     alignas(64) std::atomic<u32> new_pair_cursor_{0};
     std::atomic<u32> new_pair_overflow_{0};
+    alignas(64) std::atomic<u32> staged_cursor_{0};
 
     alignas(64) StepStats stats_{};
     StageRunner runner_;

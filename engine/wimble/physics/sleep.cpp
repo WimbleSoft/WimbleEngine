@@ -180,8 +180,9 @@ void World::wake_bodies(u32 begin, u32 end, u32) {
                 changing_pairs_.set_once(index);
             }
             // Saklanan yüzey renk alır, gövde sabit davranırken çözülmüş olan rengini değiştirir.
-            if (contacts_.pair(index).point_count != 0) {
-                changed_.set_once(index);
+            const ContactPair& pair = contacts_.pair(index);
+            if (pair.point_count != 0) {
+                contacts_.for_each_manifold(pair, [this](u32 manifold) { changed_.set_once(manifold); });
             }
         });
         joints_.for_each_of(bodies_, body, [this](u32 joint, u32) { joints_.set_awake(joint, true); });
@@ -335,7 +336,7 @@ void World::find_restless(u32 begin, u32 end, u32) {
         bool restless = restless_.test(place) || !is_dynamic(body) || !is_rested(body);
         // Çifti henüz aranmamış şekil, eksik temasla uyurdu.
         for (u32 number = bodies_[body].first_shape; !restless && number != no_index; number = shapes_[number].next) {
-            restless = moved_.test(number);
+            restless = moved_.test(number) || (waiting_count_ != 0 && waiting_.test(number));
         }
         if (restless) {
             restless_.set_once(root);

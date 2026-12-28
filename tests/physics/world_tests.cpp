@@ -4,6 +4,9 @@
 #include "support/job_scope.h"
 #include "support/test.h"
 #include "wimble/core/platform.h"
+#include "wimble/memory/arena.h"
+#include "wimble/physics/collide_round.h"
+#include "wimble/physics/cook/hull_cook.h"
 #include "wimble/physics/mass.h"
 #include "wimble/physics/world.h"
 
@@ -494,6 +497,117 @@ TEST_CASE(late_fixed_body_meets_resting_body) {
     REQUIRE_GE(world.stats().manifolds, 1u);
 }
 
+TEST_CASE(boxes_that_meet_at_a_corner_make_no_pair) {
+    // Kürelerin büyütülmüş kutuları örtüşür, kendileri yarım metre uzaktadır.
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    World world;
+    world.init(weightless_world());
+    test::add_round(world, 0.5f, 0.0f, BodyType::dynamic, {0.0, 0.0, 0.0});
+    const BodyId id = test::add_round(world, 0.5f, 0.0f, BodyType::dynamic, {0.9, 0.9, 0.9});
+    world.step(*jobs);
+    REQUIRE_EQ(world.stats().pairs, 0u);
+    // Yaklaşınca çift yine kurulur.
+    world.set_velocity(id, {-1.0f, -1.0f, -1.0f}, {});
+    u32 touched = 0;
+    for (u32 i = 0; i < 30; ++i) {
+        world.step(*jobs);
+        touched += world.stats().manifolds;
+    }
+    REQUIRE_GT(touched, 0u);
+}
+
+// Kaba kuvvet: adımın başında değen her iki şeklin o adımda çifti vardır.
+TEST_CASE(every_touching_pair_is_found) {
+    Arena arena;
+    REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 1 * mib}));
+    std::mt19937 random(43);
+    std::vector<Vec3> cloud;
+    for (u32 i = 0; i < 16; ++i) {
+        // Kök taşın dışında: kutunun ortası gövdenin çevresinde döner.
+        cloud.push_back(test::random_vec3(random) * 0.35f + Vec3{0.6f, 0.2f, 0.0f});
+    }
+    const Hull* const stone = cook_hull(arena, cloud.data(), 16);
+    REQUIRE(stone != nullptr);
+    const Hull bar = make_box({0.08f, 0.08f, 0.8f});
+    const Hull ground = make_box({6.0f, 0.5f, 6.0f});
+
+    test::JobScope jobs(JobSystemDesc{.worker_count = 4});
+    World world;
+    world.init(test::small_world());
+    std::vector<Shape> shapes;
+    std::vector<BodyId> bodies;
+    const auto add = [&](const ShapeDesc& source, BodyDesc body) {
+        body.shapes = &source;
+        body.shape_count = 1;
+        bodies.push_back(world.create_body(body));
+        REQUIRE(world.is_valid(bodies.back()));
+        Shape shape{};
+        shape.type = source.type;
+        if (source.type == ShapeType::hull) {
+            shape.hull = source.hull;
+        } else {
+            shape.round = {source.radius, source.half_height};
+        }
+        shape.rotation = test::no_rotation;
+        shape.body = bodies.back().index;
+        shape.radius = outer_radius(shape);
+        shapes.push_back(shape);
+    };
+    ShapeDesc source;
+    BodyDesc body;
+    source.hull = &ground;
+    body.type = BodyType::fixed;
+    body.position = {0.0, -3.0, 0.0};
+    add(source, body);
+    body.type = BodyType::dynamic;
+    constexpr u32 count = test::slow_divisor == 1 ? 120 : 40;
+    constexpr f32 spread = test::slow_divisor == 1 ? 2.0f : 1.4f;
+    for (u32 i = 0; i < count; ++i) {
+        source = {};
+        if (i % 4 < 2) {
+            source.hull = i % 4 == 0 ? stone : &bar;
+        } else {
+            source.type = i % 4 == 2 ? ShapeType::sphere : ShapeType::capsule;
+            source.radius = 0.2f;
+            source.half_height = i % 4 == 2 ? 0.0f : 0.4f;
+        }
+        body.position = DVec3{} + test::random_vec3(random) * spread;
+        body.rotation = test::random_rotation(random);
+        body.velocity = test::random_vec3(random) * 6.0f;
+        body.angular_velocity = test::random_vec3(random) * 8.0f;
+        add(source, body);
+    }
+
+    u32 found = 0;
+    std::vector<BodyRecord> records(bodies.size());
+    std::vector<u64> touching;
+    for (u32 step = 0; step < (test::slow_divisor == 1 ? 90u : 20u); ++step) {
+        for (usize i = 0; i < bodies.size(); ++i) {
+            const BodyState state = world.state(bodies[i]);
+            records[i].position = state.position;
+            records[i].rotation = state.rotation;
+        }
+        touching.clear();
+        for (u32 i = 0; i < bodies.size(); ++i) {
+            for (u32 j = i + 1; j < bodies.size(); ++j) {
+                if (length(to_vec3(records[j].position - records[i].position)) <=
+                        shapes[i].radius + shapes[j].radius + contact_margin &&
+                    are_touching(shapes[i], shapes[j], records[i], records[j])) {
+                    touching.push_back(pair_key(i, j));
+                }
+            }
+        }
+        world.step(*jobs);
+        REQUIRE_EQ(world.stats().dropped_pairs, 0u);
+        for (const u64 key : touching) {
+            REQUIRE(world.contacts().has(key));
+        }
+        found += static_cast<u32>(touching.size());
+        test::progress();
+    }
+    REQUIRE_GT(found, 100u);
+}
+
 TEST_CASE(dropped_pairs_come_back) {
     // Birbirine giren dört cisim altı çift ister, dört yer var.
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
@@ -546,7 +660,7 @@ bool is_solved_with(const World& world, BodyId body, BodyId floor) {
         const ContactPair& pair = contacts.pair(contacts.live_pairs()[i]);
         const bool matches = (pair.body_a == body.index && pair.body_b == floor.index) ||
                              (pair.body_a == floor.index && pair.body_b == body.index);
-        if (matches && contacts.manifold(pair.manifold).slot != no_index) {
+        if (matches && pair.manifold != no_index && contacts.manifold(pair.manifold).slot != no_index) {
             return true;
         }
     }
@@ -587,6 +701,45 @@ TEST_CASE(full_pair_pool_keeps_the_floor) {
     require_floor_holds(desc, 15);
 }
 
+TEST_CASE(full_surface_pool_keeps_the_floor) {
+    // Çiftlerin hepsine yer var, 105 yüzeyin 80'ine.
+    WorldDesc desc = test::small_world();
+    desc.max_manifolds = 80;
+    require_floor_holds(desc, 15);
+}
+
+TEST_CASE(separated_pairs_return_their_surfaces) {
+    // 40 yerlik havuz: kutu zemine değip ayrıldıkça yüzeyini geri vermese birkaç turda dolardı.
+    const Hull ground = make_box({10.0f, 0.5f, 10.0f});
+    const Hull box = make_box({0.1f, 0.1f, 0.1f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 2});
+    WorldDesc desc = weightless_world();
+    desc.max_manifolds = 40;
+    World world;
+    world.init(desc);
+    test::add_body(world, ground, BodyType::fixed, {0.0, -0.5, 0.0});
+    std::vector<BodyId> boxes;
+    for (u32 i = 0; i < 30; ++i) {
+        boxes.push_back(test::add_body(world, box, BodyType::dynamic, {i % 6 - 2.5, 0.1, i / 6 - 2.0}));
+    }
+    for (u32 round = 0; round < 5; ++round) {
+        for (const f32 speed : {0.0f, 1.5f, -1.5f}) {
+            for (const BodyId id : boxes) {
+                world.set_velocity(id, {0.0f, speed, 0.0f}, {});
+            }
+            // 2,5 cm'lik adım: ikinci adımda ayrılır, çift ise durur.
+            for (u32 i = 0; i < 3; ++i) {
+                world.step(*jobs);
+                REQUIRE_EQ(world.stats().dropped_manifolds, 0u);
+            }
+            // İnerken son adım zemine 2,5 cm'den başlar, temas ancak sonraki turda kurulur.
+            if (speed >= 0.0f) {
+                REQUIRE_EQ(world.contacts().available_manifolds(), speed > 0.0f ? 40u : 10u);
+            }
+        }
+    }
+}
+
 TEST_CASE(full_solver_keeps_the_floor) {
     // 40 cismin 780 yüzeyi var, 41 cisimlik çözücü en çok 592'sini alır.
     WorldDesc desc = test::small_world();
@@ -614,11 +767,11 @@ u64 contact_hash(const ContactSet& contacts) {
         if (pair.shape_a == no_index) {
             continue;
         }
-        const Manifold& manifold = contacts.manifold(pair.manifold);
         hash = mix_bytes(hash, &i, sizeof(i));
         hash = mix_bytes(hash, &pair, sizeof(pair));
-        hash = mix_bytes(hash, manifold.points, pair.point_count * sizeof(ManifoldPoint));
         if (pair.point_count != 0) {
+            const Manifold& manifold = contacts.manifold(pair.manifold);
+            hash = mix_bytes(hash, manifold.points, pair.point_count * sizeof(ManifoldPoint));
             hash = mix_bytes(hash, &manifold.normal, sizeof(manifold.normal));
         }
     }
@@ -689,7 +842,7 @@ SwarmResult run_swarm(const Swarm& swarm, u32 worker_count, const WorldDesc& des
         result.most_manifolds =
             world.stats().manifolds > result.most_manifolds ? world.stats().manifolds : result.most_manifolds;
         result.ended += world.stats().ended_pairs;
-        result.dropped += world.stats().dropped_pairs;
+        result.dropped += world.stats().dropped_pairs + world.stats().dropped_manifolds;
     }
     result.state = world.state_hash();
     test::progress();
@@ -722,6 +875,45 @@ TEST_CASE(physics_same_hash_when_pairs_overflow) {
     WorldDesc desc = test::small_world();
     desc.max_pairs = 100;
     require_same_for_any_workers(desc, true);
+}
+
+TEST_CASE(physics_same_hash_when_surfaces_overflow) {
+    WorldDesc desc = test::small_world();
+    desc.max_manifolds = 40;
+    require_same_for_any_workers(desc, true);
+}
+
+TEST_CASE(physics_same_contacts_when_everything_touches_at_once) {
+    // 100 cismin 4.950 yüzeyi, 101 cisimlik dünyanın yaklaşık 3.000 yerlik ara belleğine sığmaz. İkinci dünyada yüzey
+    // havuzu da dolar.
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    for (const u32 max_manifolds : {16384u, 4000u}) {
+        WorldDesc desc = weightless_world();
+        desc.max_awake = 101;
+        desc.max_manifolds = max_manifolds;
+        u64 expected = 0;
+        for (const u32 worker_count : {1u, 2u, 7u}) {
+            test::JobScope jobs(JobSystemDesc{.worker_count = worker_count});
+            World world;
+            world.init(desc);
+            for (u32 i = 0; i < 100; ++i) {
+                test::add_body(world, box, BodyType::dynamic, {i * 0.001, 0.0, 0.0});
+            }
+            u64 hash = 0;
+            for (u32 i = 0; i < 3; ++i) {
+                world.step(*jobs);
+                hash = (hash ^ contact_hash(world.contacts())) * 0x100000001B3;
+                if (i == 0) {
+                    REQUIRE_EQ(world.stats().manifolds, max_manifolds < 4950 ? max_manifolds : 4950u);
+                }
+            }
+            if (worker_count == 1) {
+                expected = hash;
+            }
+            REQUIRE_EQ(hash, expected);
+            test::progress();
+        }
+    }
 }
 
 TEST_CASE(physics_same_contacts_when_the_new_pair_list_overflows) {

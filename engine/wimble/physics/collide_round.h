@@ -10,9 +10,22 @@ namespace wimble::physics {
 
 // Şeklin kökünden en uzak noktasına.
 [[nodiscard]] inline f32 outer_radius(const Shape& shape) {
+    if (shape.type == ShapeType::mesh) {
+        return shape.mesh->radius;
+    }
     return shape.type == ShapeType::hull ? shape.hull->radius : shape.round.radius + shape.round.half_height;
 }
+// Şekli saran, ortası kutusununkinde olan küre.
+[[nodiscard]] inline f32 bounds_radius(const Shape& shape) {
+    if (shape.type == ShapeType::mesh) {
+        return length(shape.mesh->bounds_extent);
+    }
+    return shape.type == ShapeType::hull ? shape.hull->bounds_radius : shape.round.radius + shape.round.half_height;
+}
 [[nodiscard]] inline f32 inner_radius(const Shape& shape) {
+    if (shape.type == ShapeType::mesh) {
+        return 1e30f; // içi yok, sınırı öbür şekil belirler
+    }
     return shape.type == ShapeType::hull ? shape.hull->inner_radius : shape.round.radius;
 }
 

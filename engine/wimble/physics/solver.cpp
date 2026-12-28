@@ -174,7 +174,7 @@ void World::remove_ended_pairs(u32, u32, u32) {
 
 void World::count_color_changes(u32, u32, u32) {
     // Her kelimenin yeri önceden belli olunca liste paralel doldurulur ve yine numara sırasında kalır.
-    const u32 words = AtomicBits::words_for(contacts_.end());
+    const u32 words = AtomicBits::words_for(contacts_.manifold_end());
     color_change_count_ = 0;
     for (u32 i = 0; i < words; ++i) {
         color_change_first_[i] = color_change_count_;
@@ -193,20 +193,20 @@ void World::gather_color_changes(u32 begin, u32 end, u32) {
         ColorRequest* next = color_changes_ + color_change_first_[word];
         for (u64 left = changed_.take_word(word); left != 0; left &= left - 1) {
             const u32 index = word * 64 + static_cast<u32>(std::countr_zero(left));
-            const ContactPair& pair = contacts_.pair(index);
+            const Manifold& manifold = contacts_.manifold(index);
             ColorRequest& request = *next++;
             // Bit önceki adımdan kalmış, çift o arada silinmiş ya da yuvası yeni bir çifte verilmiş olabilir.
-            if (pair.shape_a == no_index) {
+            if (manifold.body_a == no_index) {
                 request.change = ColorChange::none;
                 continue;
             }
-            request = contacts_.color_request(pair.manifold, bodies_, solver_index_);
-            request.pair = index;
-            const Manifold& manifold = contacts_.manifold(pair.manifold);
+            request = contacts_.color_request(index, bodies_, solver_index_);
             const bool solved = manifold.slot != no_index;
             // Uyuyan cisim ile kinematik gövdenin teması çözülmez.
-            const bool wanted = manifold.point_count != 0 && (request.a_is_dynamic || request.b_is_dynamic);
-            if (solved != wanted) {
+            const bool wanted = request.a_is_dynamic || request.b_is_dynamic;
+            if (manifold.point_count == 0) {
+                request.change = ColorChange::release; // çifti onu bıraktı
+            } else if (solved != wanted) {
                 request.change = solved ? ColorChange::stop : ColorChange::start;
             } else if (solved) {
                 request.change = ColorChange::restart;
@@ -220,6 +220,8 @@ void World::update_colors(u32, u32, u32) {
     for (const ColorRequest* it = color_changes_; it != end; ++it) {
         if (it->change == ColorChange::stop || it->change == ColorChange::restart) {
             contacts_.stop_solving(it->manifold);
+        } else if (it->change == ColorChange::release) {
+            contacts_.release_manifold(it->manifold);
         }
     }
     retry_overflow();
@@ -229,10 +231,10 @@ void World::update_colors(u32, u32, u32) {
 
     // Zeminden düşmek iç içe geçmekten kötüdür: önce hareketsiz cisimle olanlar yer alır, yetmezse öbürlerinden alır.
     const auto drop = [this](const ColorRequest& request) {
-        changed_.set(request.pair); // sonraki adımda yeniden denenir
+        changed_.set(request.manifold); // sonraki adımda yeniden denenir
         ++stats_.dropped_manifolds;
     };
-    u32 evict_end = contacts_.end();
+    u32 evict_end = contacts_.manifold_end();
     for (const ColorRequest* it = color_changes_; it != end; ++it) {
         if (!starts(*it) || it->both_dynamic()) {
             continue;
@@ -268,16 +270,16 @@ void World::retry_overflow() {
     }
 }
 
-// end'in altındaki en büyük numaralı hareketli çiftin yüzeyini çözücüden çıkarır. Kalmadıysa false.
+// end'in altındaki en büyük numaralı, iki yanı da hareketli yüzeyi çözücüden çıkarır. Kalmadıysa false.
 bool World::evict_dynamic_manifold(u32& end) {
     while (end != 0) {
         const u32 index = --end;
-        const ContactPair& pair = contacts_.pair(index);
-        if (pair.shape_a == no_index || !is_dynamic(pair.body_a) || !is_dynamic(pair.body_b) ||
-            contacts_.manifold(pair.manifold).slot == no_index) {
+        const Manifold& manifold = contacts_.manifold(index);
+        if (manifold.body_a == no_index || manifold.slot == no_index || !is_dynamic(manifold.body_a) ||
+            !is_dynamic(manifold.body_b)) {
             continue;
         }
-        contacts_.stop_solving(pair.manifold);
+        contacts_.stop_solving(index);
         changed_.set(index);
         ++stats_.dropped_manifolds;
         return true;

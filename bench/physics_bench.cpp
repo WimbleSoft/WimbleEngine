@@ -1,5 +1,6 @@
 #include "bench.h"
 #include "physics/ragdoll.h"
+#include "physics/rubble.h"
 #include "physics/scenes.h"
 #include "wimble/jobs/job_system.h"
 #include "wimble/memory/arena.h"
@@ -63,7 +64,12 @@ void measure_scene(bench::State& state, const WorldDesc& desc, const Build& buil
         for (u32 step = 0; step < steps; ++step) {
             change(world, step);
             world.step(jobs);
-            measured[round * steps + step] = world.stats();
+            const StepStats& stats = world.stats();
+            // Teması eksik sahne daha hızlıdır ama ölçülmek istenen o değildir.
+            WIMBLE_CHECK(stats.dropped_pairs == 0 && stats.dropped_manifolds == 0,
+                         "step %u dropped %u pairs and %u surfaces", step, stats.dropped_pairs,
+                         stats.dropped_manifolds);
+            measured[round * steps + step] = stats;
         }
         WIMBLE_CHECK(round == 0 || hash == world.state_hash(), "physics_step rounds did not compute the same scene");
         hash = world.state_hash();
@@ -97,14 +103,11 @@ void measure_scene(bench::State& state, const WorldDesc& desc, const Build& buil
 
     const StepStats& last = measured.back();
     double yields = 0.0;
-    double dropped = 0.0;
     u32 most_awake = 0;
     for (const StepStats& stats : measured) {
         most_awake = std::max(most_awake, stats.awake_bodies);
         yields += static_cast<double>(stats.yields);
-        dropped += static_cast<double>(stats.dropped_pairs) + static_cast<double>(stats.dropped_manifolds);
     }
-    state.set_field("dropped_contacts", dropped);
     // Uyuyan sahnede sayılar adımdan adıma değişir: en çok uyanık ve son adımın iki sayısı.
     state.set_field("most_awake_bodies", most_awake);
     state.set_field("awake_bodies", last.awake_bodies);
@@ -155,6 +158,18 @@ WIMBLE_BENCHMARK(physics_step_ragdolls, {.count = 1920}, {.count = 1920, .worker
     measure_scene(
         state, samples::physics::ragdoll_world(),
         [](World& world, JobSystem&) { samples::physics::build_ragdolls(world, 160); }, [](World&, u32) {});
+}
+
+// S4, arazi yerine düz üçgen zeminle: 8-20 köşeli 2.000 taş, tek yığın.
+WIMBLE_BENCHMARK(physics_step_rubble, {.count = 2000}, {.count = 2000, .workers = 4}, {.count = 2000, .workers = 7}) {
+    Arena arena;
+    check_memory(arena.init({.tag = MemoryTag::physics_geometry, .reserve_bytes = 16 * mib}),
+                 MemoryTag::physics_geometry, 16 * mib);
+    const samples::physics::RubbleGeometry geometry = samples::physics::cook_rubble(arena);
+    measure_scene(
+        state, samples::physics::rubble_world(),
+        [&geometry](World& world, JobSystem&) { samples::physics::build_rubble(world, geometry, 2000); },
+        [](World&, u32) {});
 }
 
 // S5, sabit şekiller olmadan: 10 yuvarlanan küre, yanlarında 20.000 uyuyan kutu ya da hiç. Kapı 7 worker'da 0,06 ms;

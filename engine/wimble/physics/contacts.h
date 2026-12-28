@@ -28,10 +28,21 @@ struct alignas(64) Manifold {
     f32 twist_impulse;
     f32 friction; // iki malzemenin karışımı
     f32 restitution;
-    u32 body_a;
+    u32 body_a; // no_index ise boş yuva
     u32 body_b;
-    u32 point_count; // çifttekiyle aynı
+    u8 point_count;
+    u8 next_high; // çiftin sonraki yüzeyinin numarası + 1, yoksa 0. 192 bayta sığsın diye 24 bit
+    u16 next_low;
     u32 slot; // rengi ve o rengin listesindeki yeri, çözülmüyorsa no_index
+
+    [[nodiscard]] u32 next() const {
+        const u32 stored = (static_cast<u32>(next_high) << 16) | next_low;
+        return stored == 0 ? no_index : stored - 1;
+    }
+    void set_next(u32 index) {
+        next_high = static_cast<u8>((index + 1) >> 16);
+        next_low = static_cast<u16>((index + 1) & 0xFFFF);
+    }
 };
 static_assert(sizeof(Manifold) == 192);
 
@@ -45,11 +56,12 @@ struct ContactColor {
     [[nodiscard]] u32 batch_count() const { return (count + 7) / 8; }
 };
 
+// restart: gövdesi uyandı, artık sabit sayılmaz. release: noktası kalmadı, yuvası da geri verilir.
+enum class ColorChange : u8 { none, start, stop, restart, release };
+
 // Renk verirken gerekenler, yan yana: renkler tek çekirdekte dağıtılır, yüzeylerin kendisi okunsa her biri ayrı bir
 // önbellek kaçırması olurdu.
-enum class ColorChange : u8 { none, start, stop, restart }; // restart: gövdesi uyandı, artık sabit sayılmaz
 struct ColorRequest {
-    u32 pair; // çağıranın, ContactSet kullanmaz
     u32 manifold;
     u32 body_a;
     u32 body_b;
@@ -61,8 +73,9 @@ struct ColorRequest {
     [[nodiscard]] bool both_dynamic() const { return a_is_dynamic && b_is_dynamic; }
 };
 
-// Büyütülmüş kutuları değen iki şekil. B, yarıçapı küçük olandır: göreli hareket B'nin en uzak noktasıyla ölçülür
-// ve büyük zeminin yarıçapı her küçük dönüşü metrelerce gösterirdi.
+// Büyütülmüş kutuları ve küreleri değen iki şekil. B, yarıçapı küçük olandır: göreli hareket B'nin en uzak noktasıyla
+// ölçülür ve büyük zeminin yarıçapı her küçük dönüşü metrelerce gösterirdi. Yüzey yuvası yalnızca noktası olan çiftte
+// vardır. Üçgen model hep A'dır ve birden çok yüzeyi olabilir: ilki manifold, kalanlar next() zincirinde.
 struct alignas(64) ContactPair {
     u32 shape_a; // no_index ise yuva boş
     u32 shape_b;
@@ -74,9 +87,12 @@ struct alignas(64) ContactPair {
     f32 allowed_motion; // o zamandan beri bu kadar oynadıysa yüzey yeniden hesaplanmaz
     f32 reuse_motion; // noktası olan yüzey için allowed_motion
     f32 radius_b;
-    u32 manifold;
-    SatCache cache;
-    u8 point_count;
+    u32 manifold; // yoksa no_index
+    SatCache cache; // üçgen modelde a zincirin boyu, b değen yüzeyler; b büyükse çift zincirin uzamasını bekliyor
+    u8 point_count; // bütün yüzeylerinin toplamı
+
+    [[nodiscard]] bool has_mesh() const { return cache.axis == SatAxis::mesh; }
+    [[nodiscard]] u32 surface_count() const { return has_mesh() ? cache.b : 1u; }
 };
 static_assert(sizeof(ContactPair) == 64);
 
@@ -114,14 +130,28 @@ public:
     // kadar bu nesneden başka bir şey okunmaz. Sonuç, sırayla add çağırmakla aynıdır.
     struct NewPairs {
         IndexPool::Batch pairs;
-        IndexPool::Batch manifolds;
         u32 first_live;
     };
     // count, available()'ı aşamaz.
     [[nodiscard]] NewPairs reserve(u32 count);
     u32 fill(const NewPairs& reserved, u32 i, u64 key, const Shape* shapes);
+    // Yüzey yuvaları. count, available_manifolds()'u aşamaz.
+    [[nodiscard]] IndexPool::Batch take_manifolds(u32 count) { return manifold_pool_.take_batch(count); }
+    // Çözülüyorsa önce çözücüden çıkarır. Çiftteki numarayı silmek çağıranın işidir.
+    void release_manifold(u32 manifold);
+    // Üçgen model çiftinin zincirini, yer yettiğince cache.b yüzeye uzatır.
+    void grow(u32 index, const Shape* shapes);
+    // Zinciri cache.b yüzeye kısaltır. Kesilenleri bırakmak çağıranın işidir.
+    void cut_chain(ContactPair& pair);
+    // visit(yüzey numarası), çiftin her yüzeyi için.
+    template <class F>
+    void for_each_manifold(const ContactPair& pair, const F& visit) const {
+        for (u32 i = pair.manifold; i != no_index; i = pair.has_mesh() ? manifolds_[i].next() : no_index) {
+            visit(i);
+        }
+    }
 
-    // pair ve change boş kalır. solver_index'i 0 olan gövde, yani uyuyan da, sabit sayılır.
+    // change boş kalır. solver_index'i 0 olan gövde, yani uyuyan da, sabit sayılır.
     [[nodiscard]] ColorRequest color_request(u32 manifold, const Body* bodies, const u32* solver_index) const;
     // Yüzeye renk verir. Renk, stop_solving'e kadar değişmez. Çözücüde yer yoksa false.
     [[nodiscard]] bool start_solving(const ColorRequest& request);
@@ -143,12 +173,11 @@ public:
 
     // Bütün çift numaraları bundan küçüktür, aradaki yuvaların bazıları boş olabilir.
     [[nodiscard]] u32 end() const { return pair_pool_.end(); }
+    // Bütün yüzey numaraları bundan küçüktür.
+    [[nodiscard]] u32 manifold_end() const { return manifold_pool_.end(); }
     [[nodiscard]] u32 count() const { return pair_pool_.used(); }
-    [[nodiscard]] u32 available() const {
-        const u32 pairs = pair_pool_.available();
-        const u32 manifolds = manifold_pool_.available();
-        return pairs < manifolds ? pairs : manifolds;
-    }
+    [[nodiscard]] u32 available() const { return pair_pool_.available(); }
+    [[nodiscard]] u32 available_manifolds() const { return manifold_pool_.available(); }
     [[nodiscard]] ContactPair& pair(u32 index) { return pairs_[index]; }
     [[nodiscard]] const ContactPair& pair(u32 index) const { return pairs_[index]; }
     // Adımın baktığı çiftlerin numaraları, live_count() tane, sırasız ama her çalıştırmada aynı. Yeni çift buraya girer,
@@ -223,8 +252,13 @@ private:
 [[nodiscard]] Vec3 contact_tangent(const Vec3& normal);
 
 // Çiftin temasını iki gövdenin bu duruşuna getirir. Az oynadıysa yalnızca uzaklıkları günceller ve true döner.
+// manifold çiftin yüzeyidir. Çift o ana kadar değmiyorsa boş bir yuva verilir, değerse bütün alanları yazılır.
 bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a, const BodyRecord& b,
                      const Shape* shapes);
+// Üçgen model çiftininki. Zincir kısa kalırsa çifte dokunmaz, yalnızca cache.b'ye gereken sayıyı yazar. final ise
+// sığan en derin yüzeylerle yetinir ve sonraki adımda yeniden hesaplanır.
+bool refresh_mesh_contact(ContactSet& contacts, ContactPair& pair, const BodyRecord& a, const BodyRecord& b,
+                          const Shape* shapes, bool final);
 
 // Çifti kurulmamış iki şeklin bu duruşta temas noktası olur mu.
 [[nodiscard]] bool are_touching(const Shape& a, const Shape& b, const BodyRecord& body_a, const BodyRecord& body_b);

@@ -39,6 +39,8 @@ struct OnePair {
         REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 1 * mib}));
         contacts.init(arena, 4, 4, 2, 2);
         REQUIRE_EQ(contacts.add(pair_key(0, 1), shapes), 0u);
+        REQUIRE_EQ(pair().manifold, no_index);
+        pair().manifold = contacts.take_manifolds(1)[0];
     }
     ContactPair& pair() { return contacts.pair(0); }
     Manifold& manifold() { return contacts.manifold(contacts.pair(0).manifold); }
@@ -101,6 +103,14 @@ TEST_CASE(contact_set_matches_reference) {
             REQUIRE_EQ(index == no_index, reference.size() == capacity);
             if (index != no_index) {
                 reference[key] = index;
+                REQUIRE_EQ(contacts.pair(index).manifold, no_index);
+                if (action % 2 == 0) {
+                    // Değen çift gibi: yüzeyini remove geri vermeli.
+                    const u32 manifold = contacts.take_manifolds(1)[0];
+                    contacts.manifold(manifold) = {};
+                    contacts.manifold(manifold).slot = no_index;
+                    contacts.pair(index).manifold = manifold;
+                }
             }
         }
         REQUIRE_EQ(contacts.count(), reference.size());
@@ -108,13 +118,19 @@ TEST_CASE(contact_set_matches_reference) {
     }
     REQUIRE_GT(reference.size(), 0u);
     std::set<u32> manifolds;
+    u32 touching = 0;
     for (const auto& [key, index] : reference) {
         REQUIRE(contacts.has(key));
         const ContactPair& pair = contacts.pair(index);
         REQUIRE_EQ(pair_key(pair.shape_a, pair.shape_b), key);
-        manifolds.insert(pair.manifold);
+        if (pair.manifold != no_index) {
+            manifolds.insert(pair.manifold);
+            ++touching;
+        }
     }
-    REQUIRE_EQ(manifolds.size(), reference.size());
+    REQUIRE_GT(touching, 0u);
+    REQUIRE_EQ(manifolds.size(), touching);
+    REQUIRE_EQ(contacts.available_manifolds(), capacity - touching);
 }
 
 TEST_CASE(contact_is_measured_from_the_larger_shape) {

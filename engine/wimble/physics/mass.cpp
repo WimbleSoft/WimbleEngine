@@ -36,6 +36,8 @@ MassProperties shape_mass(const ShapeDesc& shape) {
         inertia = {shape.hull->inertia.cx * shape.density, shape.hull->inertia.cy * shape.density,
                    shape.hull->inertia.cz * shape.density};
         break;
+    case ShapeType::mesh: // yalnızca sabit gövdede, kütlesi okunmaz
+        break;
     }
 
     const Mat3 turn = mat3_from_quat(normalize(shape.rotation));

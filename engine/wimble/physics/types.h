@@ -8,6 +8,7 @@
 namespace wimble::physics {
 
 struct Hull;
+struct TriangleMesh;
 
 inline constexpr f32 step_dt = 1.0f / 60.0f;
 // Temas bu uzaklıkta kurulur, dinlenme mesafesi 0'dır.
@@ -22,7 +23,7 @@ struct BodyId {
 };
 
 enum class BodyType : u8 { fixed, kinematic, dynamic };
-enum class ShapeType : u8 { sphere, capsule, hull };
+enum class ShapeType : u8 { sphere, capsule, hull, mesh };
 
 struct Material {
     f32 friction = 0.6f;
@@ -37,6 +38,7 @@ struct ShapeDesc {
     f32 radius = 0.0f; // küre ve kapsül
     f32 half_height = 0.0f; // kapsülün silindir kısmının yarısı, kendi Y ekseninde
     const Hull* hull = nullptr; // kopyalanmaz, gövde silinene kadar yaşamalı
+    const TriangleMesh* mesh = nullptr; // o da kopyalanmaz, yalnızca sabit gövdede
     f32 density = 1000.0f;
     Material material;
 };
@@ -94,8 +96,8 @@ struct WorldDesc {
     u32 max_bodies = 32768;
     u32 max_awake = 4096; // kinematikler dahil. Doluyken uyandırılan grup, yer açılana kadar sabit davranır
     u32 max_shapes = 65536;
-    u32 max_pairs = 65536;
-    u32 max_manifolds = 98304;
+    u32 max_pairs = 98304; // birbirine yakın şekil çiftleri, uyuyanlarınki dahil
+    u32 max_manifolds = 65536; // yalnızca değen çiftlerin yüzeyleri, uyuyanlarınki dahil
     u32 max_joints = 8192;
     u32 substeps = 4;
     f32 gravity = 9.81f;
@@ -126,7 +128,8 @@ struct StepStats {
     u64 yields; // uzun bekleyen worker'ların işletim sistemine yol vermesi
     u32 colors; // boş olmayan, taşma kümesi hariç
     u32 overflow_manifolds; // renk bulamayan, tek çekirdekte çözülenler
-    // Çözücüde yer olmadığı için, sonraki adımda yeniden denenir. Hareketsiz cisimle olanlar en son düşer.
+    // Çözücüde ya da yüzey havuzunda yer olmadığı için, sonraki adımda yeniden denenir. Hareketsiz cisimle olanlar en
+    // son düşer.
     u32 dropped_manifolds;
     u32 awake_bodies; // adımın sonunda, kinematikler dahil
     u32 sleeping_bodies;
@@ -135,7 +138,7 @@ struct StepStats {
     u32 pairs; // en az bir gövdesi uyanık
     u32 new_pairs;
     u32 ended_pairs;
-    u32 dropped_pairs; // yer olmadığı için kurulmayan ya da çıkarılan, sonraki adımda yeniden aranır
+    u32 dropped_pairs; // bu adımda yer olmadığı için kurulmayan ya da çıkarılan, sonraki adımlarda sırayla aranır
     u32 manifolds; // temas noktası olan yüzeyler, bu adımda uyananlarınki hariç
     u32 reused_manifolds;
     u32 points;

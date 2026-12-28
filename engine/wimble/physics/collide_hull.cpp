@@ -2,6 +2,7 @@
 
 #include "wimble/core/simd.h"
 #include "wimble/math/mat3.h"
+#include "wimble/physics/contact_points.h"
 #include "wimble/physics/types.h"
 
 #include <cmath>
@@ -17,8 +18,15 @@ constexpr f32 edge_preference = 0.0025f;
 constexpr f32 face_preference = 0.0005f;
 // Üst üste duran eş kutularda köşe tam kırpma düzlemindedir. Pay, yuvarlamanın onu kesişime çevirmesini önler.
 constexpr f32 clip_slop = 0.0005f;
-constexpr f32 depth_tolerance = 0.0005f;
-constexpr f32 min_area = 1e-8f;
+// Kenar çifti bundan çoksa tam arama pahalıdır, değen eksen de saklanır. İki kutu 144'tür.
+constexpr u32 cheap_edge_pairs = 144;
+// Saklanan değen eksen bundan derinde bırakılır. d derinlikteki temas noktası öbür gövdeye en çok d uzaktadır, yani
+// cisimler aslında d kadar ayrık da olabilir: derinlik en çok 2d, 1 cm yanılır.
+constexpr f32 max_cached_depth = 0.005f;
+// Aynı köşenin iki yoldan hesaplanan yüksekliği arasındaki yuvarlama farkı.
+constexpr f32 height_rounding = 0.00001f;
+// Saklanan kenar ekseni bir yüze bu kadar yaklaşınca yüz teması denenir, kosinüs.
+constexpr f32 near_face_cosine = 0.98f;
 // Neredeyse paralel iki kenarın ekseni yuvarlama hatasından ibarettir, sinüsün karesi.
 constexpr f32 min_edge_sine_squared = 4e-6f;
 
@@ -253,80 +261,60 @@ void clip_polygon(const Polygon& polygon, const Vec3& normal, f32 offset, u32 la
     }
 }
 
-// En derin nokta hep kalır, öbürleri alanı en büyük yapacak biçimde seçilir. Dönen: seçilen sayısı.
-u32 choose_points(const ClipVertex* vertices, const f32* separations, u32 count, const Vec3& normal,
-                  u32 (&chosen)[4]) {
-    if (count <= 4) {
-        for (u32 i = 0; i < count; ++i) {
-            chosen[i] = i;
-        }
-        return count;
-    }
-    const auto area = [&](u32 p, u32 q, u32 r) {
-        return dot(normal, cross(vertices[q].position - vertices[p].position,
-                                 vertices[r].position - vertices[p].position));
-    };
+struct LowestCorner {
+    u32 place; // çokgendeki
+    f32 height;
+};
 
-    u32 a = 0;
-    for (u32 i = 1; i < count; ++i) {
-        if (separations[i] < separations[a] - depth_tolerance) {
-            a = i;
+// Yüzün köşelerini çokgene dizer. Dönen: normal boyunca en alçağı.
+LowestCorner load_face(const Hull& hull, u32 face, const Mat3& rotation, const Vec3& position, const Vec3& normal,
+                       Polygon& polygon) {
+    polygon.count = 0;
+    LowestCorner lowest{0, 1e30f};
+    const u32 start = hull.face_edge[face];
+    u32 half_edge = start;
+    u32 previous = 0;
+    do {
+        const Vec3 corner = rotation * get_lane(hull.vertices, hull.half_edge_origin[half_edge]) + position;
+        const f32 height = dot(normal, corner);
+        if (height < lowest.height) {
+            lowest = {polygon.count, height};
         }
-    }
-    u32 b = a;
-    f32 farthest = 0.0f;
-    for (u32 i = 0; i < count; ++i) {
-        const Vec3 difference = vertices[i].position - vertices[a].position;
-        const f32 square = dot(difference, difference);
-        if (square > farthest) {
-            farthest = square;
-            b = i;
-        }
-    }
-    chosen[0] = a;
-    if (b == a) {
-        return 1;
-    }
-    chosen[1] = b;
-
-    u32 c = a;
-    f32 largest = min_area;
-    for (u32 i = 0; i < count; ++i) {
-        const f32 size = std::abs(area(a, b, i));
-        if (size > largest) {
-            largest = size;
-            c = i;
-        }
-    }
-    if (c == a) {
-        return 2;
-    }
-    chosen[2] = c;
-
-    if (area(a, b, c) < 0.0f) {
-        std::swap(a, b);
-    }
-    u32 d = a;
-    f32 outside = min_area;
-    for (u32 i = 0; i < count; ++i) {
-        const f32 sides[3] = {-area(a, b, i), -area(b, c, i), -area(c, a, i)};
-        for (const f32 side : sides) {
-            if (side > outside) {
-                outside = side;
-                d = i;
-            }
-        }
-    }
-    if (d == a) {
-        return 3;
-    }
-    chosen[3] = d;
-    return 4;
+        polygon.add(corner, previous, half_edge);
+        previous = half_edge;
+        half_edge = hull.half_edge_next[half_edge];
+    } while (half_edge != start);
+    polygon.vertices[0].in = static_cast<u16>(previous);
+    return lowest;
 }
 
-// rotation ve position, incident'in reference'a göre duruşu. flipped: reference, B'dir.
+// Bir köşesi direction boyunca limit'in altına inen yüzlerden normali direction'a en ters olanı, yoksa fallback.
+u32 find_lowest_face(const Hull& hull, const Vec3& direction, f32 limit, u32 fallback) {
+    u32 chosen = fallback;
+    f32 most_opposed = 2.0f;
+    for (u32 face = 0; face < hull.face_count; ++face) {
+        const f32 cosine = dot(get_lane(hull.normals, face), direction);
+        if (cosine >= most_opposed) {
+            continue;
+        }
+        const u32 start = hull.face_edge[face];
+        u32 half_edge = start;
+        do {
+            if (dot(direction, get_lane(hull.vertices, hull.half_edge_origin[half_edge])) <= limit) {
+                most_opposed = cosine;
+                chosen = face;
+                break;
+            }
+            half_edge = hull.half_edge_next[half_edge];
+        } while (half_edge != start);
+    }
+    return chosen;
+}
+
+// rotation ve position, incident'in reference'a göre duruşu. flipped: reference, B'dir. contact.separation, incident'in
+// yüze en yakın köşesinin uzaklığı olarak yazılmış gelir. must_touch: kırpma boş dönerse o köşe tek nokta olur.
 void build_face_contact(const Hull& reference, u32 face, const Hull& incident, const Mat3& rotation,
-                        const Vec3& position, bool flipped, HullContact& contact) {
+                        const Vec3& position, bool flipped, bool must_touch, HullContact& contact) {
     const Vec3 normal = get_lane(reference.normals, face);
     const Mat3 inverse = transpose(rotation);
     const Vec3 normal_in_incident = inverse * normal;
@@ -349,19 +337,18 @@ void build_face_contact(const Hull& reference, u32 face, const Hull& incident, c
     Polygon buffers[2];
     Polygon* polygon = &buffers[0];
     Polygon* clipped = &buffers[1];
-    const u32 incident_start = incident.face_edge[incident_face];
-    u32 half_edge = incident_start;
-    u32 previous = 0;
-    do {
-        polygon->add(rotation * get_lane(incident.vertices, incident.half_edge_origin[half_edge]) + position, previous,
-                     half_edge);
-        previous = half_edge;
-        half_edge = incident.half_edge_next[half_edge];
-    } while (half_edge != incident_start);
-    polygon->vertices[0].in = static_cast<u16>(previous);
+    LowestCorner lowest = load_face(incident, incident_face, rotation, position, normal, *polygon);
+    const f32 limit =
+        reference.offsets[face] + contact.separation + (must_touch ? height_rounding : depth_tolerance);
+    if (lowest.height > limit) {
+        // Köşeli taşta normali en ters olan yüz, en derin köşeye değmeyebilir. Onunla kırpma derin noktayı kaçırır.
+        incident_face = find_lowest_face(incident, normal_in_incident, limit - dot(normal, position), incident_face);
+        lowest = load_face(incident, incident_face, rotation, position, normal, *polygon);
+    }
+    const ClipVertex deepest = polygon->vertices[lowest.place];
 
     const u32 reference_start = reference.face_edge[face];
-    half_edge = reference_start;
+    u32 half_edge = reference_start;
     do {
         const Vec3 stored = get_lane(reference.edge_directions, half_edge / 2);
         const Vec3 direction = (half_edge & 1) != 0 ? -stored : stored;
@@ -383,10 +370,17 @@ void build_face_contact(const Hull& reference, u32 face, const Hull& incident, c
             ++count;
         }
     }
+    if (count == 0 && must_touch) {
+        polygon->vertices[0] = deepest;
+        separations[0] = lowest.height - reference.offsets[face];
+        count = 1;
+    }
 
     u32 chosen[4] = {};
     contact.normal = flipped ? -normal_in_incident : normal;
-    contact.point_count = choose_points(polygon->vertices, separations, count, normal, chosen);
+    const ClipVertex* vertices = polygon->vertices;
+    contact.point_count = choose_points([vertices](u32 i) -> const Vec3& { return vertices[i].position; }, separations,
+                                        count, normal, chosen);
     for (u32 i = 0; i < contact.point_count; ++i) {
         const ClipVertex& vertex = polygon->vertices[chosen[i]];
         const f32 separation = separations[chosen[i]];
@@ -449,6 +443,81 @@ HullSeparation find_separation_with(const Hull& a, const Hull& b, const Mat3& ro
     return result;
 }
 
+// Yüz ekseni, öbür gövdenin en derin köşesi yüzün üstündeyse hâlâ en yakın eksendir.
+bool rests_on_face(const HullContact& contact) {
+    for (u32 i = 0; i < contact.point_count; ++i) {
+        if (contact.points[i].separation <= contact.separation + depth_tolerance) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Kenar ekseni, iki kenar hâlâ karşı karşıyaysa ve en yakın noktaları uçlarına varmamışsa geçerlidir.
+bool edges_still_meet(const Hull& a, const Hull& b, const Mat3& rotation, const Vec3& position, const SatCache& cache,
+                      f32& separation) {
+    const Vec3 direction_a = get_lane(a.edge_directions, cache.a);
+    const Vec3 direction_b = rotation * get_lane(b.edge_directions, cache.b);
+    const Vec3 left_a = get_lane(a.edge_left, cache.a);
+    const Vec3 right_a = get_lane(a.edge_right, cache.a);
+    const Vec3 left_b = rotation * get_lane(b.edge_left, cache.b);
+    const Vec3 right_b = rotation * get_lane(b.edge_right, cache.b);
+    const f32 left_a_b = dot(left_a, direction_b);
+    const f32 right_a_b = dot(right_a, direction_b);
+    const f32 left_b_a = dot(left_b, direction_a);
+    const f32 right_b_a = dot(right_b, direction_a);
+    const Vec3 across = cross(direction_a, direction_b);
+    const f32 square = dot(across, across);
+    if (!(left_a_b * right_a_b < 0.0f && left_b_a * right_b_a < 0.0f && left_b_a * right_a_b < 0.0f &&
+          square > min_edge_sine_squared)) {
+        return false;
+    }
+    const Vec3 axis = edge_axis(a, cache.a, direction_b);
+    if (dot(axis, left_a) > near_face_cosine || dot(axis, right_a) > near_face_cosine ||
+        dot(axis, left_b) < -near_face_cosine || dot(axis, right_b) < -near_face_cosine) {
+        return false;
+    }
+    const Vec3 between =
+        rotation * get_lane(b.edge_points, cache.b) + position - get_lane(a.edge_points, cache.a);
+    const f32 cosine = dot(direction_a, direction_b);
+    const f32 along_b = dot(between, direction_b);
+    const f32 t_a = (dot(between, direction_a) - cosine * along_b) / square;
+    const f32 t_b = cosine * t_a - along_b;
+    separation = dot(axis, between);
+    return t_a >= 0.0f && t_a <= a.edge_lengths[cache.a] && t_b >= 0.0f && t_b <= b.edge_lengths[cache.b];
+}
+
+// Geçen hesabın değen ekseni hâlâ geçerliyse teması onunla kurar.
+bool touch_again(const Hull& a, const Hull& b, const Mat3& rotation, const Vec3& position, SatCache& cache,
+                 HullContact& contact) {
+    if (cache.axis == SatAxis::touching_edge) {
+        f32 separation = 0.0f;
+        if (!edges_still_meet(a, b, rotation, position, cache, separation) || separation < -max_cached_depth ||
+            separation > contact_margin) {
+            return false;
+        }
+        build_edge_contact(a, b, rotation, position, {separation, cache.a, cache.b}, contact);
+        return true;
+    }
+    const bool on_b = cache.axis == SatAxis::touching_b;
+    const SatCache face{on_b ? SatAxis::face_b : SatAxis::face_a, cache.a, cache.b};
+    contact.separation = cached_separation(a, b, rotation, position, face);
+    if (contact.separation > contact_margin) {
+        cache = face;
+        return true;
+    }
+    if (contact.separation < -max_cached_depth) {
+        return false;
+    }
+    if (on_b) {
+        const Mat3 inverse = transpose(rotation);
+        build_face_contact(b, cache.b, a, inverse, -(inverse * position), true, false, contact);
+    } else {
+        build_face_contact(a, cache.a, b, rotation, position, false, false, contact);
+    }
+    return rests_on_face(contact);
+}
+
 } // namespace
 
 HullSeparation find_separation(const Hull& a, const Hull& b, const Quat& rotation, const Vec3& position, f32 margin) {
@@ -458,7 +527,12 @@ HullSeparation find_separation(const Hull& a, const Hull& b, const Quat& rotatio
 HullContact collide_hulls(const Hull& a, const Hull& b, const Quat& rotation, const Vec3& position, SatCache& cache) {
     HullContact contact{};
     const Mat3 turned = mat3_from_quat(rotation);
-    if (cache.axis != SatAxis::none && cache.axis != SatAxis::reference_b) {
+    if (cache.axis >= SatAxis::touching_a) {
+        if (touch_again(a, b, turned, position, cache, contact)) {
+            return contact;
+        }
+        contact = {};
+    } else if (cache.axis != SatAxis::none && cache.axis != SatAxis::reference_b) {
         contact.separation = cached_separation(a, b, turned, position, cache);
         if (contact.separation > contact_margin) {
             return contact;
@@ -482,28 +556,151 @@ HullContact collide_hulls(const Hull& a, const Hull& b, const Quat& rotation, co
         return contact;
     }
 
-    const f32 bias = cache.axis == SatAxis::reference_b ? -face_preference : face_preference;
+    const bool was_on_b = cache.axis == SatAxis::reference_b || cache.axis == SatAxis::touching_b;
+    const f32 bias = was_on_b ? -face_preference : face_preference;
+    const bool keep_axis = a.edge_count * b.edge_count > cheap_edge_pairs;
+    const SatCache edge_cache{SatAxis::touching_edge, static_cast<u8>(found.edge.edge_a),
+                              static_cast<u8>(found.edge.edge_b)};
     const bool use_b = found.face_b.separation > found.face_a.separation + bias;
     const f32 face_separation = use_b ? found.face_b.separation : found.face_a.separation;
     cache = {};
     if (found.edge.separation > face_separation + edge_preference) {
         build_edge_contact(a, b, turned, position, found.edge, contact);
+        if (keep_axis) {
+            cache = edge_cache;
+        }
         return contact;
     }
 
-    contact.separation = face_separation;
-    if (use_b) {
+    if (keep_axis) {
+        cache = use_b ? SatCache{SatAxis::touching_b, 0, static_cast<u8>(found.face_b.face)}
+                      : SatCache{SatAxis::touching_a, static_cast<u8>(found.face_a.face), 0};
+    } else if (use_b) {
         cache.axis = SatAxis::reference_b;
-        const Mat3 inverse = transpose(turned);
-        build_face_contact(b, found.face_b.face, a, inverse, -(inverse * position), true, contact);
-    } else {
-        build_face_contact(a, found.face_a.face, b, turned, position, false, contact);
     }
-    // Yüzler yan yana kalıp kırpma boş dönebilir, oysa kenarlar birbirine değiyor olabilir.
-    if (contact.point_count == 0 && found.edge.separation > no_separation) {
+    const auto build_on = [&](bool on_b, bool must_touch) {
+        contact.separation = on_b ? found.face_b.separation : found.face_a.separation;
+        if (on_b) {
+            const Mat3 inverse = transpose(turned);
+            build_face_contact(b, found.face_b.face, a, inverse, -(inverse * position), true, must_touch, contact);
+        } else {
+            build_face_contact(a, found.face_a.face, b, turned, position, false, must_touch, contact);
+        }
+    };
+    build_on(use_b, false);
+    if (contact.point_count != 0) {
+        return contact;
+    }
+    // Kırpma, seçilen yüz en iyi eksen değilse (yeğleme payı) ya da cisimler ayrıkken boş döner. Yerine daha derin bir
+    // eksen konmaz: değmeyen cisimler santimetrelerce iç içe sayılırdı. Ayrık çift noktasız kalabilir.
+    const bool b_is_better = found.face_b.separation > found.face_a.separation;
+    const f32 best_face = b_is_better ? found.face_b.separation : found.face_a.separation;
+    if (found.edge.separation > best_face) {
         build_edge_contact(a, b, turned, position, found.edge, contact);
+    } else if (b_is_better != use_b || best_face <= 0.0f) {
+        build_on(b_is_better, best_face <= 0.0f);
     }
     return contact;
+}
+
+TriangleHullCollider::TriangleHullCollider(const Hull& hull, const Mat3& rotation, const Vec3& position)
+    : hull_(hull), rotation_(rotation), position_(position), triangle_{} {
+    const WideRotation wide_rotation = widen(rotation);
+    const Wide3 wide_position = splat3(position);
+    for (u32 i = 0; i < hull.vertex_count; i += 8) {
+        store_lanes(points_, i, turn(wide_rotation, load_lanes(hull.vertices, i)) + wide_position);
+    }
+    triangle_.vertex_count = 3;
+    triangle_.face_count = 1;
+    triangle_.edge_count = 3;
+    for (f32& offset : triangle_.offsets) {
+        offset = unused_face_offset;
+    }
+    for (u32 k = 0; k < 3; ++k) {
+        triangle_.half_edge_origin[2 * k] = static_cast<u8>(k);
+        triangle_.half_edge_origin[2 * k + 1] = static_cast<u8>((k + 1) % 3);
+        triangle_.half_edge_next[2 * k] = static_cast<u8>(2 * ((k + 1) % 3));
+    }
+}
+
+NormalUse TriangleHullCollider::collide(const TriangleView& triangle, u32 number, HullContact& contact) {
+    contact = {};
+    const f32 offset = dot(triangle.normal, triangle.corners[0]);
+    const FaceQuery face_a{project(points_, hull_.vertex_count, triangle.normal).lower - offset, 0};
+    contact.separation = face_a.separation;
+    if (face_a.separation > contact_margin) {
+        return NormalUse::own;
+    }
+
+    const Mat3 inverse = transpose(rotation_);
+    const Vec3 inverse_position = -(inverse * position_);
+    FramePoints corners;
+    for (u32 k = 0; k < 3; ++k) {
+        set_lane(corners.at, k, inverse * triangle.corners[k] + inverse_position);
+    }
+    const FaceQuery face_b = query_faces(hull_, corners, 3);
+    if (face_b.separation > contact_margin) {
+        contact.separation = face_b.separation;
+        return NormalUse::own;
+    }
+
+    set_lane(triangle_.normals, 0, triangle.normal);
+    triangle_.offsets[0] = offset;
+    for (u32 k = 0; k < 8; ++k) {
+        set_lane(triangle_.vertices, k, triangle.corners[k < 3 ? k : 0]);
+    }
+    for (u32 k = 0; k < 3; ++k) {
+        const Vec3 along = triangle.corners[(k + 1) % 3] - triangle.corners[k];
+        set_lane(triangle_.edge_points, k, triangle.corners[k]);
+        set_lane(triangle_.edge_directions, k, normalize(along));
+        set_lane(triangle_.edge_left, k, triangle.normal);
+        set_lane(triangle_.edge_right, k, -triangle.normal);
+        triangle_.edge_lengths[k] = length(along);
+    }
+    const EdgeQuery edge = query_edges(triangle_, hull_, rotation_, position_);
+    if (edge.separation > contact_margin) {
+        contact.separation = edge.separation;
+        return NormalUse::own;
+    }
+
+    const bool use_b = face_b.separation > face_a.separation + face_preference;
+    const f32 face_separation = use_b ? face_b.separation : face_a.separation;
+    bool use_edge = edge.separation > face_separation + edge_preference;
+    const auto edge_normal = [&] {
+        return edge_axis(triangle_, edge.edge_a, rotation_ * get_lane(hull_.edge_directions, edge.edge_b));
+    };
+    NormalUse use = NormalUse::own;
+    if (use_edge) {
+        use = check_normal(triangle, edge_normal());
+    } else if (use_b) {
+        use = check_normal(triangle, -(rotation_ * get_lane(hull_.normals, face_b.face)));
+    }
+
+    if (use == NormalUse::own) {
+        build_face_contact(triangle_, 0, hull_, rotation_, position_, false, false, contact);
+    } else {
+        if (!use_edge) {
+            contact.separation = face_separation;
+            const bool edge_is_better = edge.separation > face_separation;
+            build_face_contact(hull_, face_b.face, triangle_, inverse, inverse_position, true,
+                               !edge_is_better && face_separation <= 0.0f, contact);
+            if (contact.point_count == 0 && edge_is_better) {
+                use = check_normal(triangle, edge_normal());
+                use_edge = use != NormalUse::own;
+            }
+        }
+        if (use_edge) {
+            build_edge_contact(triangle_, hull_, rotation_, position_, edge, contact);
+        }
+    }
+    // Gövdenin kendi köşesi hangi üçgene değerse değsin aynı noktadır, kalanlar üçgene özgüdür.
+    constexpr u32 own_labels = clip_label | (clip_label << label_bits) | id_flipped | id_edges;
+    for (u32 i = 0; i < contact.point_count; ++i) {
+        if ((contact.points[i].id & own_labels) != 0) {
+            contact.points[i].id ^= (number + 1) * 0x9E3779B1u;
+        }
+    }
+    return use;
 }
 
 } // namespace wimble::physics

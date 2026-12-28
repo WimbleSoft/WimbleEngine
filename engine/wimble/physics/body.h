@@ -62,6 +62,7 @@ struct RoundShape {
 struct alignas(64) Shape {
     union {
         const Hull* hull; // type hull ise
+        const TriangleMesh* mesh; // type mesh ise
         RoundShape round; // değilse
     };
     Vec3 offset; // kayıttaki konuma göre
