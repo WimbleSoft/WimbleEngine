@@ -84,10 +84,10 @@ struct SinCos { f32 sin, cos; };  SinCos sin_cos(f32 radians);  f32 atan2_approx
 template <class W> struct Vec3W { W x, y, z; };   // çözücü çekirdekleri W üzerinden şablondur
 ```
 
-- [ ] `simd_ref_matches_native`: 100.000 rastgele girdi (sıfır, eksi sıfır, sonsuz, NaN, denormal dahil), her işlemde `memcmp` ile aynı bit. NaN sonuçlarında yalnızca NaN olması aranır. `min` ve `max`, AVX kuralı: karşılaştırma yanlışsa ikinci girdi.
-- [ ] `simd_transpose_round_trip`; `fma` tek yuvarlamalı (skaler karşılığı `std::fma`).
-- [ ] `sin_cos_accuracy`: [-2π, 2π] içinde hata en çok 1e-6. `atan2_approx`: en çok 1e-5 radyan.
-- [ ] `quat_integrate_stays_unit`: 10.000 döndürmeden sonra uzunluk 1 ± 1e-5. `mat3_from_quat` ortonormal, 1e-6.
+- [x] `simd_ref_matches_native`: 100.000 rastgele girdi (sıfır, eksi sıfır, sonsuz, NaN, denormal dahil), her işlemde `memcmp` ile aynı bit. NaN sonuçlarında yalnızca NaN olması aranır. `min` ve `max`, AVX kuralı: karşılaştırma yanlışsa ikinci girdi.
+- [x] `simd_transpose_round_trip`; `fma` tek yuvarlamalı (skaler karşılığı `std::fma`).
+- [x] `sin_cos_accuracy`: [-2π, 2π] içinde hata en çok 1e-6. `atan2_approx`: en çok 1e-5 radyan.
+- [x] `quat_integrate_stays_unit`: 10.000 döndürmeden sonra uzunluk 1 ± 1e-5. `mat3_from_quat` ortonormal, 1e-6.
 - [ ] Bütün preset'ler derlenir, var olan testler ve kalabalık özetleri değişmeden geçer.
 
 ### Görev 2: Cisimler, kutular, çift arama, temas (adım 2'nin ilk yarısı)

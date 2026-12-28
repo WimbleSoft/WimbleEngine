@@ -1,0 +1,92 @@
+#pragma once
+
+#include "wimble/core/types.h"
+
+#include <cmath>
+
+namespace wimble {
+
+struct Vec3 {
+    f32 x;
+    f32 y;
+    f32 z;
+};
+
+[[nodiscard]] inline Vec3 operator+(const Vec3& a, const Vec3& b) {
+    return {a.x + b.x, a.y + b.y, a.z + b.z};
+}
+[[nodiscard]] inline Vec3 operator-(const Vec3& a, const Vec3& b) {
+    return {a.x - b.x, a.y - b.y, a.z - b.z};
+}
+[[nodiscard]] inline Vec3 operator-(const Vec3& a) {
+    return {-a.x, -a.y, -a.z};
+}
+[[nodiscard]] inline Vec3 operator*(const Vec3& a, f32 scale) {
+    return {a.x * scale, a.y * scale, a.z * scale};
+}
+[[nodiscard]] inline f32 dot(const Vec3& a, const Vec3& b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+[[nodiscard]] inline Vec3 cross(const Vec3& a, const Vec3& b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+[[nodiscard]] inline f32 length(const Vec3& a) {
+    return std::sqrt(dot(a, a));
+}
+// Sıfır vektörün sonucu sıfırdır.
+[[nodiscard]] inline Vec3 normalize(const Vec3& a) {
+    const f32 size = length(a);
+    if (!(size > 0.0f)) {
+        return {0.0f, 0.0f, 0.0f};
+    }
+    return {a.x / size, a.y / size, a.z / size};
+}
+
+// Dünya konumu. Hesaplar iki konumun farkıyla, 32 bitte yapılır.
+struct DVec3 {
+    f64 x;
+    f64 y;
+    f64 z;
+};
+
+[[nodiscard]] inline DVec3 operator+(const DVec3& a, const Vec3& b) {
+    return {a.x + static_cast<f64>(b.x), a.y + static_cast<f64>(b.y), a.z + static_cast<f64>(b.z)};
+}
+[[nodiscard]] inline DVec3 operator-(const DVec3& a, const DVec3& b) {
+    return {a.x - b.x, a.y - b.y, a.z - b.z};
+}
+[[nodiscard]] inline Vec3 to_vec3(const DVec3& a) {
+    return {static_cast<f32>(a.x), static_cast<f32>(a.y), static_cast<f32>(a.z)};
+}
+
+// Sekiz vektör yan yana. W, core/simd.h'deki f32x8 ya da f32x8_ref.
+template <class W>
+struct Vec3W {
+    W x;
+    W y;
+    W z;
+};
+
+template <class W>
+[[nodiscard]] Vec3W<W> operator+(const Vec3W<W>& a, const Vec3W<W>& b) {
+    return {a.x + b.x, a.y + b.y, a.z + b.z};
+}
+template <class W>
+[[nodiscard]] Vec3W<W> operator-(const Vec3W<W>& a, const Vec3W<W>& b) {
+    return {a.x - b.x, a.y - b.y, a.z - b.z};
+}
+template <class W>
+[[nodiscard]] Vec3W<W> operator*(const Vec3W<W>& a, const W& scale) {
+    return {a.x * scale, a.y * scale, a.z * scale};
+}
+// dot ve cross FMA kullanır: son bitleri Vec3'ünkünden ayrılabilir.
+template <class W>
+[[nodiscard]] W dot(const Vec3W<W>& a, const Vec3W<W>& b) {
+    return fma(a.z, b.z, fma(a.y, b.y, a.x * b.x));
+}
+template <class W>
+[[nodiscard]] Vec3W<W> cross(const Vec3W<W>& a, const Vec3W<W>& b) {
+    return {fnma(a.z, b.y, a.y * b.z), fnma(a.x, b.z, a.z * b.x), fnma(a.y, b.x, a.x * b.y)};
+}
+
+} // namespace wimble

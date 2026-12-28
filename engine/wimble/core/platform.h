@@ -1,5 +1,6 @@
 #pragma once
 
+#include "wimble/core/config.h"
 #include "wimble/core/types.h"
 
 #include <atomic>
@@ -78,6 +79,18 @@ struct CpuTopology {
 };
 
 [[nodiscard]] CpuTopology query_cpu_topology();
+
+#if defined(WIMBLE_X64)
+
+struct CpuFeatures {
+    bool avx2;
+    bool fma;
+    bool ymm_enabled; // işletim sistemi YMM yazmaçlarını thread değişiminde saklıyor
+};
+
+[[nodiscard]] CpuFeatures query_cpu_features();
+
+#endif
 
 // --- Süreç ---
 

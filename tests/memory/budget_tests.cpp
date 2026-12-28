@@ -131,6 +131,11 @@ TEST_CASE(budget_names_follow_the_tag_order) {
     test::require_child_stops("child_check_memory_fails", "tag=ecs");
 }
 
+TEST_CASE(budget_physics_limits) {
+    REQUIRE_EQ(memory_usage(MemoryTag::physics).limit, 64 * mib);
+    REQUIRE_EQ(memory_usage(MemoryTag::physics_geometry).limit, 128 * mib);
+}
+
 #if defined(WIMBLE_ASSERTS)
 
 CHILD_CASE(child_budget_returns_too_much) {

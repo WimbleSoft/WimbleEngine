@@ -10,6 +10,8 @@
 // windows.h'den sonra gelmeli.
 #include <psapi.h>
 
+#include <intrin.h>
+
 #pragma comment(lib, "Synchronization.lib")
 
 namespace wimble::platform {
@@ -198,6 +200,28 @@ CpuTopology query_cpu_topology() {
     add_group(~u64{0}, 0);
     return topology;
 }
+
+#if defined(WIMBLE_X64)
+
+CpuFeatures query_cpu_features() {
+    CpuFeatures features{};
+    int registers[4] = {}; // eax, ebx, ecx, edx
+    __cpuid(registers, 0);
+    if (registers[0] < 7) {
+        return features;
+    }
+    __cpuid(registers, 1);
+    const u32 leaf1_ecx = static_cast<u32>(registers[2]);
+    features.fma = (leaf1_ecx & (1u << 12)) != 0;
+    // OSXSAVE biti yokken _xgetbv geçersiz komuttur. XCR0'da 1. bit XMM, 2. bit YMM.
+    const bool osxsave = (leaf1_ecx & (1u << 27)) != 0;
+    features.ymm_enabled = osxsave && (_xgetbv(0) & 6) == 6;
+    __cpuidex(registers, 7, 0);
+    features.avx2 = (static_cast<u32>(registers[1]) & (1u << 5)) != 0;
+    return features;
+}
+
+#endif
 
 u64 process_private_bytes() {
     PROCESS_MEMORY_COUNTERS_EX counters{};
