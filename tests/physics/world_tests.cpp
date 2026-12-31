@@ -19,7 +19,7 @@
 using namespace wimble;
 using namespace wimble::physics;
 
-// --- Kimlikler ve sınırlar ---
+// --- Ids and limits ---
 
 TEST_CASE(physics_body_keeps_its_state) {
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
@@ -47,7 +47,7 @@ TEST_CASE(previous_state_is_one_step_behind) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 2});
     World world;
     world.init(test::small_world());
-    // Kökü ağırlık merkezinde olmayan gövde: iki durum da kökü vermeli.
+    // A body whose origin is not at its center of mass: both states must give the origin.
     ShapeDesc shape;
     shape.hull = &box;
     shape.offset = {1.0f, 0.0f, 0.0f};
@@ -69,7 +69,7 @@ TEST_CASE(previous_state_is_one_step_behind) {
     };
     const BodyId first = world.create_body(desc);
     require_same(world.previous_state(first), world.state(first));
-    // Üç kopyanın her biri en az bir kez öncekidir.
+    // Each of the three copies is the previous one at least once.
     for (u32 i = 0; i < 4; ++i) {
         const BodyState before = world.state(first);
         world.step(*jobs);
@@ -77,7 +77,7 @@ TEST_CASE(previous_state_is_one_step_behind) {
         REQUIRE_LT(world.state(first).position.y, before.position.y);
     }
 
-    // Silinen gövdenin yerine doğan, onun geçmişini görmez.
+    // One created in the place of a removed body does not see its history.
     world.destroy_body(first);
     desc.position = {-5.0, 20.0, 0.0};
     const BodyId second = world.create_body(desc);
@@ -148,19 +148,19 @@ TEST_CASE(default_world_fits_the_budget) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 2});
     World world;
     WorldDesc desc;
-    desc.has_tiles = true; // yuvaların kayıtları da sığmalı
+    desc.has_tiles = true; // the records of the slots must fit too
     world.init(desc);
     test::add_body(world, box, BodyType::dynamic, {0.0, 0.0, 0.0});
     world.step(*jobs);
     REQUIRE_LE(memory_usage(MemoryTag::physics).peak, 64 * mib);
-    // Aynı nesne yeniden kurulabilir.
+    // The same object can be initialized again.
     world.destroy();
     REQUIRE_EQ(memory_usage(MemoryTag::physics).current, 0u);
     world.init(test::small_world());
     REQUIRE(!world.is_valid({0, 1}));
 }
 
-// --- Bozuk tanımlar ---
+// --- Broken descriptions ---
 
 namespace {
 
@@ -310,7 +310,7 @@ TEST_CASE(bad_shape_checks) {
     test::require_child_stops("child_physics_moves_a_fixed_body", "cannot have a velocity");
 }
 
-// --- Kütle ---
+// --- Mass ---
 
 namespace {
 
@@ -328,7 +328,7 @@ TEST_CASE(mass_of_round_shapes) {
     require_close(ball.mass, 523.598776, 1e-5);
     require_close(ball.inertia.cx.x, 52.3598776, 1e-5);
 
-    // Kapsül, ince dilimlerin toplamıyla karşılaştırılır.
+    // The capsule is compared with a sum of thin slices.
     ShapeDesc capsule;
     capsule.type = ShapeType::capsule;
     capsule.radius = 0.3f;
@@ -357,7 +357,7 @@ TEST_CASE(mass_of_round_shapes) {
 }
 
 TEST_CASE(mass_of_compound_body) {
-    // Uç uca iki küp, tek uzun kutuyla aynıdır. İkinci küp 90 derece dönük.
+    // Two cubes end to end are the same as one long box. The second cube is turned by 90 degrees.
     const Hull cube = make_box({0.5f, 0.5f, 0.5f});
     const Hull bar = make_box({1.0f, 0.5f, 0.5f});
     ShapeDesc cubes[2];
@@ -404,19 +404,19 @@ TEST_CASE(dynamic_body_turns_about_its_center_of_mass) {
     for (u32 i = 0; i < 30; ++i) {
         world.step(*jobs);
     }
-    // Ağırlık merkezi (1, 0, 0) yerinde kalır, kök onun çevresinde döner.
+    // The center of mass (1, 0, 0) stays in place, the origin turns around it.
     const BodyState state = world.state(turning);
     const DVec3 center = state.position + rotate(state.rotation, {1.0f, 0.0f, 0.0f});
     REQUIRE_LE(std::abs(center.x - 1.0), 1e-5);
     REQUIRE_LE(std::abs(center.y), 1e-5);
     REQUIRE_GT(std::abs(state.position.y), 0.5);
-    // Kinematik gövde köküne göre döner. Kendi şekilleri birbirine değmez.
+    // A kinematic body turns around its origin. Its own shapes do not touch each other.
     REQUIRE_EQ(world.state(driven).position.x, 0.0);
     REQUIRE_EQ(world.state(driven).position.y, 10.0);
     REQUIRE_EQ(world.stats().pairs, 0u);
 }
 
-// --- Hareket ---
+// --- Motion ---
 
 namespace {
 
@@ -432,7 +432,7 @@ void require_free_fall(const DVec3& start) {
     for (u32 i = 0; i < 120; ++i) {
         world.step(*jobs);
     }
-    // Hız önce, konum sonra ilerler: n alt adımda g h^2 n (n + 1) / 2.
+    // The velocity advances first, then the position: in n substeps g h^2 n (n + 1) / 2.
     const f64 h = 1.0 / 240.0;
     const f64 fallen = 9.81 * h * h * 480.0 * 481.0 / 2.0;
     const BodyState state = world.state(falling);
@@ -466,7 +466,7 @@ TEST_CASE(physics_speed_is_limited) {
     REQUIRE_LE(std::abs(length(world.state(id).rotation) - 1.0f), 1e-5f);
 }
 
-// --- Çiftler ve temas ---
+// --- Pairs and contacts ---
 
 namespace {
 
@@ -482,11 +482,11 @@ TEST_CASE(world_finds_and_drops_contacts) {
     const Hull ground = make_box({10.0f, 0.5f, 10.0f});
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
     test::JobScope jobs(JobSystemDesc{.worker_count = 2});
-    // Uzakta da aynı: kutular dışarı yuvarlanır, temas 32 bitlik farkla hesaplanır.
+    // The same far away: the boxes are rounded outward, the contact is computed from a 32-bit difference.
     for (const f64 far_x : {0.0, 100'000.0}) {
         World world;
         world.init(weightless_world());
-        // İki sabit gövde birbiriyle eşleşmez.
+        // Two static bodies are not paired with each other.
         test::add_body(world, ground, BodyType::fixed, {far_x, 0.0, 0.0});
         test::add_body(world, ground, BodyType::fixed, {far_x, -0.5, 0.0});
         const BodyId id = test::add_body(world, box, BodyType::dynamic, {far_x, 1.015, 0.0});
@@ -500,7 +500,7 @@ TEST_CASE(world_finds_and_drops_contacts) {
         REQUIRE_EQ(world.stats().new_pairs, 0u);
         REQUIRE_EQ(world.stats().reused_manifolds, 1u);
 
-        // Uzaklaşınca çift silinir, dönünce yeniden kurulur.
+        // When they move apart the pair is removed, when they return it is set up again.
         world.set_velocity(id, {0.0f, 6.0f, 0.0f}, {});
         u32 ended = 0;
         for (u32 i = 0; i < 20; ++i) {
@@ -526,7 +526,7 @@ TEST_CASE(world_finds_and_drops_contacts) {
 }
 
 TEST_CASE(late_fixed_body_meets_resting_body) {
-    // Yeni sabit gövde, kutusundan çıkmayan cisimle de eşleşmeli.
+    // A new static body must be paired also with a body that does not leave its box.
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
     World world;
@@ -543,7 +543,7 @@ TEST_CASE(late_fixed_body_meets_resting_body) {
 }
 
 TEST_CASE(boxes_that_meet_at_a_corner_make_no_pair) {
-    // Kürelerin büyütülmüş kutuları örtüşür, kendileri yarım metre uzaktadır.
+    // The enlarged boxes of the spheres overlap, the spheres themselves are half a meter apart.
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
     World world;
     world.init(weightless_world());
@@ -551,7 +551,7 @@ TEST_CASE(boxes_that_meet_at_a_corner_make_no_pair) {
     const BodyId id = test::add_round(world, 0.5f, 0.0f, BodyType::dynamic, {0.9, 0.9, 0.9});
     world.step(*jobs);
     REQUIRE_EQ(world.stats().pairs, 0u);
-    // Yaklaşınca çift yine kurulur.
+    // When they come closer the pair is still set up.
     world.set_velocity(id, {-1.0f, -1.0f, -1.0f}, {});
     u32 touched = 0;
     for (u32 i = 0; i < 30; ++i) {
@@ -561,14 +561,14 @@ TEST_CASE(boxes_that_meet_at_a_corner_make_no_pair) {
     REQUIRE_GT(touched, 0u);
 }
 
-// Kaba kuvvet: adımın başında değen her iki şeklin o adımda çifti vardır.
+// Brute force: every two shapes that touch at the start of the step have a pair in that step.
 TEST_CASE(every_touching_pair_is_found) {
     Arena arena;
     REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 1 * mib}));
     std::mt19937 random(43);
     std::vector<Vec3> cloud;
     for (u32 i = 0; i < 16; ++i) {
-        // Kök taşın dışında: kutunun ortası gövdenin çevresinde döner.
+        // The origin is outside the stone: the middle of the box turns around the body.
         cloud.push_back(test::random_vec3(random) * 0.35f + Vec3{0.6f, 0.2f, 0.0f});
     }
     const Hull* const stone = cook_hull(arena, cloud.data(), 16);
@@ -654,7 +654,7 @@ TEST_CASE(every_touching_pair_is_found) {
 }
 
 TEST_CASE(dropped_pairs_come_back) {
-    // Birbirine giren dört cisim altı çift ister, dört yer var.
+    // Four bodies inside each other want six pairs, there is space for four.
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
     test::JobScope jobs(JobSystemDesc{.worker_count = 2});
     WorldDesc desc = weightless_world();
@@ -698,7 +698,7 @@ TEST_CASE(fixed_pairs_come_first_when_full) {
 
 namespace {
 
-// Gövdenin zeminle, çözücüde yeri olan bir teması var mı.
+// Does the body have a contact with the ground that has space in the solver.
 bool is_solved_with(const World& world, BodyId body, BodyId floor) {
     const ContactSet& contacts = world.contacts();
     for (u32 i = 0; i < contacts.live_count(); ++i) {
@@ -712,7 +712,7 @@ bool is_solved_with(const World& world, BodyId body, BodyId floor) {
     return false;
 }
 
-// Yüksekte iç içe geçmiş kutular desc'in sınırını doldurduktan sonra zemine bir kutu konur.
+// After overlapping boxes high up have filled the limit of desc, a box is put on the ground.
 void require_floor_holds(const WorldDesc& desc, u32 crowd) {
     const Hull ground = make_box({10.0f, 0.5f, 10.0f});
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
@@ -723,12 +723,12 @@ void require_floor_holds(const WorldDesc& desc, u32 crowd) {
     for (u32 i = 0; i < crowd; ++i) {
         test::add_body(world, box, BodyType::dynamic, {i * 0.005, 500.0, 0.0});
     }
-    // Tek adım: iç içe kutular birkaç adımda birbirinden uzaklaşır ve yer açılır.
+    // A single step: overlapping boxes move apart in a few steps and make room.
     world.step(*jobs);
     REQUIRE_GT(world.stats().dropped_pairs + world.stats().dropped_manifolds, 0u);
     const BodyId late = test::add_body(world, box, BodyType::dynamic, {0.0, 0.5, 0.0});
     REQUIRE(world.is_valid(late));
-    // Tutulmayan kutu 0,49'un altına üç adımda düşer, yavaş derlemede yarısı yeter.
+    // A box that is not held falls below 0.49 in three steps, in a slow build half of that is enough.
     constexpr u32 steps = test::slow_divisor == 1 ? 60 : 30;
     for (u32 i = 0; i < steps; ++i) {
         world.step(*jobs);
@@ -740,21 +740,22 @@ void require_floor_holds(const WorldDesc& desc, u32 crowd) {
 } // namespace
 
 TEST_CASE(full_pair_pool_keeps_the_floor) {
-    // 15 cismin 105 çifti var.
+    // 15 bodies have 105 pairs.
     WorldDesc desc = test::small_world();
     desc.max_pairs = 100;
     require_floor_holds(desc, 15);
 }
 
 TEST_CASE(full_surface_pool_keeps_the_floor) {
-    // Çiftlerin hepsine yer var, 105 yüzeyin 80'ine.
+    // There is space for all pairs, but for only 80 of the 105 surfaces.
     WorldDesc desc = test::small_world();
     desc.max_manifolds = 80;
     require_floor_holds(desc, 15);
 }
 
 TEST_CASE(separated_pairs_return_their_surfaces) {
-    // 40 yerlik havuz: kutu zemine değip ayrıldıkça yüzeyini geri vermese birkaç turda dolardı.
+    // A pool with 40 places: if the box did not give its surface back each time it touches the ground and leaves, it
+    // would be full in a few rounds.
     const Hull ground = make_box({10.0f, 0.5f, 10.0f});
     const Hull box = make_box({0.1f, 0.1f, 0.1f});
     test::JobScope jobs(JobSystemDesc{.worker_count = 2});
@@ -772,12 +773,12 @@ TEST_CASE(separated_pairs_return_their_surfaces) {
             for (const BodyId id : boxes) {
                 world.set_velocity(id, {0.0f, speed, 0.0f}, {});
             }
-            // 2,5 cm'lik adım: ikinci adımda ayrılır, çift ise durur.
+            // Steps of 2.5 cm: it separates in the second step, but the pair stays.
             for (u32 i = 0; i < 3; ++i) {
                 world.step(*jobs);
                 REQUIRE_EQ(world.stats().dropped_manifolds, 0u);
             }
-            // İnerken son adım zemine 2,5 cm'den başlar, temas ancak sonraki turda kurulur.
+            // On the way down the last step starts 2.5 cm from the ground, the contact is made only in the next round.
             if (speed >= 0.0f) {
                 REQUIRE_EQ(world.contacts().available_manifolds(), speed > 0.0f ? 40u : 10u);
             }
@@ -786,13 +787,13 @@ TEST_CASE(separated_pairs_return_their_surfaces) {
 }
 
 TEST_CASE(full_solver_keeps_the_floor) {
-    // 40 cismin 780 yüzeyi var, 41 cisimlik çözücü en çok 592'sini alır.
+    // 40 bodies have 780 surfaces, a solver for 41 bodies takes at most 592 of them.
     WorldDesc desc = test::small_world();
     desc.max_awake = 41;
     require_floor_holds(desc, 40);
 }
 
-// --- Aynılık ve bellek ---
+// --- Sameness and memory ---
 
 namespace {
 
@@ -804,7 +805,8 @@ u64 mix_bytes(u64 hash, const void* data, usize bytes) {
     return hash;
 }
 
-// Numaralar ve noktalar da aynı olmalı: hareketi ancak sonraki adımlarda değiştiren bir fark burada hemen görünür.
+// The numbers and points must be the same too: a difference that would change the motion only in later steps shows up
+// here at once.
 u64 contact_hash(const ContactSet& contacts) {
     u64 hash = 0xCBF29CE484222325;
     for (u32 i = 0; i < contacts.end(); ++i) {
@@ -823,12 +825,12 @@ u64 contact_hash(const ContactSet& contacts) {
     return hash;
 }
 
-// Yavaş derlemelerde daha az cisim, aynı sıklıkta, ve daha az adım.
+// In slow builds fewer bodies at the same density, and fewer steps.
 constexpr u32 swarm_size = test::slow_divisor == 1 ? 300 : 90;
 constexpr f32 swarm_spread = test::slow_divisor == 1 ? 4.0f : 2.7f;
 constexpr u32 swarm_steps = test::slow_divisor == 1 ? 40 : 24;
 
-// Havada dönen, birbirinin içinden geçen kutular ve bir zemin.
+// Boxes turning in the air and passing through each other, and a floor.
 struct Swarm {
     Swarm() {
         std::mt19937 random(41);
@@ -874,7 +876,7 @@ SwarmResult run_swarm(const Swarm& swarm, u32 worker_count, const WorldDesc& des
     SwarmResult result{0, 0, 0, 0, 0};
     for (u32 i = 0; i < swarm_steps; ++i) {
         if (i == swarm_steps / 2) {
-            // Aradan silinen ve eklenen cisimler numaraları karıştırır.
+            // Bodies removed and added in between mix up the numbers.
             for (u32 index = 10; index < 40; ++index) {
                 world.destroy_body({index, 1});
             }
@@ -929,8 +931,9 @@ TEST_CASE(physics_same_hash_when_surfaces_overflow) {
 }
 
 TEST_CASE(physics_same_contacts_when_everything_touches_at_once) {
-    // 100 cismin 4.950 yüzeyi, 101 cisimlik dünyanın yaklaşık 3.000 yerlik ara belleğine sığmaz. İkinci dünyada yüzey
-    // havuzu da dolar. Yavaş derlemede küre: yüzey sayısı aynı, hesabı ve çözümü çok daha kısa.
+    // The 4,950 surfaces of 100 bodies do not fit in the buffer of about 3,000 places of a world for 101 bodies. In the
+    // second world the surface pool fills up too. In a slow build spheres: the number of surfaces is the same,
+    // computing and solving them is much shorter.
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
     const u32 skipped_workers = test::slow_divisor == 1 ? 0 : 2;
     const u32 steps = test::slow_divisor == 1 ? 3 : 2;
@@ -972,7 +975,7 @@ TEST_CASE(physics_same_contacts_when_everything_touches_at_once) {
 }
 
 TEST_CASE(physics_same_contacts_when_the_new_pair_list_overflows) {
-    // 120 cismin 7.140 çifti, 100 çiftlik dünyanın 4.224 yerlik geçici listesine de sığmaz.
+    // The 7,140 pairs of 120 bodies do not even fit in the temporary list of 4,224 places of a world for 100 pairs.
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
     WorldDesc desc = weightless_world();
     desc.max_pairs = 100;
@@ -998,10 +1001,10 @@ TEST_CASE(physics_same_contacts_when_the_new_pair_list_overflows) {
     }
 }
 
-// 92 cismin 4.186 çifti 66 öbeklik listeye tek worker'da sığar. Son arama parçası tek başına bir worker'a düşünce 67
-// öbek gerekir ve liste taşar: bekleyenler yine aynı olmalı.
+// The 4,186 pairs of 92 bodies fit in a list of 66 blocks with one worker. When the last search part falls to a worker
+// alone 67 blocks are needed and the list overflows: the ones waiting must still be the same.
 TEST_CASE(physics_same_steps_when_only_many_workers_overflow) {
-    // Parçaların dağılımı zamanlamaya bağlı, birkaç kez denenir.
+    // The distribution of the parts depends on timing, it is tried several times.
     constexpr u32 rounds = test::slow_divisor == 1 ? 4 : 2;
     WorldDesc desc = weightless_world();
     desc.max_pairs = 100;

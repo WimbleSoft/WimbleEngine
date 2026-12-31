@@ -14,7 +14,7 @@ namespace {
 constexpr u32 empty_slot = 0xFFFFFFFF;
 constexpr usize storage_reserve_bytes = 256 * mib;
 
-// Süreçte son kurulan dünyanın numarası.
+// Number of the last world created in the process.
 constinit std::atomic<u64> g_last_world_id{0};
 
 void write_component(const Archetype& archetype, u32 chunk, u32 row, const ComponentValue& value) {
@@ -24,7 +24,7 @@ void write_component(const Archetype& archetype, u32 chunk, u32 row, const Compo
     }
     u8* const target = archetype.chunks[chunk] + archetype.offsets[value.component] + row * size;
     if (value.data != nullptr) {
-        // Değer, bileşenin kendisine referans olabilir.
+        // The value can be a reference to the component itself.
         std::memmove(target, value.data, size);
     } else {
         std::memset(target, 0, size);
@@ -79,7 +79,7 @@ void World::destroy() {
     storage_.destroy();
 }
 
-// --- Yapısal değişiklik ---
+// --- Structural change ---
 
 Entity World::create(const ComponentValue* values, u32 count) {
     check_unlocked("entity created");
@@ -129,7 +129,7 @@ void World::remove_component(Entity entity, u32 component) {
 }
 
 void World::move_entity(Entity entity, Archetype& target, const ComponentValue* added) {
-    // Kopya: append_row kaydı yeni yere çevirir.
+    // A copy: append_row turns the record to the new place.
     const EntityRecord from = record_of(entity);
     Archetype& source = *archetypes_[from.archetype];
     const RowPosition to = append_row(target, entity);
@@ -144,7 +144,7 @@ void World::move_entity(Entity entity, Archetype& target, const ComponentValue* 
                         size);
         }
     }
-    // Eski satır silinmeden önce: değer, eski satırdaki bir bileşenin içine referans olabilir.
+    // Before the old row is removed: the value can be a reference into a component in the old row.
     if (added != nullptr) {
         write_component(target, to.chunk, to.row, *added);
     }
@@ -167,7 +167,7 @@ World::RowPosition World::append_row(Archetype& archetype, Entity entity) {
     return {chunk, row};
 }
 
-// Silinen entity'nin tablodaki kaydına dokunmaz.
+// Does not touch the removed entity's record in the table.
 void World::remove_row(Archetype& archetype, RowPosition position) {
     const u32 last_chunk = static_cast<u32>(archetype.chunks.size() - 1);
     const u32 last_row = archetype.rows_in_chunk(last_chunk) - 1;
@@ -190,7 +190,7 @@ void World::remove_row(Archetype& archetype, RowPosition position) {
     }
 }
 
-// --- Archetype ve sorgu ---
+// --- Archetype and query ---
 
 Archetype& World::find_or_create_archetype(const ComponentMask& mask) {
     u32 slot = static_cast<u32>(mask.hash()) & table_mask_;

@@ -2,34 +2,35 @@
 
 #include "wimble/core/types.h"
 
-// Ölçülerek seçilen sabitler, birlikte denensinler diye tek yerde.
+// Constants chosen by measuring, in one place so they can be tried together.
 namespace wimble::physics::tuning {
 
-// --- Sertlik ---
+// --- Stiffness ---
 
-// Alt adım başına tek yinelemede, yavaş sallanan yığının sönmesi kabaca (2 pi hertz h)^2 < 2 ister: 240 Hz alt adımda
-// 54 Hz. 40 Hz'te pay iki kattır. Yüksek yığın 50 Hz'te kaymaya başlar.
-inline constexpr f32 contact_hertz_ratio = 1.0f / 6.0f; // alt adım hızının katı
+// With a single iteration per substep, damping a slowly swaying pile needs roughly (2 pi hertz h)^2 < 2: 54 Hz at 240
+// Hz substeps. At 40 Hz the margin is twofold. A high pile starts to slide at 50 Hz.
+inline constexpr f32 contact_hertz_ratio = 1.0f / 6.0f; // times the substep rate
 inline constexpr f32 contact_damping = 10.0f;
-// Ağır yükün altındaki hafif cisim F / (m w^2) kadar gömülür. deep_contact'ten derinde temas, deep_hertz_ratio'nun
-// verdiği frekans kadar dik sertleşir. Duran yığın o derinliğe inmez, kararlılığı değişmez.
+// A light body under a heavy load sinks by F / (m w^2). Deeper than deep_contact the contact gets as steep as the
+// frequency given by deep_hertz_ratio. A resting pile does not go that deep, so its stability does not change.
 inline constexpr f32 deep_contact = 0.005f; // m
-inline constexpr f32 deep_hertz_ratio = 0.25f; // alt adım hızının katı
-inline constexpr f32 max_deep_stiffening = 2.0f; // temasınkinin katı
+inline constexpr f32 deep_hertz_ratio = 0.25f; // times the substep rate
+inline constexpr f32 max_deep_stiffening = 2.0f; // times that of the contact
 inline constexpr f32 joint_hertz_ratio = 0.25f;
 inline constexpr f32 joint_damping = 2.0f;
-// Oranlardan çıkan temas ve eklem frekansları bu aralıkta tutulur.
+// The contact and joint frequencies that come out of the ratios are kept in this range.
 inline constexpr f32 min_hertz = 30.0f;
 inline constexpr f32 max_hertz = 60.0f;
 
-// --- Değme anının tahmini ---
+// --- Predicting the moment of touching ---
 
-// Adımın sonunda bundan az iç içe girecek çift önceden kurulmaz: ucuzlatır ve hızlı cisim, kenarını birkaç milimetre
-// sıyırdığı cisme kafadan çarpmış sayılmaz. Sonraki adım onu en yakın yöne iter.
+// A pair that will overlap by less than this at the end of the step is not set up ahead: this is cheaper, and a fast
+// body does not count as having hit head-on a body whose edge it grazed by a few millimeters. The next step pushes it
+// in the nearest direction.
 inline constexpr f32 unpredicted_depth = 0.01f; // m
-// Hızlı cismin, değen yüzeye bu adımda varabilecek noktalarına en çok bu uzaklıkta bakılır.
+// For the points of a fast body that can reach a touching surface in this step, at most this distance is looked at.
 inline constexpr f32 max_point_reach = 0.08f; // m
-// Tek noktada çaprazlaşan iki kenarın yüzeyi, başka köşe inmeden yenilenir. reuse_motion'ın katı.
+// A surface of two edges crossing at a single point is renewed before another corner comes down. Times reuse_motion.
 inline constexpr f32 edge_reuse = 0.25f;
 
 } // namespace wimble::physics::tuning

@@ -43,7 +43,7 @@ const TriangleMesh* cook(Arena& arena, const std::vector<Vec3>& vertices, const 
                      static_cast<u32>(indices.size() / 3));
 }
 
-// x < 0'da düz zemin, x = 0'daki kenardan sonra slope eğimiyle yükselen (eksiyse alçalan) ikinci dikdörtgen.
+// Flat ground at x < 0, and after the edge at x = 0 a second rectangle that rises with slope (falls if negative).
 const TriangleMesh* cook_bend(Arena& arena, f32 run, f32 rise) {
     const std::vector<Vec3> vertices = {{-4.0f, 0.0f, -4.0f}, {-4.0f, 0.0f, 4.0f}, {0.0f, 0.0f, -4.0f},
                                         {0.0f, 0.0f, 4.0f},   {run, rise, -4.0f},  {run, rise, 4.0f}};
@@ -75,7 +75,7 @@ TEST_CASE(mesh_cook_finds_edges) {
         REQUIRE(mesh != nullptr);
         REQUIRE_EQ(mesh->triangle_count, 4u);
         REQUIRE_EQ(count_edges(*mesh, MeshEdge::open), 6u);
-        // İki köşegenin ikişer yanı düzdür.
+        // Both sides of the two diagonals are flat.
         REQUIRE_EQ(count_edges(*mesh, bend.kind), bend.kind == MeshEdge::flat ? 6u : 2u);
         for (u32 i = 0; i < 4; ++i) {
             for (u32 k = 0; k < 3; ++k) {
@@ -94,8 +94,8 @@ TEST_CASE(mesh_cook_rejects_bad_input) {
     REQUIRE(cook(arena, square, {}) == nullptr);
     REQUIRE(cook(arena, square, {0, 1, 6}) == nullptr);
     REQUIRE(cook(arena, square, {0, 1, 0xFFFFFFFF}) == nullptr);
-    REQUIRE(cook(arena, square, {0, 3, 4}) == nullptr); // tek doğru üstünde
-    REQUIRE(cook(arena, square, {0, 1, 5}) == nullptr); // iki köşesi üst üste
+    REQUIRE(cook(arena, square, {0, 3, 4}) == nullptr); // on a single line
+    REQUIRE(cook(arena, square, {0, 1, 5}) == nullptr); // two of its corners coincide
     std::vector<Vec3> broken = square;
     broken[2].x = std::numeric_limits<f32>::quiet_NaN();
     REQUIRE(cook(arena, broken, {0, 1, 3}) == nullptr);
@@ -103,14 +103,14 @@ TEST_CASE(mesh_cook_rejects_bad_input) {
     REQUIRE(cook_mesh(arena, square.data(), 6, &index, (1u << 24) + 1) == nullptr);
     REQUIRE_EQ(arena.used(), usize{0});
 
-    // Alansız üçgen ayıklanır, üst üste duran köşeler (0 ve 5) komşuluğu bozmaz.
+    // A triangle without area is dropped, coinciding corners (0 and 5) do not break the adjacency.
     const TriangleMesh* mesh = cook(arena, square, {0, 1, 2, 0, 3, 4, 5, 2, 3});
     REQUIRE(mesh != nullptr);
     REQUIRE_EQ(mesh->triangle_count, 2u);
     REQUIRE_EQ(count_edges(*mesh, MeshEdge::flat), 2u);
 }
 
-// İki üçgenin sınırı kaymayı bozmamalı, iki karonunki de: cisim x = 0'ı ve z = 0'ı geçer.
+// The border of two triangles must not disturb sliding, nor that of two tiles: the body crosses x = 0 and z = 0.
 TEST_CASE(flat_mesh_slide) {
     CookArena scope;
     const samples::physics::RubbleGeometry geometry = samples::physics::cook_rubble(scope.arena);
@@ -150,7 +150,7 @@ TEST_CASE(flat_mesh_slide) {
         shape.material = 1;
         world.set_material(1, {.friction = 0.0f});
         if (kind == 1) {
-            shape.rotation = test::rotation_about({1.0f, 0.0f, 0.0f}, 1.57079633f); // yatık
+            shape.rotation = test::rotation_about({1.0f, 0.0f, 0.0f}, 1.57079633f); // lying
         }
         BodyDesc body;
         body.position = {-12.0, 0.4, -3.3};
@@ -231,8 +231,8 @@ TEST_CASE(mesh_is_single_sided) {
         const f64 height = world.state(rising).position.y;
         highest = height > highest ? height : highest;
     }
-    REQUIRE_GT(highest, 1.0); // alttan geçti
-    REQUIRE_LT(std::abs(world.state(rising).position.y - 0.3), 0.02); // üstten düşünce durdu
+    REQUIRE_GT(highest, 1.0); // it passed from below
+    REQUIRE_LT(std::abs(world.state(rising).position.y - 0.3), 0.02); // it stopped when it fell from above
 }
 
 TEST_CASE(stack_sleeps_on_mesh) {
@@ -288,7 +288,7 @@ TEST_CASE(ragdoll_sleeps_on_mesh) {
 
 namespace {
 
-// Numaralar, bütün yüzeyler ve noktaları.
+// The numbers, all surfaces and their points.
 u64 surface_hash(const ContactSet& contacts) {
     u64 hash = 0xCBF29CE484222325;
     const auto mix = [&hash](const void* data, usize bytes) {
@@ -337,7 +337,7 @@ TEST_CASE(rubble_same_hash_any_workers) {
             expected_state = world.state_hash();
             expected_surfaces = surfaces;
             for (u32 stone = 1; stone <= stones; ++stone) {
-                REQUIRE_GT(world.state({stone, 1}).position.y, 0.0); // hiçbiri zeminden düşmedi
+                REQUIRE_GT(world.state({stone, 1}).position.y, 0.0); // none of them fell through the ground
             }
         }
         REQUIRE_EQ(world.state_hash(), expected_state);
@@ -346,7 +346,7 @@ TEST_CASE(rubble_same_hash_any_workers) {
     }
 }
 
-// Küçültülmüş S4.
+// A smaller S4.
 TEST_CASE(rubble_settles_without_sinking) {
     CookArena scope;
     const samples::physics::RubbleGeometry geometry = samples::physics::cook_rubble(scope.arena);
@@ -377,7 +377,7 @@ TEST_CASE(rubble_settles_without_sinking) {
     REQUIRE_LE(buried * 100, stones);
     REQUIRE_LT(speed / static_cast<f32>(stones), 0.05f);
 
-    // Dünyanın çiftlerine bakılmaz: kaçan çift de burada görünmeli.
+    // The world's pairs are not looked at: a missed pair must show up here too.
     for (u32 i = 0; i < stones; ++i) {
         const Hull& a = *geometry.stones[i % samples::physics::stone_kinds];
         const Quat to_a = conjugate(states[i].rotation);

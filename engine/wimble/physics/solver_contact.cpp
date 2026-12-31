@@ -8,12 +8,13 @@ namespace {
 
 constexpr f32 max_push_speed = 3.0f;
 constexpr f32 min_bounce_speed = 1.0f;
-// Dört köşesine düşen kutuda tek tur, geri sekme hızının %3,5'ini alır ve kutuyu döndürür. İkincisinde kalan %0,5'tir.
+// On a box falling on its four corners a single round loses 3.5% of the bounce speed and makes the box turn. With a
+// second one 0.5% is left.
 constexpr u32 bounce_passes = 2;
 constexpr f32 tiny = 1e-30f;
 
-// Birkaç yuvada geçen gövdenin hızı, parçalarının ortalamasıdır. Farklar toplanır ki SolverBody'nin öbür alanları
-// yuvarlanmasın.
+// The velocity of a body that appears in several slots is the average of its parts. Differences are summed so that the
+// other fields of SolverBody are not rounded.
 template <class W>
 void store_split_motions(const ContactBatch<W>& batch, SolverBody* bodies, const Motion<W>& a, const Motion<W>& b) {
     W rows[2][8] = {{a.linear.x, a.linear.y, a.linear.z, a.angular.x, a.angular.y, a.angular.z, a.kept[0], a.kept[1]},
@@ -75,7 +76,7 @@ void push_along_normal(const ContactBatch<W>& batch, Motion<W>& a, Motion<W>& b,
     push(batch, a, b, batch.normal * total, torque_a, torque_b);
 }
 
-// Noktaların normal yönündeki göreli hızı.
+// The relative velocity of the points along the normal.
 template <class W>
 void find_speeds(const ContactBatch<W>& batch, const Motion<W>& a, const Motion<W>& b, W (&speeds)[4]) {
     const W linear = dot(batch.normal, b.linear - a.linear);
@@ -85,7 +86,7 @@ void find_speeds(const ContactBatch<W>& batch, const Motion<W>& a, const Motion<
     }
 }
 
-// solve(i, hız), i. noktanın impuls değişimini döndürür. Her nokta öncekilerin değişimini görür.
+// solve(i, velocity) returns the impulse change of point i. Each point sees the changes of the ones before it.
 template <class W, class Solve>
 void solve_in_turn(const ContactBatch<W>& batch, W (&speeds)[4], W (&changes)[4], const Solve& solve) {
     const W(&k)[6] = batch.coupling;
@@ -98,17 +99,17 @@ void solve_in_turn(const ContactBatch<W>& batch, W (&speeds)[4], W (&changes)[4]
     changes[3] = solve(3, speeds[3]);
 }
 
-// Gövdenin adım başından beri hareketi, üstündeki r noktasını normal yönünde along + dot(turn, cross(r, normal))
-// kadar oynattı.
+// The body's motion since the start of the step moved the point r on it along the normal by along + dot(turn, cross(r,
+// normal)).
 template <class W>
 struct NormalDrift {
     W along;
     Vec3W<W> turn;
 };
 
-// change = R^T n - n olsun. dot(R r - r, n) = dot(change, r) ve r = n dot(n, r) + n x (r x n) olduğundan r'nin
-// kendisi gerekmez. Normal boyunca olan kısımda bütün noktalar için merkezinki kullanılır: aradaki en çok birkaç
-// santimetrelik fark, change'in normal yönündeki ikinci dereceden küçük payıyla çarpılır.
+// Let change = R^T n - n. dot(R r - r, n) = dot(change, r), and since r = n dot(n, r) + n x (r x n), r itself is not
+// needed. In the part along the normal the center's value is used for all points: the difference of at most a few
+// centimeters is multiplied by the small, second order part of change along the normal.
 template <class W>
 NormalDrift<W> find_drift(const SolverBody* bodies, const u32 (&index)[8], const Vec3W<W>& normal,
                           const Vec3W<W>& center) {
@@ -175,7 +176,7 @@ void solve_batches(ContactBatch<W>* batches, SolverBody* bodies, u32 begin, u32 
             ContactBatchPoint<W>& point = batch.points[index];
             const W separation = point.separation + drift +
                                  (dot(point.arm_b, drift_b.turn) - dot(point.arm_a, drift_a.turn));
-            // Aralık varsa bu alt adımda tam kapanmasına izin verilir.
+            // If there is a gap, it is allowed to close exactly in this substep.
             const W closing_speed = separation * inverse_dt;
             const W old = point.impulse;
             W wanted;
@@ -265,7 +266,7 @@ void apply_restitution(ContactBatch<W>* batches, SolverBody* bodies, u32 begin, 
             solve_in_turn(batch, speeds, changes, [&](u32 index, const W& speed) -> W {
                 ContactBatchPoint<W>& point = batch.points[index];
                 const W& approach = batch.approach_speed[index];
-                // Impuls hiç oluşmadıysa cisimler birbirine değmemiştir.
+                // If no impulse ever arose the bodies did not touch.
                 const auto bounces =
                     mask_and(mask_and(less(approach, threshold), less(zero, batch.largest_impulse[index])),
                              less(zero, batch.restitution));

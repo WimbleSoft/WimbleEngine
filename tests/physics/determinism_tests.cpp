@@ -13,7 +13,7 @@ using namespace wimble::physics;
 
 namespace {
 
-// Yavaş derlemelerde S1'in dokuzda biri.
+// In slow builds one ninth of S1.
 constexpr u32 pyramid_count = test::slow_divisor == 1 ? 36 : 4;
 
 u64 run_pyramids(JobSystem& jobs, u32 steps, bool reference) {
@@ -44,8 +44,8 @@ TEST_CASE(wide_matches_ref) {
 }
 
 TEST_CASE(same_hash_any_workers) {
-    // Yavaş derlemede büyük renklerin paralel çözümünü sınayan tek test budur. Kutu sayısı bu yüzden kalır, adımlar ve
-    // worker çeşidi azalır.
+    // In a slow build this is the only test of solving large colors in parallel. So the number of boxes stays, the
+    // steps and the variety of workers go down.
     constexpr u32 steps = test::slow_divisor == 1 ? 600 : 20;
     const std::vector<u32> worker_counts =
         test::slow_divisor == 1 ? std::vector<u32>{1, 2, 7, 32} : std::vector<u32>{1, 7};
@@ -61,7 +61,7 @@ TEST_CASE(same_hash_any_workers) {
 }
 
 TEST_CASE(toppled_pyramids_same_hash_any_workers) {
-    // Yavaş derlemede de alt sıralar öbür piramidin altına girecek kadar yol alır.
+    // In a slow build too the bottom rows travel far enough to get under the other pyramid.
     constexpr u32 steps = test::slow_divisor == 1 ? 120 : 24;
     constexpr u32 base = test::slow_divisor == 1 ? 10 : 5;
     u64 expected = 0;

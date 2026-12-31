@@ -1,5 +1,5 @@
 ﻿#Requires -Version 5.1
-# Start-Runner.ps1'i sahte bir CLI ile dener. API'ye bağlanmaz, gerçek anahtar kullanmaz.
+# Tries Start-Runner.ps1 with a fake CLI. Does not connect to the API, does not use a real key.
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
@@ -31,17 +31,17 @@ class P {
   }
 }
 '@
-# csc doğrudan çağrılır: Add-Type ile exe üretmek PowerShell 7'de desteklenmiyor.
+# csc is called directly: producing an exe with Add-Type is not supported in PowerShell 7.
 $cs = Join-Path $root 'fake.cs'
 [IO.File]::WriteAllText($cs, $source, $utf8)
 & "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo "/out:$fake" $cs
-if ($LASTEXITCODE -ne 0) { throw 'Sahte CLI derlenemedi.' }
+if ($LASTEXITCODE -ne 0) { throw 'The fake CLI could not be compiled.' }
 
 function Add-Job([string]$Id, [string]$Json) { [IO.File]::WriteAllText((Join-Path $inbox "$Id.json"), $Json, $utf8) }
 function Get-Result([string]$Id) { [IO.File]::ReadAllText((Join-Path $queue "results\$Id.json"), $utf8) | ConvertFrom-Json }
 $script:failed = 0
 function Assert([string]$Name, [bool]$Condition) {
-    if ($Condition) { Write-Host "  ok   $Name" } else { Write-Host "  HATA $Name"; $script:failed++ }
+    if ($Condition) { Write-Host "  ok   $Name" } else { Write-Host "  FAIL $Name"; $script:failed++ }
 }
 
 $runner = Join-Path $PSScriptRoot 'Start-Runner.ps1'
@@ -53,18 +53,18 @@ try {
     $env:ANTHROPIC_API_KEY = $null
     $message = ''
     try { & $runner -QueueRoot $queue -ClaudePath $fake -ExitWhenEmpty } catch { $message = $_.Exception.Message }
-    Assert 'anahtar yoksa başlamaz' ($message -like '*ANTHROPIC_API_KEY*')
+    Assert 'does not start without a key' ($message -like '*ANTHROPIC_API_KEY*')
 
     $env:ANTHROPIC_API_KEY = $secret
     $env:FAKE_AUTH = 'claude.ai'
     $message = ''
     try { & $runner -QueueRoot $queue -ClaudePath $fake -ExitWhenEmpty } catch { $message = $_.Exception.Message }
-    Assert 'CLI anahtarı kullanmıyorsa başlamaz' ($message -like '*authMethod: claude.ai*')
+    Assert 'does not start if the CLI does not use the key' ($message -like '*authMethod: claude.ai*')
     $env:FAKE_AUTH = $null
 
     [IO.File]::WriteAllText((Join-Path $queue 'running\orphan.json'), '{}', $utf8)
-    Add-Job 'a-read' '{"prompt":"Türkçe ğüşıöç \"tırnak\"\nikinci satır","maxBudgetUsd":0.5}'
-    Add-Job 'b-edit' '{"prompt":"düzenle","maxBudgetUsd":1.5,"mode":"edit","model":"sonnet"}'
+    Add-Job 'a-read' '{"prompt":"Türkçe ğüşıöç \"quote\"\nsecond line","maxBudgetUsd":0.5}'
+    Add-Job 'b-edit' '{"prompt":"edit","maxBudgetUsd":1.5,"mode":"edit","model":"sonnet"}'
     Add-Job 'c-garbage' '{"prompt":"GARBAGE","maxBudgetUsd":1}'
     Add-Job 'd-error' '{"prompt":"ISERROR","maxBudgetUsd":1}'
     Add-Job 'e-timeout' '{"prompt":"SLEEP","maxBudgetUsd":1,"timeoutMinutes":0.05}'
@@ -79,34 +79,34 @@ try {
     & $runner -QueueRoot $queue -ClaudePath $fake -ExitWhenEmpty -TotalBudgetUsd 5
 
     $a = Get-Result 'a-read'
-    Assert 'iş biter' ($a.state -eq 'done' -and $a.costUsd -eq 0.25)
-    Assert 'Türkçe karakter ve tırnak korunur' ($a.result.StartsWith("Türkçe ğüşıöç `"tırnak`"`nikinci satır|"))
-    Assert 'bütçe CLI''a geçer' ($a.result -like '*--max-budget-usd 0.5 *')
-    Assert 'read düzenleme aracı almaz' ($a.result -like '*--tools Read,Glob,Grep*' -and $a.result -notlike '*Write*')
+    Assert 'the job finishes' ($a.state -eq 'done' -and $a.costUsd -eq 0.25)
+    Assert 'Turkish characters and quotes are kept' ($a.result.StartsWith("Türkçe ğüşıöç `"quote`"`nsecond line|"))
+    Assert 'the budget is passed to the CLI' ($a.result -like '*--max-budget-usd 0.5 *')
+    Assert 'read gets no editing tool' ($a.result -like '*--tools Read,Glob,Grep*' -and $a.result -notlike '*Write*')
     $b = Get-Result 'b-edit'
-    Assert 'edit kabuk aracı almaz' ($b.result -like '*--tools Read,Glob,Grep,Edit,Write *' -and $b.result -notlike '*Bash*' -and $b.result -notlike '*PowerShell*')
-    Assert 'edit çalıştırıcıyı ve izin dosyalarını değiştiremez' ($b.result -like
+    Assert 'edit gets no shell tool' ($b.result -like '*--tools Read,Glob,Grep,Edit,Write *' -and $b.result -notlike '*Bash*' -and $b.result -notlike '*PowerShell*')
+    Assert 'edit cannot change the runner and the permission files' ($b.result -like
         '*--disallowedTools Edit(//*/tools/claude-runner/`*`*),Edit(//*/.claude-runner/`*`*),Edit(//*/.claude/`*`*) *')
-    Assert 'edit yalnızca düzenlemeyi kendiliğinden onaylar' ($b.result -like
+    Assert 'edit approves only editing by itself' ($b.result -like
         '*--setting-sources project --strict-mcp-config *--permission-prompts none --permission-mode acceptEdits *')
-    Assert 'model geçer' ($b.result -like '*--model sonnet*')
+    Assert 'the model is passed' ($b.result -like '*--model sonnet*')
     $agents = 'Agent|Workflow|--effort|ultracode|(wait|agents|depth)=\d'
-    Assert 'alt ajan istenmeden açılmaz' (($a.result + $b.result) -cnotmatch $agents)
-    Assert 'bozuk çıktı başarısız sayılır' ((Get-Result 'c-garbage').state -eq 'failed')
-    Assert 'is_error başarısız sayılır' ((Get-Result 'd-error').state -eq 'failed')
-    Assert 'süre sınırı işler' ((Get-Result 'e-timeout').error -eq 'Süre doldu.')
+    Assert 'no subagent opens unless asked for' (($a.result + $b.result) -cnotmatch $agents)
+    Assert 'broken output counts as failed' ((Get-Result 'c-garbage').state -eq 'failed')
+    Assert 'is_error counts as failed' ((Get-Result 'd-error').state -eq 'failed')
+    Assert 'the time limit works' ((Get-Result 'e-timeout').error -eq 'Time ran out.')
     foreach ($id in 'f-field', 'g-nobudget', 'h-mode', 'i-model', 'j-badjson', 'k-negative', 'm_b_ad') {
-        Assert "reddedilir: $id" ((Get-Result $id).state -eq 'rejected')
+        Assert "is rejected: $id" ((Get-Result $id).state -eq 'rejected')
     }
-    # 0.25 * 3 + maliyeti bilinmeyen iki işin tam bütçesi = 2.75; kalan 2.25 < 3
-    Assert 'toplam sınır işler' ((Get-Result 'l-overtotal').state -eq 'rejected')
-    Assert 'yarım kalan iş yeniden çalışmaz' ((Get-Result 'orphan').state -eq 'failed')
+    # 0.25 * 3 + the full budget of the two jobs with unknown cost = 2.75; the remaining 2.25 < 3
+    Assert 'the total limit works' ((Get-Result 'l-overtotal').state -eq 'rejected')
+    Assert 'an interrupted job does not run again' ((Get-Result 'orphan').state -eq 'failed')
     $status = [IO.File]::ReadAllText((Join-Path $queue 'status.json'), $utf8) | ConvertFrom-Json
-    Assert 'harcama toplanır' ($status.state -eq 'stopped' -and $status.spentUsd -eq 2.75)
+    Assert 'the spending is added up' ($status.state -eq 'stopped' -and $status.spentUsd -eq 2.75)
 
     Add-Job 'n-restart' '{"prompt":"x","maxBudgetUsd":3}'
     & $runner -QueueRoot $queue -ClaudePath $fake -ExitWhenEmpty -TotalBudgetUsd 5
-    Assert 'yeniden başlatmak sınırı sıfırlamaz' ((Get-Result 'n-restart').state -eq 'rejected')
+    Assert 'restarting does not reset the limit' ((Get-Result 'n-restart').state -eq 'rejected')
 
     $ledger = Join-Path $queue 'spend.json'
     $old = [IO.File]::ReadAllText($ledger, $utf8) | ConvertFrom-Json
@@ -114,7 +114,7 @@ try {
     [IO.File]::WriteAllText($ledger, ($old | ConvertTo-Json -Depth 5), $utf8)
     Add-Job 'o-expired' '{"prompt":"x","maxBudgetUsd":3}'
     & $runner -QueueRoot $queue -ClaudePath $fake -ExitWhenEmpty -TotalBudgetUsd 5
-    Assert '31 günden eski harcama düşer' ((Get-Result 'o-expired').state -eq 'done')
+    Assert 'spending older than 31 days is dropped' ((Get-Result 'o-expired').state -eq 'done')
 
     Add-Job 'q-effort' '{"prompt":"x","maxBudgetUsd":1,"effort":"high"}'
     Add-Job 'r-ultra-read' '{"prompt":"x","maxBudgetUsd":1,"ultracode":true}'
@@ -130,45 +130,45 @@ try {
     Add-Job 'z-crash' '{"prompt":"CRASH","maxBudgetUsd":3}'
     & $runner -QueueRoot $queue -ClaudePath $fake -ExitWhenEmpty
     $q = (Get-Result 'q-effort').result
-    Assert 'effort tek başına alt ajan açmaz' ($q -like '*--effort high*' -and $q.Replace('--effort', '') -cnotmatch $agents)
-    Assert 'önceki yanıtlar kaybolmaz' (@((Get-Result 'q-effort').earlierResults) -contains 'first answer')
+    Assert 'effort alone opens no subagent' ($q -like '*--effort high*' -and $q.Replace('--effort', '') -cnotmatch $agents)
+    Assert 'earlier answers are not lost' (@((Get-Result 'q-effort').earlierResults) -contains 'first answer')
     $r = (Get-Result 'r-ultra-read').result
-    Assert 'ultracode max eforla ve alt ajanla çalışır' ($r -like '*--tools Read,Glob,Grep,Agent,Workflow *' -and
+    Assert 'ultracode runs with max effort and subagents' ($r -like '*--tools Read,Glob,Grep,Agent,Workflow *' -and
         $r -like '*--effort max*' -and $r -like '*--allowedTools Workflow --settings {"ultracode":true,"workflowSizeGuideline":"small",*')
-    Assert 'ultracode read işinde dosya yazamaz' ($r -like '*--permission-mode dontAsk *' -and
+    Assert 'ultracode cannot write files in a read job' ($r -like '*--permission-mode dontAsk *' -and
         $r -like '*--disallowedTools Bash,PowerShell,Monitor,Agent(isolation:`*),Edit,Write *')
-    Assert 'worktree açılamaz' ($r -like '*"hooks":{"WorktreeCreate":`[{"hooks":`[{"type":"command","command":"exit 1"}`]}`]}} *' -and
+    Assert 'no worktree can be opened' ($r -like '*"hooks":{"WorktreeCreate":`[{"hooks":`[{"type":"command","command":"exit 1"}`]}`]}} *' -and
         $r -like '*--append-system-prompt No agent in this job has a shell. Worktree isolation is blocked*')
-    Assert 'arkadaki ajanlar 10 dakikada kesilmez, sayıları sınırlı' ($r -like '*Run at most 3 agents at the same time.*' -and
+    Assert 'background agents are not cut off at 10 minutes, their number is limited' ($r -like '*Run at most 3 agents at the same time.*' -and
         $r.EndsWith('|wait=3600000|agents=3|depth=1'))
     $s = (Get-Result 's-ultra-edit').result
-    Assert 'ultracode edit işinde kabuk yasak' ($s -like '*--tools Read,Glob,Grep,Edit,Write,Agent,Workflow *' -and
+    Assert 'the shell is banned in an ultracode edit job' ($s -like '*--tools Read,Glob,Grep,Edit,Write,Agent,Workflow *' -and
         $s -like '*--permission-mode acceptEdits *' -and $s -like '*--disallowedTools Edit(//*/.claude/`*`*),Bash,PowerShell,Monitor,Agent(isolation:`*) *')
-    Assert 'effort ve model ultracode ile birlikte geçer' ($s -like '*--effort xhigh --model sonnet*')
-    Assert 'ultracode false alt ajan açmaz' ((Get-Result 't-ultra-off').result -cnotmatch $agents)
+    Assert 'effort and model are passed together with ultracode' ($s -like '*--effort xhigh --model sonnet*')
+    Assert 'ultracode false opens no subagent' ((Get-Result 't-ultra-off').result -cnotmatch $agents)
     foreach ($id in 'u-badeffort', 'v-arrayeffort', 'v-caseeffort', 'v-numbermodel', 'w-badultra', 'x-ultrabudget') {
-        Assert "reddedilir: $id" ((Get-Result $id).state -eq 'rejected')
+        Assert "is rejected: $id" ((Get-Result $id).state -eq 'rejected')
     }
     $booked = @{}
     ([IO.File]::ReadAllText($ledger, $utf8) | ConvertFrom-Json).entries | ForEach-Object { $booked[($_.key -split '@')[0]] = $_.usd }
     $cut = Get-Result 'y-ultra-cut'
-    Assert 'ajanları durdurulan iş bitmiş sayılmaz' ($cut.state -eq 'failed' -and $cut.result.EndsWith('|wait=90000|agents=3|depth=1'))
-    Assert 'yarım kalan ultracode işi tam bütçesiyle yazılır' ($booked['y-ultra-cut'] -eq 2 -and $booked['r-ultra-read'] -eq 0.25)
-    Assert 'çöken iş sıfır yazılmaz' ((Get-Result 'z-crash').state -eq 'failed' -and $booked['z-crash'] -eq 3)
+    Assert 'a job whose agents were stopped does not count as done' ($cut.state -eq 'failed' -and $cut.result.EndsWith('|wait=90000|agents=3|depth=1'))
+    Assert 'an interrupted ultracode job is recorded with its full budget' ($booked['y-ultra-cut'] -eq 2 -and $booked['r-ultra-read'] -eq 0.25)
+    Assert 'a crashed job is not recorded as zero' ((Get-Result 'z-crash').state -eq 'failed' -and $booked['z-crash'] -eq 3)
 
     [IO.File]::WriteAllText($ledger, 'bozuk', $utf8)
     Add-Job 'p-corrupt' '{"prompt":"x","maxBudgetUsd":1}'
     $stopped = $false
     try { & $runner -QueueRoot $queue -ClaudePath $fake -ExitWhenEmpty } catch { $stopped = $true }
-    Assert 'harcama kaydı bozuksa iş çalışmaz' ($stopped -and (Test-Path (Join-Path $inbox 'p-corrupt.json')))
+    Assert 'no job runs if the spending record is broken' ($stopped -and (Test-Path (Join-Path $inbox 'p-corrupt.json')))
 
     $leak = @(Get-ChildItem -LiteralPath $queue -Recurse -File | Where-Object { [IO.File]::ReadAllText($_.FullName).Contains($secret) })
-    Assert 'anahtar hiçbir dosyada yok' ($leak.Count -eq 0)
+    Assert 'the key is in no file' ($leak.Count -eq 0)
 } finally {
     $env:ANTHROPIC_API_KEY = $oldKey
     $env:ANTHROPIC_AUTH_TOKEN = $oldToken
     $env:FAKE_AUTH = $null
     Remove-Item -LiteralPath $root -Recurse -Force -Confirm:$false
 }
-if ($script:failed) { throw "$($script:failed) test başarısız." }
-Write-Host 'Bütün testler geçti.'
+if ($script:failed) { throw "$($script:failed) tests failed." }
+Write-Host 'All tests passed.'

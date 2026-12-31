@@ -21,7 +21,7 @@ f32 valley_height(f32 x, f32 z) {
 }
 
 const Tile* cook_valley(Arena& arena) {
-    // Çalışma alanı karonun arkasında kalır, yalnızca 263 KB.
+    // The workspace is left behind the tile, only 263 KB.
     f32* heights = arena.alloc_array<f32>(static_cast<usize>(tile_samples) * tile_samples);
     WIMBLE_CHECK(heights != nullptr, "no room for the valley");
     for (i32 z = 0; z < tile_samples; ++z) {

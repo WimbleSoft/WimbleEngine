@@ -37,7 +37,8 @@ u32 RequestQueue::take() {
     for (;;) {
         const u32 index = static_cast<u32>(head);
         WIMBLE_CHECK(index != none, "more than %u physics requests are waiting", max_requests);
-        // Yuvayı bu arada başkası almışsa okunan değer bayattır, etiket değiştiği için takas da olmaz.
+        // If someone else took the slot meanwhile the value read is stale, and since the tag has changed the swap does
+        // not happen either.
         const u32 next = slots_[index].next.load(std::memory_order_relaxed);
         if (free_.compare_exchange_weak(head, next_head(head, next), std::memory_order_acquire,
                                         std::memory_order_acquire)) {
@@ -71,13 +72,13 @@ u32 RequestQueue::collect() {
         }
         last_taken_ = index;
     }
-    // Son yayımlanan baştadır.
+    // The one published last is at the head.
     for (u32 i = 0; i < count / 2; ++i) {
         const u16 other = parts_[count - 1 - i];
         parts_[count - 1 - i] = parts_[i];
         parts_[i] = other;
     }
-    // Sırası bozulmayan birleştirmeli sıralama.
+    // Merge sort that keeps the order of equals.
     for (u32 width = 1; width < count; width *= 2) {
         for (u32 begin = 0; begin < count; begin += 2 * width) {
             const u32 middle = begin + width < count ? begin + width : count;
@@ -217,7 +218,7 @@ void World::apply_request(const RequestSlot& request) {
     }
 }
 
-// Adımın başında, tek çekirdekte. İstek yoksa bedeli bir okumadır.
+// At the start of the step, on one core. Without requests its cost is one read.
 void World::apply_requests() {
     request_parts_ = requests_.collect();
     if (request_parts_ == 0) {
@@ -231,9 +232,9 @@ void World::apply_requests() {
     }
 }
 
-// İstenen uyandırmadan sonra, çift aramadan önce, tek çekirdekte: kimin bu adımda hareket edeceği o zaman bellidir ve
-// temasın tahmini kuvveti de görür. Askıda kalan ya da uyanmaya yer bulamayan kuvveti saklasaydı adımlar boyunca
-// biriktirir, bırakılınca fırlardı.
+// After the requested wake-ups and before the pair search, on one core: only then is it known who will move in this
+// step, and the contact prediction sees the force too. If one that stays suspended or finds no space to wake kept the
+// force, it would build up over the steps and the body would shoot off when released.
 void World::apply_forces() {
     for (u32 i = 0; i < request_parts_; ++i) {
         requests_.for_each(i, [this](const RequestSlot& request) {

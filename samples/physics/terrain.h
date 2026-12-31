@@ -6,13 +6,13 @@
 
 namespace samples::physics {
 
-// 64 m'de bir tekrarlayan çanaklar, biri kökte. 256, 64'ün katı olduğu için aynı karo her yere konabilir. En dik yeri
-// çanağın ortasından 16 m uzakta, eksen başına yaklaşık 11 derece.
+// Bowls that repeat every 64 m, one of them at the origin. Since 256 is a multiple of 64 the same tile can be placed
+// anywhere. The steepest place is 16 m from the middle of the bowl, about 11 degrees per axis.
 [[nodiscard]] wimble::f32 valley_height(wimble::f32 x, wimble::f32 z);
-// Sığmazsa WIMBLE_CHECK. Arena, karoyu kullanan dünyadan uzun yaşamalı.
+// WIMBLE_CHECK if it does not fit. The arena must outlive the world that uses the tile.
 [[nodiscard]] const wimble::physics::Tile* cook_valley(wimble::Arena& arena);
 
-// Karoyu kökün çevresindeki dört yere koyar: kök dördünün ortak köşesidir. İki adımda gelirler.
+// Places the tile in the four places around the origin: the origin is their shared corner. They arrive in two steps.
 void place_around_origin(wimble::physics::World& world, const wimble::physics::Tile* tile);
 
 } // namespace samples::physics

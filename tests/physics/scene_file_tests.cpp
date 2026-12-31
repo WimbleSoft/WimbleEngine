@@ -41,7 +41,7 @@ SceneData write_and_read(const SceneData& scene) {
     return result;
 }
 
-// Sahneyi dosyadan geçirmeden kurar.
+// Builds the scene without passing it through the file.
 void build_directly(std::string_view name, World& world, JobSystem& jobs, Arena& arena) {
     if (name == "S1") {
         world.init(samples::physics::pyramid_world());
@@ -57,7 +57,7 @@ void build_directly(std::string_view name, World& world, JobSystem& jobs, Arena&
     desc.has_tiles = true;
     world.init(desc);
     samples::physics::place_around_origin(world, samples::physics::cook_valley(arena));
-    // Dosyadan kurulan dünya da karolarını cisimler gelmeden bekler.
+    // The world built from the file also waits for its tiles before the bodies come.
     world.step(jobs);
     world.step(jobs);
     if (name == "S3") {
@@ -78,9 +78,9 @@ std::vector<u64> run(World& world, JobSystem& jobs, u32 steps) {
     return hashes;
 }
 
-// Dosyadan geçen sahne, doğrudan kurulanla aynı bitlere varır.
+// The scene that went through the file ends up with the same bits as the one built directly.
 void require_round_trip(const char* name) {
-    // Yavaş preset'te birkaç adım yeter: kurulumdaki fark ilk hash'te görünür.
+    // In a slow preset a few steps are enough: a difference in the setup shows up in the first hash.
     const u32 steps = test::slow_divisor == 1 ? 150 : 5;
     test::JobScope jobs(JobSystemDesc{.worker_count = 4});
     SceneData made;
@@ -99,7 +99,7 @@ void require_round_trip(const char* name) {
     }
     test::progress();
 
-    Arena arena; // dünyadan sonra yok olmalı
+    Arena arena; // must be destroyed after the world
     REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 16 * mib}));
     const auto world = std::make_unique<World>();
     build_directly(name, *world, *jobs, arena);
@@ -127,7 +127,7 @@ TEST_CASE(scene_file_round_trip_s4) {
     require_round_trip("S4");
 }
 
-// S1-S4'te olmayan üçgen ağ: iki üçgenlik zeminde duran küre.
+// A triangle mesh, which S1-S4 do not have: a sphere resting on a floor of two triangles.
 TEST_CASE(scene_file_mesh_floor) {
     SceneData scene;
     scene.header.step_seconds = 1.0 / 60.0;
@@ -169,7 +169,7 @@ TEST_CASE(scene_file_mesh_floor) {
     REQUIRE_EQ(record.poses.size(), usize{2});
     REQUIRE_LT(std::abs(record.poses[1].position[1] - 0.25), 0.003);
 
-    // Bozuk numara dosyadan geçmez.
+    // A broken number does not get through the file.
     scene.indices[5] = 4;
     const std::string path = temporary_path();
     REQUIRE(samples::physics::write_scene(path.c_str(), scene));

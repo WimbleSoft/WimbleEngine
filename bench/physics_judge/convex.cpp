@@ -24,14 +24,15 @@ Range project(const Solid& solid, const Point& axis) {
     return range;
 }
 
-// Çekirdekleri bu eksende ayırmaya yeten itme, ayrıklarsa eksi. Her eksen gerçek derinliğin bir üst sınırını verir.
+// The push along this axis that is enough to separate the cores, negative if they are apart. Every axis gives an upper
+// bound of the true depth.
 double overlap_on(const Point& axis, const Solid& a, const Solid& b) {
     const Range range_a = project(a, axis);
     const Range range_b = project(b, axis);
     return std::min(range_a.most - range_b.least, range_b.most - range_a.least);
 }
 
-// Çekirdeklerin en az örtüştükleri eksen: bütün yüzler ve bütün kenar çiftleri.
+// The axis on which the cores overlap least: all faces and all edge pairs.
 double core_overlap(const Solid& a, const Solid& b) {
     double least = infinity;
     for (const Solid* const solid : {&a, &b}) {
@@ -70,7 +71,8 @@ double point_segment_distance(const Point& point, const Point& a, const Point& b
 }
 
 double segment_distance(const Point& a0, const Point& a1, const Point& b0, const Point& b1) {
-    // En yakın noktalardan biri uçtaysa bu dördünden biridir, ikisi de içerideyse ortak dikme.
+    // If one of the closest points is an end it is one of these four, if both are inside it is the common
+    // perpendicular.
     double least = std::min({point_segment_distance(a0, b0, b1), point_segment_distance(a1, b0, b1),
                              point_segment_distance(b0, a0, a1), point_segment_distance(b1, a0, a1)});
     const Point u = a1 - a0;
@@ -90,7 +92,7 @@ double segment_distance(const Point& a0, const Point& a1, const Point& b0, const
     return least;
 }
 
-// Doğru parçasının çokyüzlünün içinde kalan bir kısmı var mı.
+// Does any part of the segment lie inside the polyhedron.
 bool enters(const Point& a, const Point& b, const Solid& solid) {
     double first = 0.0;
     double last = 1.0;
@@ -109,7 +111,7 @@ bool enters(const Point& a, const Point& b, const Solid& solid) {
     return first <= last;
 }
 
-// Çokyüzlünün dışında kalan doğru parçasının ona uzaklığı.
+// Distance from a segment outside the polyhedron to it.
 double distance_outside(const Point& a, const Point& b, const Solid& solid) {
     double least = infinity;
     for (const Edge& edge : solid.edges) {
@@ -164,7 +166,7 @@ Point rotate(const Turn& turn, const Point& v) {
 }
 
 Solid make_polyhedron(std::vector<Point> points) {
-    constexpr double flat = 1e-6; // m, yüzün düzleminden bu kadar sapan nokta yüzdedir
+    constexpr double flat = 1e-6; // m, a point that deviates this much from the face's plane is on the face
     Solid solid;
     solid.points = std::move(points);
     const std::uint32_t count = static_cast<std::uint32_t>(solid.points.size());
@@ -176,7 +178,7 @@ Solid make_polyhedron(std::vector<Point> points) {
                 Point normal = cross(solid.points[j] - solid.points[i], solid.points[k] - solid.points[i]);
                 const double size = length(normal);
                 if (size < 1e-10) {
-                    continue; // üçü aynı doğruda
+                    continue; // all three on one line
                 }
                 normal = normal * (1.0 / size);
                 double offset = dot(normal, solid.points[i]);
@@ -188,7 +190,7 @@ Solid make_polyhedron(std::vector<Point> points) {
                     lowest = std::min(lowest, height);
                 }
                 if (highest > flat && lowest < -flat) {
-                    continue; // iki yanında da nokta var
+                    continue; // there are points on both sides
                 }
                 if (highest > flat) {
                     normal = normal * -1.0;
@@ -204,7 +206,7 @@ Solid make_polyhedron(std::vector<Point> points) {
             }
         }
     }
-    // İki yüzün paylaştığı nokta çifti bir kenardır.
+    // A pair of points shared by two faces is an edge.
     for (std::uint32_t a = 0; a < count; ++a) {
         for (std::uint32_t b = a + 1; b < count; ++b) {
             std::uint32_t shared = 0;

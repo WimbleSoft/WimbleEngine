@@ -19,7 +19,8 @@ namespace wimble::test {
 
 namespace {
 
-// Motorun sırası, ondan bağımsız: yazılım kartları sayılmaz, hızlı olan önce. Kart yoksa boş.
+// The engine's order, independent of it: software adapters do not count, the faster one first. Empty if there is no
+// card.
 std::string adapter_name(u32 wanted) {
     IDXGIFactory6* factory = nullptr;
     REQUIRE(SUCCEEDED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))));

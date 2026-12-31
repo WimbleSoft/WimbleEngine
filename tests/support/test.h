@@ -23,12 +23,12 @@ struct Registration {
     const Registration* next;
 };
 
-// Gözcünün baktığı sayaç. 30 saniyeden uzun sürebilen testler döngülerinde çağırır.
+// The counter the watchdog looks at. Tests that can take longer than 30 seconds call it in their loops.
 void progress();
-// Yalnızca --child durumlarında, gözcünün kendisini denemek için.
+// Only in --child cases, to try the watchdog itself.
 void set_watchdog_limit(u64 limit_ns);
 
-// Gözcü süreci kapatmadan önce, kendi thread'inden kayıtlı her durumu yazdırır.
+// Before the watchdog ends the process it prints every registered state from its own thread.
 using WatchdogReport = void (*)(const void* context);
 void add_watchdog_report(WatchdogReport report, const void* context);
 void remove_watchdog_report(const void* context);
@@ -39,21 +39,23 @@ struct ChildResult {
     std::string error;
 };
 
-// Programı --child <name> ile yeniden başlatır ve bitmesini bekler. affinity_mask 0 değilse süreç maskesi olur.
+// Starts the program again with --child <name> and waits for it to end. If affinity_mask is not 0 it becomes the
+// process mask.
 [[nodiscard]] ChildResult run_child(const char* name, u64 affinity_mask = 0);
 
-// Çocuk durum WIMBLE_CHECK ya da WIMBLE_ASSERT ile durmalı: çıkış kodu 3, stderr'de text.
+// The child case must stop with WIMBLE_CHECK or WIMBLE_ASSERT: exit code 3, text in stderr.
 void require_child_stops(const char* name, std::string_view text);
 
-// Değeri derleyiciden saklar. Kalacağı derlemede bilinen bir denetimin devamı ulaşılmaz sayılır (C4702).
+// Hides the value from the compiler. What follows a check known at compile time to fail counts as unreachable (C4702).
 template <class T>
 [[nodiscard]] T opaque(T value) {
     const volatile T hidden = value;
     return hidden;
 }
 
-// Mesajı yazar ve süreci 1 koduyla kapatır. İstisna olmadığı ve her thread'den çağrılabildiği için
-// ilk hata bütün çalıştırmayı bitirir.
+// Prints the message and ends the process with code 1. Since there are no exceptions and it can be called from any
+// thread,
+// the first error ends the whole run.
 [[noreturn]] void fail(const char* file, int line, const std::string& message);
 
 template <class T>
@@ -86,7 +88,7 @@ inline constexpr bool is_plain_integer =
     std::is_integral_v<T> && !std::is_same_v<T, bool> && !std::is_same_v<T, char> && !std::is_same_v<T, wchar_t> &&
     !std::is_same_v<T, char8_t> && !std::is_same_v<T, char16_t> && !std::is_same_v<T, char32_t>;
 
-// İşaretli ve işaretsiz sayılar matematiksel değerleriyle karşılaştırılır.
+// Signed and unsigned numbers are compared by their mathematical values.
 template <class A, class B>
 [[nodiscard]] bool is_equal(const A& a, const B& b) {
     if constexpr (is_plain_integer<A> && is_plain_integer<B>) {
@@ -153,7 +155,7 @@ void require(const A& a, const B& b, const char* expression, const char* file, i
     static void name()
 
 #define TEST_CASE(name) WIMBLE_TEST_REGISTER(name, ::wimble::test::CaseKind::test)
-// Yalnızca run_child ile çalışır, listede görünmez.
+// Runs only with run_child, does not appear in the list.
 #define CHILD_CASE(name) WIMBLE_TEST_REGISTER(name, ::wimble::test::CaseKind::child)
 
 #define REQUIRE(condition) ((condition) ? (void)0 : ::wimble::test::fail(__FILE__, __LINE__, #condition))

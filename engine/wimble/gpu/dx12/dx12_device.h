@@ -7,10 +7,10 @@
 
 namespace wimble::gpu::dx12 {
 
-// Kök imzasındaki sıra, bindless.hlsli ile birebir.
+// The order in the root signature, exactly as in bindless.hlsli.
 enum RootParameter : UINT { root_push, root_buffers, root_textures, root_samplers, root_parameter_count };
 
-// Kaynak heap'inde önce buffer'lar, sonra texture'lar durur.
+// In the resource heap the buffers come first, then the textures.
 inline constexpr u32 resource_descriptor_count = max_buffers + max_textures;
 
 [[nodiscard]] DXGI_FORMAT to_dxgi(Format format);
@@ -18,7 +18,7 @@ inline constexpr u32 resource_descriptor_count = max_buffers + max_textures;
 
 class Dx12Device final : public DeviceBase {
 public:
-    // Yarıda kalırsa da shutdown çağrılır.
+    // shutdown is called even if it is left half done.
     [[nodiscard]] bool init(const DeviceDesc& desc, Arena& storage);
 
     [[nodiscard]] BufferHandle create_buffer(const BufferDesc& desc) override;
@@ -31,21 +31,21 @@ public:
     void resize_window(u32 width, u32 height) override;
     void shutdown() override;
 
-    // --- Komut listesi için ---
+    // --- For the command list ---
 
     [[nodiscard]] ID3D12Resource* resource(BufferHandle buffer) const { return buffers_[index_of(buffer)]; }
     [[nodiscard]] ID3D12Resource* resource(TextureHandle texture) const { return textures_[index_of(texture)]; }
     [[nodiscard]] ID3D12PipelineState* pipeline_state(PipelineHandle pipeline) const {
         return pipelines_[index_of(pipeline)];
     }
-    // Texture'ın biçimine göre RTV ya da DSV.
+    // RTV or DSV depending on the texture's format.
     [[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE target_view(TextureHandle texture) const;
-    // Heap'leri, kök imzasını ve tabloları listeye bağlar.
+    // Binds the heaps, the root signature and the tables to the list.
     void bind_root(ID3D12GraphicsCommandList* list) const;
     [[nodiscard]] ID3D12QueryHeap* query_heap() const { return query_heap_.get(); }
     [[nodiscard]] ID3D12Resource* query_results() const { return query_results_.get(); }
     [[nodiscard]] const Swapchain& swapchain() const { return swapchain_; }
-    // Başarısızlıkta aygıt kaybının nedenini yazıp durur.
+    // On failure writes the reason for the device loss and stops.
     void require(HRESULT result, const char* operation) const;
 
 private:
@@ -73,7 +73,7 @@ private:
     void read_adapter_info();
     [[nodiscard]] bool create_device();
     void connect_debug_messages();
-    // Yalnızca geri çağırmalı arayüz yoksa.
+    // Only when there is no interface with a callback.
     void read_stored_messages();
     [[nodiscard]] bool create_queue();
     [[nodiscard]] bool create_descriptor_heap(DescriptorHeap& heap, D3D12_DESCRIPTOR_HEAP_TYPE type, u32 count,
@@ -82,9 +82,9 @@ private:
     void create_samplers();
     [[nodiscard]] bool create_queries();
     [[nodiscard]] bool create_upload_buffers(usize bytes);
-    // Başarısızlıkta boş kalır ve log yazar.
+    // On failure stays empty and logs.
     void create_buffer_resource(ComPtr<ID3D12Resource>& buffer, D3D12_HEAP_TYPE heap, u64 bytes, const char* name);
-    // Sahipliği alır. mapped, gpu belleğinde null.
+    // Takes ownership. mapped is null in gpu memory.
     [[nodiscard]] BufferHandle register_buffer(ComPtr<ID3D12Resource>& buffer, const BufferInfo& added);
 
     void wait_for_frame(u64 finished);
@@ -99,11 +99,11 @@ private:
     DWORD callback_cookie_ = 0;
 
     ComPtr<ID3D12CommandQueue> queue_;
-    ComPtr<ID3D12Fence> fence_; // değeri, GPU'da biten son kare
+    ComPtr<ID3D12Fence> fence_; // its value is the last frame finished on the GPU
     HANDLE fence_event_ = nullptr;
     ComPtr<ID3D12CommandAllocator> allocators_[frames_in_flight];
     Dx12CommandList list_;
-    bool list_used_ = false; // açık karede
+    bool list_used_ = false; // in the open frame
 
     DescriptorHeap resource_heap_;
     DescriptorHeap sampler_heap_;
@@ -118,7 +118,7 @@ private:
 
     Swapchain swapchain_;
 
-    // Tutamacın indeksiyle, boş yer null.
+    // By the index of the handle, an empty place is null.
     ID3D12Resource** buffers_ = nullptr;
     ID3D12Resource** textures_ = nullptr;
     ID3D12PipelineState** pipelines_ = nullptr;

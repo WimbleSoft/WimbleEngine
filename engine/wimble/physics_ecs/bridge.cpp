@@ -23,7 +23,7 @@ void Bridge::init(World& entities, physics::World& bodies) {
     pending_ = entities.query<const physics::BodyDesc, With<Pose, BodyRef>>();
     linked_ = entities.query<const BodyRef, With<HasBody>, Without<physics::BodyDesc>>();
 
-    // Fizik bütçesi dolu, bu liste ECS'inkinden.
+    // The physics budget is full, this list is from that of the ECS.
     born_capacity_ = bodies.desc().max_bodies;
     const usize bytes = born_capacity_ * sizeof(Entity);
     check_memory(memory_.init({.tag = MemoryTag::ecs, .reserve_bytes = bytes}), MemoryTag::ecs, bytes);
@@ -36,7 +36,7 @@ void Bridge::before_step(JobSystem&) {
     create_bodies();
 }
 
-// Ölenleri bulmak için bütün gövdelere bakmak yalnızca sayılar tutmayınca gerekir.
+// Looking at all bodies to find the dead ones is needed only when the counts do not match.
 void Bridge::remove_bodies() {
     const usize linked = linked_.entity_count();
     usize missing = body_count_ > linked ? body_count_ - linked : 0;
@@ -49,7 +49,7 @@ void Bridge::remove_bodies() {
             --missing;
         }
     }
-    // Kalanların entity'si yaşıyor: BodyRef'i kaldırılmış ya da BodyDesc'i yeniden eklenmiş.
+    // The entities of the rest are alive: their BodyRef was removed or their BodyDesc was added again.
     for (u32 index = 0; index < end && missing != 0; ++index) {
         const physics::BodyId id = bodies_->body_at(index);
         if (id.generation == 0) {
@@ -73,7 +73,8 @@ void Bridge::create_bodies() {
     if (pending_.entity_count() == 0) {
         return;
     }
-    // Gövdesi kurulan entity taşınır, bu yüzden liste önceden alınır. Sığmayan sonraki adıma kalır.
+    // An entity whose body is created moves, so the list is taken beforehand. What does not fit is left for the next
+    // step.
     u32 count = 0;
     entities_->for_each(pending_, [&](Entity entity, const physics::BodyDesc&) {
         if (count < born_capacity_) {
@@ -102,7 +103,7 @@ void Bridge::write_pose(u32 body) {
     }
     const Entity entity = entity_of(bodies_->user(id));
     if (!entities_->is_alive(entity)) {
-        return; // before_step'ten sonra öldü
+        return; // died after before_step
     }
     const physics::BodyState state = bodies_->state(id);
     Pose& pose = entities_->get<Pose>(entity);

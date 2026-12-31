@@ -19,24 +19,24 @@ class SystemPart;
 
 enum class CommandKind : u32 { create, destroy, add, remove };
 
-// Kayıtlar 8 bayt hizalıdır, bytes değerleriyle birlikte sonraki kayda uzaklıktır.
+// Records are 8-byte aligned, bytes is the distance to the next record, values included.
 struct CommandHeader {
     CommandKind kind;
     u32 bytes;
 };
 
-// Arkasında count tane ComponentValue, onların arkasında değerler durur.
+// Followed by count ComponentValues, and after them the values.
 struct alignas(8) CreateCommand {
     CommandHeader header;
-    Entity result; // uygulanınca yazılır, ona kadar geçersiz
+    Entity result; // written when applied, invalid until then
     u32 count;
 };
 
-// destroy, add ve remove. Değer kaydın arkasında durur.
+// destroy, add and remove. The value sits after the record.
 struct ComponentCommand {
     CommandHeader header;
     Entity entity;
-    const CreateCommand* pending; // null değilse hedef onun sonucudur
+    const CreateCommand* pending; // if not null the target is its result
     const void* value;
     u32 component;
 };
@@ -46,11 +46,11 @@ struct CommandBlock {
     usize used;
 };
 
-// Uygulama sırası. call: sistem gövdesinin kaydettikleri çift, paralel çağrılar tek sayı alır.
+// The order of applying. call: even for what the system body records, parallel calls take a single odd number.
 struct StreamKey {
     u32 system;
     u32 call;
-    u64 begin; // parçanın ilk öğesi
+    u64 begin; // first item of the part
 };
 
 struct CommandStream {
@@ -59,13 +59,13 @@ struct CommandStream {
     CommandBlock* first;
 };
 
-// Worker başına. Bir parça beklerken aynı worker başka parçalara kayıt yapabilir, bu yüzden akışlar arenadan
-// alınan bağlı bloklardır. Arena uygulamadan sonra sıfırlanır.
+// Per worker. While one part waits, the same worker can record for other parts, so the streams are linked blocks taken
+// from the arena. The arena is reset after applying.
 struct alignas(64) WorkerCommands {
     Arena arena;
     CommandStream* streams = nullptr;
-    SystemPart* current = nullptr; // bu worker'ın en içte çalıştırdığı parça
-    u64 last_writer = 0; // bu bellekle kurulan son yazıcının numarası, güncellemeler arasında da artar
+    SystemPart* current = nullptr; // the innermost part this worker is running
+    u64 last_writer = 0; // number of the last writer made with this memory, also grows between updates
 };
 
 template <class T>
@@ -73,7 +73,8 @@ inline constexpr usize stored_bytes = std::is_empty_v<T> ? 0 : align_up(sizeof(T
 
 } // namespace detail
 
-// Komutlar uygulanınca oluşacak entity. Yalnızca onu döndüren yazıcının sonraki komutlarına hedef olabilir.
+// The entity that will exist once the commands are applied. It can only be a target for later commands of the writer
+// that returned it.
 class PendingEntity {
 private:
     friend class Commands;
@@ -82,13 +83,14 @@ private:
         : command_(command), memory_(memory), writer_(writer) {}
 
     const detail::CreateCommand* command_;
-    // Yazıcının kimliği. Arenadaki bir adres yetmezdi: sıfırlanan arena sonraki güncellemede aynı adresi verir.
+    // The writer's identity. An address in the arena would not be enough: a reset arena gives the same address in the
+    // next update.
     const detail::WorkerCommands* memory_;
     u64 writer_;
 };
 
-// Yapısal değişiklikleri kaydeder, Schedule::update bütün sistemler bitince uygular. Yalnızca verildiği parçada
-// kullanılır: parçanın içinden açılan parallel_for'da kayıt yapılamaz. Ölü entity'ye verilen komut atlanır.
+// Records structural changes, Schedule::update applies them when all systems are done. Used only in the part it was
+// given to: a parallel_for opened inside the part cannot record. A command for a dead entity is skipped.
 class Commands {
 public:
     Commands(const Commands&) = delete;
@@ -122,7 +124,7 @@ public:
     void add(PendingEntity entity, const T& value) {
         push_value({}, resolve(entity), value);
     }
-    // Sıfırlanmış olarak.
+    // Zeroed.
     template <class T>
     void add(Entity entity) {
         push(detail::CommandKind::add, entity, nullptr, component_index<T>(), 0);
@@ -172,20 +174,20 @@ private:
         return entity.command_;
     }
 
-    // Değerin yazılacağı yeri döndürür, value_bytes 0 ise null.
+    // Returns the place where the value will be written, null if value_bytes is 0.
     void* push(detail::CommandKind kind, Entity entity, const detail::CreateCommand* pending, u32 component,
                usize value_bytes);
     [[nodiscard]] u8* record(usize bytes);
     [[nodiscard]] void* allocate(usize bytes);
     void add_block(usize bytes);
-    // Sonraki komutlar yeni anahtarla sıralanır.
+    // Later commands are sorted with the new key.
     void begin_stream(const detail::StreamKey& key);
 
     detail::WorkerCommands* memory_;
-    u64 writer_; // memory_ içinde tek
+    u64 writer_; // unique within memory_
     const JobSystem* jobs_;
     detail::StreamKey key_;
-    // İlk komutta açılır, komut kaydetmeyen parça bellek kullanmaz.
+    // Opened on the first command, a part that records no command uses no memory.
     detail::CommandStream* stream_ = nullptr;
     detail::CommandBlock* block_ = nullptr;
     usize block_left_ = 0;

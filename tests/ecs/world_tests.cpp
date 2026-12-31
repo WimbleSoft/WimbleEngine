@@ -16,7 +16,7 @@ using test::Velocity;
 
 namespace {
 
-// Yalnızca bir archetype'ta entity varken.
+// While only one archetype has entities.
 const Archetype& only_archetype(const World& world) {
     const Archetype* found = nullptr;
     for (const Archetype* const archetype : world.archetypes()) {
@@ -82,7 +82,7 @@ TEST_CASE(ecs_rows_cross_the_chunk_boundary) {
     REQUIRE_EQ(archetype.rows_in_chunk(0), capacity);
     REQUIRE_EQ(archetype.rows_in_chunk(1), 1);
 
-    // İkinci chunk'ın tek satırı ilk chunk'taki boşluğa taşınır.
+    // The single row of the second chunk is moved to the gap in the first chunk.
     world.destroy_entity(entities[3]);
     REQUIRE_EQ(archetype.chunks.size(), 1);
     REQUIRE_EQ(archetype.entity_count, capacity);
@@ -94,7 +94,7 @@ TEST_CASE(ecs_rows_cross_the_chunk_boundary) {
         }
     }
 
-    // Son satırın kendisi silinince taşınan olmaz.
+    // When the last row itself is removed nothing is moved.
     world.destroy_entity(entities[capacity - 1]);
     test::require_consistent(world);
     REQUIRE_EQ(world.get<const Number>(entities[capacity]).value, capacity);
@@ -184,7 +184,7 @@ TEST_CASE(ecs_adding_and_removing_components_keeps_the_others) {
         }
     }
 
-    // Var olanı eklemek yalnızca değeri değiştirir, olmayanı çıkarmak etkisizdir.
+    // Adding one that exists only changes the value, removing one that does not exist has no effect.
     const usize archetypes = world.archetypes().size();
     world.add<Velocity>(entities[0], {5.0f, 6.0f});
     REQUIRE_EQ(world.get<const Velocity>(entities[0]).x, 5.0f);
@@ -204,7 +204,7 @@ TEST_CASE(ecs_component_added_without_a_value_is_zero) {
     World world;
     world.init();
     const Entity entity = world.create_entity(Position{});
-    // Aynı satır ve chunk önce dolu kullanılır.
+    // The same row and chunk are used full first.
     world.add<Number>(entity, {~u64{0}});
     world.remove<Number>(entity);
     world.add<Number>(entity);
@@ -222,7 +222,8 @@ struct Holder {
 
 } // namespace
 
-// Eski satır değer okunmadan silinseydi yerine gelen son satırın hızı eklenirdi.
+// If the old row were removed before the value was read, the velocity of the last row that took its place would be
+// added.
 TEST_CASE(ecs_added_value_may_live_in_the_moved_row) {
     test::register_components();
     register_component<Holder>("holder");
@@ -238,7 +239,7 @@ TEST_CASE(ecs_added_value_may_live_in_the_moved_row) {
 TEST_CASE(ecs_empty_chunks_return_to_the_pool) {
     test::register_components();
     World world;
-    // Geri dönmeyen tek bir chunk sonraki turda belleği bitirir.
+    // A single chunk that does not return exhausts the memory in the next round.
     world.init({.max_chunks = 4});
     for (int turn = 0; turn < 20; ++turn) {
         std::vector<Entity> entities;
@@ -264,7 +265,7 @@ TEST_CASE(ecs_world_returns_all_memory) {
             world.create_entity(Number{i}, Position{});
         }
         REQUIRE_EQ((world.query<const Number, With<Position>>().entity_count()), 5000);
-        // Yeni dünya baştan başlar: önceki turdan boş yuva ya da kaynak kalmaz.
+        // A new world starts from scratch: no empty slot or resource is left from the previous round.
         const Entity last = world.create_entity();
         REQUIRE_EQ(last.index, 5000);
         world.destroy_entity(last);
@@ -274,7 +275,7 @@ TEST_CASE(ecs_world_returns_all_memory) {
     }
 }
 
-// --- Süreci kapatması beklenen durumlar ---
+// --- Cases expected to end the process ---
 
 namespace {
 
@@ -298,7 +299,7 @@ CHILD_CASE(child_ecs_destroys_twice) {
     world.init();
     const Entity entity = world.create_entity(Number{1});
     world.destroy_entity(entity);
-    world.create_entity(Number{2}); // yuva dolu olsa da eski tutamaç geçersizdir
+    world.create_entity(Number{2}); // the old handle is invalid even if the slot is full
     world.destroy_entity(entity);
 }
 

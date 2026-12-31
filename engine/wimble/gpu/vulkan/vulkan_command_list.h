@@ -11,12 +11,13 @@ class VulkanCommandList final : public CommandList {
 public:
     void init(VulkanDevice& device, const Functions& vk);
 
-    // Karenin ilk zaman damgası begin'de, sonuncusu end'de alınır. İki buffer da sıfırlanmış olmalı.
-    // Pencereye dokunan komutlar window_commands'a yazılır: yalnızca onlar ekranı bekler ve ölçüme girmezler.
+    // The first timestamp of the frame is taken in begin, the last in end. Both buffers must have been reset.
+    // Commands that touch the window are written to window_commands: only they wait for the screen and they are not
+    // measured.
     void begin(VkCommandBuffer commands, VkCommandBuffer window_commands);
     void end();
     [[nodiscard]] VkCommandBuffer get() const { return commands_; }
-    // Yalnızca copy_to_window görüntü aldıysa kaydedilmiştir.
+    // Recorded only if copy_to_window got an image.
     [[nodiscard]] VkCommandBuffer get_window() const { return window_commands_; }
 
     void copy_buffer(BufferHandle dest, u64 dest_offset, BufferHandle source, u64 source_offset, u64 bytes) override;
@@ -37,7 +38,7 @@ public:
     void end_zone(u32 zone) override;
 
 private:
-    // Render pass'in dışında ve copy_to_window'dan önce.
+    // Outside a render pass and before copy_to_window.
     [[nodiscard]] bool can_record() const { return !in_render_pass_ && !copied_to_window_; }
     void begin_buffer(VkCommandBuffer commands) const;
     void end_buffer(VkCommandBuffer commands) const;
@@ -46,7 +47,7 @@ private:
 
     VulkanDevice* device_ = nullptr;
     const Functions* vk_ = nullptr;
-    // Açık karenin.
+    // Of the open frame.
     VkCommandBuffer commands_ = VK_NULL_HANDLE;
     VkCommandBuffer window_commands_ = VK_NULL_HANDLE;
     bool copied_to_window_ = false;

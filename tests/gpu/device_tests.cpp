@@ -63,7 +63,7 @@ void draw_pulled(gpu::CommandList& list, const gpu::Device& device, gpu::Pipelin
     list.draw(3, instance_count);
 }
 
-// Köşeler ekranda saat yönünün tersine: üst, sol alt, sağ alt.
+// The vertices are counterclockwise on the screen: top, bottom left, bottom right.
 std::vector<TestVertex> make_triangle(f32 center_x, f32 half_width, f32 depth, f32 r, f32 g, f32 b) {
     return {
         {{center_x, 0.8f, depth}, {r, g, b}},
@@ -102,7 +102,7 @@ TEST_CASE(gpu_missing_adapter_is_refused) {
         gpu::DeviceOwner device;
         REQUIRE(!device.init({.api = api, .adapter = 1000}));
         REQUIRE_EQ(memory_usage(MemoryTag::gpu).current, 0);
-        // Aynı nesne sonra kurulabilir.
+        // The same object can be initialized afterwards.
         REQUIRE(device.init({.api = api}));
     }
 }
@@ -110,7 +110,7 @@ TEST_CASE(gpu_missing_adapter_is_refused) {
 TEST_CASE(gpu_clear_color_is_srgb_encoded) {
     for (const gpu::Api api : test::gpu_apis) {
         const test::GpuScope device(gpu::DeviceDesc{.api = api});
-        // Satır 256 bayta tam sığmaz, geri okumanın satır hizalaması da denenir.
+        // The row does not fit 256 bytes exactly, so the row alignment of the readback is tried too.
         constexpr u32 width = 37;
         constexpr u32 height = 21;
         const gpu::TextureHandle target =
@@ -121,7 +121,7 @@ TEST_CASE(gpu_clear_color_is_srgb_encoded) {
         });
         const int red = test::srgb_byte(0.2);
         const int blue = test::srgb_byte(0.02);
-        // Kodlanmasaydı 51 olurdu.
+        // It would be 51 if it were not encoded.
         REQUIRE_GT(red, 100);
         for (const Pixel pixel : image.pixels) {
             REQUIRE(test::is_near(pixel, red, 255, blue, 1));
@@ -145,7 +145,7 @@ TEST_CASE(gpu_buffer_copies_keep_every_byte) {
 
         device->begin_frame();
         gpu::CommandList& list = device->begin_commands();
-        // Yükleme bölgesinin başı dolu olsun ki dönen konum sıfır olmasın.
+        // The start of the upload region must be in use so that the returned position is not zero.
         const gpu::UploadAllocation first = device->allocate_upload(10);
         const gpu::UploadAllocation upload = device->allocate_upload(bytes, 256);
         REQUIRE_EQ(first.offset, 0);
@@ -199,7 +199,7 @@ TEST_CASE(gpu_target_is_read_as_a_texture) {
             draw_pulled(list, *device, draw, vertices, vertices, 1);
             list.end_render_pass();
         });
-        // Aynı karede çizilip okunur, geçişin kendisi de denenir.
+        // Drawn and read in the same frame, the transition itself is tried too.
         const Image sampled = test::capture(*device, second, size, size, [&](gpu::CommandList& list) {
             begin_color_pass(list, first);
             draw_pulled(list, *device, draw, vertices, vertices, 1);
@@ -230,7 +230,7 @@ TEST_CASE(gpu_push_constants_reach_the_last_byte) {
             .name = "test push",
         });
         REQUIRE(pipeline.valid());
-        // Şeridin rengi numarasının bitleridir. Son bayt sonuncunun alfasında.
+        // The color of a stripe is the bits of its number. The last byte is in the alpha of the last one.
         f32 colors[8][4];
         static_assert(sizeof(colors) == gpu::max_push_bytes);
         for (u32 i = 0; i < 8; ++i) {
@@ -346,7 +346,7 @@ TEST_CASE(gpu_indexed_draw_stays_in_viewport_and_scissor) {
             {{-1.0f, 1.0f, 0.0f}, {1.0f, 1.0f, 0.0f}},
         };
         const gpu::BufferHandle vertices = create_vertices(*device, corners);
-        // İlk indeks atlanır, başlangıç konumu yok sayılsaydı dörtgen bozulurdu.
+        // The first index is skipped, if the start position were ignored the quad would be broken.
         const u32 index_data[] = {99, 0, 1, 2, 0, 2, 3};
         const gpu::BufferHandle indices = test::create_filled_buffer(*device, index_data, sizeof(index_data));
         const Image image = test::capture(*device, target, size, size, [&](gpu::CommandList& list) {
@@ -466,7 +466,7 @@ TEST_CASE(gpu_sixteen_zones_fit_in_a_frame) {
         const gpu::BufferHandle vertices = create_vertices(*device, make_triangle(0.0f, 0.9f, 0.0f, 1.0f, 1.0f, 1.0f));
         device->begin_frame();
         gpu::CommandList& list = device->begin_commands();
-        // İç içe: hepsi aynı çizimi kapsar, dıştaki içtekinden kısa olamaz.
+        // Nested: all of them cover the same draw, the outer cannot be shorter than the inner.
         u32 zones[count];
         for (u32 i = 0; i < count; ++i) {
             zones[i] = list.begin_zone(names[i]);
@@ -573,7 +573,7 @@ CHILD_CASE(gpu_upload_region_overflow) {
     gpu::UploadRegion region;
     region.init({{{0, 1}, memory.data()}, {{1, 1}, memory.data()}}, memory.size());
     region.begin_frame(0);
-    // Tam sığan istek geçer.
+    // A request that fits exactly passes.
     REQUIRE_EQ(region.allocate(1000, 16).offset, 0);
     REQUIRE_EQ(region.allocate(16, 16).offset, 1008);
     (void)region.allocate(1, 1);

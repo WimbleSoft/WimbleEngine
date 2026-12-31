@@ -5,16 +5,16 @@
 
 namespace wimble::physics {
 
-// Küçükten büyüğe, kararlı. Anahtarın alttaki first_byte baytı karşılaştırılmaz. scratch da count uzunluğundadır.
+// From small to large, stable. The lowest first_byte bytes of the key are not compared. scratch has length count too.
 void sort_keys(u64* keys, u64* scratch, u32 count, u32 first_byte);
 
-// Bütün worker'larla sıralama: sabit boylu parçalar ayrı ayrı sıralanır, sonra ikişer ikişer birleştirilir.
-// Aşamalar bitene kadar bu nesne, keys ve scratch yaşamalı.
+// Sorting with all workers: parts of fixed length are sorted separately, then merged two by two. This object, keys and
+// scratch must live until the stages are done.
 class KeySort {
 public:
     static constexpr u32 max_stages = 24;
 
-    // Aşamalar bitince keys sıralıdır.
+    // When the stages are done keys is sorted.
     void add_stages(StageRunner& runner, u64* keys, u64* scratch, u32 count);
 
 private:
@@ -22,7 +22,7 @@ private:
         const u64* from;
         u64* to;
         u32 count;
-        u32 run; // from içindeki sıralı parçaların boyu
+        u32 run; // length of the sorted parts in from
     };
 
     static void sort_chunks(void* context, u32 begin, u32 end, u32 worker);

@@ -1,4 +1,5 @@
-﻿# Zamanlanmış görev bunu çalıştırır: şifreli anahtarı yalnızca bu sürecin ortamına yükler, sonra çalıştırıcıyı başlatır.
+﻿# The scheduled task runs this: it loads the encrypted key only into the environment of this process, then starts the
+# runner.
 $ErrorActionPreference = 'Stop'
 $queue = Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..')).ProviderPath '.claude-runner'
 $errorFile = Join-Path $queue 'background-error.txt'

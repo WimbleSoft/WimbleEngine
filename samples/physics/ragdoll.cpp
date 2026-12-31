@@ -22,33 +22,34 @@ constexpr f32 radians(f32 degrees) {
 constexpr Quat no_turn{0.0f, 0.0f, 0.0f, 1.0f};
 constexpr Quat y_to_x{0.0f, 0.0f, -half_root, half_root};
 constexpr Quat y_to_minus_x{0.0f, 0.0f, half_root, half_root};
-// Omuz konisinin ortası kolu 45 derece yana, kalçanınki bacağı 30 derece öne gösterir: cos ve sin, yarım açının.
+// The middle of the shoulder cone points the arm 45 degrees to the side, that of the hip the leg 30 degrees forward:
+// cos and sin are of the half angle.
 constexpr Quat arm_right{0.0f, 0.0f, 0.382683432f, 0.923879533f};
 constexpr Quat arm_left{0.0f, 0.0f, -0.382683432f, 0.923879533f};
 constexpr Quat leg_forward{-0.258819045f, 0.0f, 0.0f, 0.965925826f};
 
-// Yerler ayakta duran bedende, ayakların altından. Komşu olmayan parçaların arası en az 3,5 cm: ilk adımda
-// birbirini itmesinler.
+// Places on a standing body, from the soles of the feet. Parts that are not neighbors are at least 3.5 cm apart: they
+// must not push each other in the first step.
 struct Part {
     f32 radius;
-    f32 half_height; // 0 ise küre
+    f32 half_height; // sphere if 0
     f32 mass;
     Vec3 center;
-    bool sideways; // ekseni omuzdan omuza
+    bool sideways; // its axis from shoulder to shoulder
 };
 constexpr Vec3 root{0.0f, 0.97f, 0.0f};
 constexpr Part parts[ragdoll_parts] = {
-    {0.100f, 0.0700f, 8.4f, root, true}, // kalça
-    {0.110f, 0.0500f, 12.2f, {0.0f, 1.14f, 0.0f}, true}, // karın
-    {0.125f, 0.0700f, 12.0f, {0.0f, 1.35f, 0.0f}, true}, // göğüs
-    {0.115f, 0.0000f, 5.2f, {0.0f, 1.68f, 0.0f}, false}, // baş
-    {0.045f, 0.1000f, 2.0f, {0.25f, 1.275f, 0.0f}, false}, // üst kollar
+    {0.100f, 0.0700f, 8.4f, root, true}, // pelvis
+    {0.110f, 0.0500f, 12.2f, {0.0f, 1.14f, 0.0f}, true}, // belly
+    {0.125f, 0.0700f, 12.0f, {0.0f, 1.35f, 0.0f}, true}, // chest
+    {0.115f, 0.0000f, 5.2f, {0.0f, 1.68f, 0.0f}, false}, // head
+    {0.045f, 0.1000f, 2.0f, {0.25f, 1.275f, 0.0f}, false}, // upper arms
     {0.045f, 0.1000f, 2.0f, {-0.25f, 1.275f, 0.0f}, false},
-    {0.040f, 0.1100f, 1.7f, {0.25f, 0.98f, 0.0f}, false}, // ön kollar
+    {0.040f, 0.1100f, 1.7f, {0.25f, 0.98f, 0.0f}, false}, // forearms
     {0.040f, 0.1100f, 1.7f, {-0.25f, 0.98f, 0.0f}, false},
-    {0.075f, 0.1800f, 10.6f, {0.10f, 0.70f, 0.0f}, false}, // uyluklar
+    {0.075f, 0.1800f, 10.6f, {0.10f, 0.70f, 0.0f}, false}, // thighs
     {0.075f, 0.1800f, 10.6f, {-0.10f, 0.70f, 0.0f}, false},
-    {0.055f, 0.1875f, 4.3f, {0.10f, 0.2425f, 0.0f}, false}, // baldırlar
+    {0.055f, 0.1875f, 4.3f, {0.10f, 0.2425f, 0.0f}, false}, // shins
     {0.055f, 0.1875f, 4.3f, {-0.10f, 0.2425f, 0.0f}, false},
 };
 
@@ -58,22 +59,22 @@ struct Link {
     Vec3 place;
     Quat frame_a;
     Quat frame_b;
-    f32 cone; // derece, menteşede 0
-    f32 twist; // derece, menteşede üst sınır; alt sınırı 0
+    f32 cone; // degrees, 0 in a hinge
+    f32 twist; // degrees, the upper limit in a hinge; its lower limit is 0
     f32 friction_torque;
 };
-// Menteşede çerçevenin Y'si dönme eksenidir: diz ayağı arkaya, dirsek eli öne götürür.
+// In a hinge the frame's Y is the axis of rotation: the knee takes the foot back, the elbow takes the hand forward.
 constexpr Link links[ragdoll_joints] = {
-    {0, 1, {0.0f, 1.055f, 0.0f}, no_turn, no_turn, 25.0f, 15.0f, 5.0f}, // bel
-    {1, 2, {0.0f, 1.245f, 0.0f}, no_turn, no_turn, 25.0f, 15.0f, 5.0f}, // sırt
-    {2, 3, {0.0f, 1.52f, 0.0f}, no_turn, no_turn, 40.0f, 40.0f, 1.0f}, // boyun
-    {0, 8, {0.10f, 0.93f, 0.0f}, leg_forward, no_turn, 60.0f, 20.0f, 3.0f}, // kalça
+    {0, 1, {0.0f, 1.055f, 0.0f}, no_turn, no_turn, 25.0f, 15.0f, 5.0f}, // waist
+    {1, 2, {0.0f, 1.245f, 0.0f}, no_turn, no_turn, 25.0f, 15.0f, 5.0f}, // spine
+    {2, 3, {0.0f, 1.52f, 0.0f}, no_turn, no_turn, 40.0f, 40.0f, 1.0f}, // neck
+    {0, 8, {0.10f, 0.93f, 0.0f}, leg_forward, no_turn, 60.0f, 20.0f, 3.0f}, // pelvis
     {0, 9, {-0.10f, 0.93f, 0.0f}, leg_forward, no_turn, 60.0f, 20.0f, 3.0f},
-    {8, 10, {0.10f, 0.475f, 0.0f}, y_to_x, y_to_x, 0.0f, 130.0f, 2.0f}, // diz
+    {8, 10, {0.10f, 0.475f, 0.0f}, y_to_x, y_to_x, 0.0f, 130.0f, 2.0f}, // knee
     {9, 11, {-0.10f, 0.475f, 0.0f}, y_to_x, y_to_x, 0.0f, 130.0f, 2.0f},
-    {2, 4, {0.25f, 1.42f, 0.0f}, arm_right, no_turn, 80.0f, 45.0f, 1.0f}, // omuz
+    {2, 4, {0.25f, 1.42f, 0.0f}, arm_right, no_turn, 80.0f, 45.0f, 1.0f}, // shoulder
     {2, 5, {-0.25f, 1.42f, 0.0f}, arm_left, no_turn, 80.0f, 45.0f, 1.0f},
-    {4, 6, {0.25f, 1.13f, 0.0f}, y_to_minus_x, y_to_minus_x, 0.0f, 140.0f, 0.5f}, // dirsek
+    {4, 6, {0.25f, 1.13f, 0.0f}, y_to_minus_x, y_to_minus_x, 0.0f, 140.0f, 0.5f}, // elbow
     {5, 7, {-0.25f, 1.13f, 0.0f}, y_to_minus_x, y_to_minus_x, 0.0f, 140.0f, 0.5f},
 };
 
@@ -119,7 +120,7 @@ void spawn_ragdoll(const RagdollSink& world, DVec3 position, Quat rotation, Vec3
         body.velocity = velocity;
         body.shapes = &shape;
         body.shape_count = 1;
-        body.sweeps = i == 0 || i == 2 || i == 3; // kalça, göğüs, baş: uzuvlar onlara bağlı
+        body.sweeps = i == 0 || i == 2 || i == 3; // pelvis, chest, head: the limbs are attached to them
         out[i] = world.add(body);
         WIMBLE_CHECK(out[i].generation != 0, "ragdoll does not fit into the physics world");
     }
@@ -169,11 +170,11 @@ void build_ragdolls(World& world, u32 ragdolls, const Tile* valley) {
 }
 
 void drop_ragdolls(const RagdollSink& world, u32 ragdolls, bool on_valley) {
-    const f32 slope_x = on_valley ? 14.0f : 0.0f; // en dik yer, karo sınırının iki yanında
+    const f32 slope_x = on_valley ? 14.0f : 0.0f; // the steepest place, on both sides of the tile border
 
     constexpr u32 columns = 10;
     constexpr u32 rows = 4;
-    // Her duruşta sığacak kadar: boydan boya 1,8 m.
+    // Enough to fit in any pose: 1.8 m from end to end.
     constexpr f32 spacing = 2.0f;
     for (u32 i = 0; i < ragdolls; ++i) {
         const f32 x = (static_cast<f32>(i % columns) - 0.5f * static_cast<f32>(columns - 1)) * spacing;

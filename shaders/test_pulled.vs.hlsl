@@ -1,7 +1,7 @@
 #include "bindless.hlsli"
 
 struct Push {
-    uint2 vertex_buffers; // örnek numarasıyla seçilir
+    uint2 vertex_buffers; // chosen by the instance number
 };
 [[vk::push_constant]] ConstantBuffer<Push> push : register(b0);
 
@@ -10,7 +10,7 @@ struct VertexOutput {
     float3 color : COLOR0;
 };
 
-// Köşe: float3 konum, float3 renk.
+// Vertex: float3 position, float3 color.
 static const uint vertex_bytes = 24;
 
 VertexOutput main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {

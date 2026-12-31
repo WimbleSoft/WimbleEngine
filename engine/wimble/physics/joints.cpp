@@ -28,7 +28,7 @@ void JointSet::init(Arena& arena, u32 max_joints) {
 u32 JointSet::add(const Joint& source, Body* bodies, bool awake) {
     Body& a = bodies[source.body_a];
     Body& b = bodies[source.body_b];
-    // Hareketli olmayan gövdenin maskesi hep 0'dır.
+    // The mask of a body that does not move is always 0.
     const u32 free_colors = ~(a.joint_colors | b.joint_colors);
     if (pool_.available() == 0 || free_colors == 0) {
         return no_index;
@@ -73,7 +73,7 @@ void JointSet::remove(u32 index, Body* bodies) {
     b.joint_colors &= ~(1u << joint.color);
     set_awake(index, false);
     ++joint.generation;
-    // Nesli başa dönen yuva yeniden kullanılmaz.
+    // A slot whose generation wrapped around is not used again.
     if (joint.generation != 0) {
         pool_.give_back(index);
     }
@@ -95,7 +95,7 @@ void JointSet::update_groups() {
         return;
     }
     changed_ = false;
-    u32 next[color_count * type_count] = {}; // önce sayı, sonra listenin sıradaki yeri
+    u32 next[color_count * type_count] = {}; // first the count, then the next place in the list
     for (u32 i = 0; i < pool_.end(); ++i) {
         const u8 list = lists_[i].load(std::memory_order_relaxed);
         if (list != no_list) {

@@ -7,10 +7,10 @@ namespace wimble::gpu::dx12 {
 
 class Swapchain {
 public:
-    // Başarısızlıkta log yazar.
+    // Logs on failure.
     [[nodiscard]] bool init(IDXGIFactory6* factory, ID3D12CommandQueue* queue, HWND window, u32 width, u32 height,
                             bool vsync);
-    // Hiçbir arka görüntü GPU'da kullanılmıyorken çağrılır.
+    // Called while no back buffer is in use on the GPU.
     void destroy();
     [[nodiscard]] HRESULT resize(u32 width, u32 height);
     [[nodiscard]] HRESULT present();
@@ -22,7 +22,7 @@ public:
     [[nodiscard]] bool has_size(u32 width, u32 height) const { return width == width_ && height == height_; }
 
 private:
-    // İki kare uçuştayken üçüncüsü ekranda durabilsin.
+    // So a third can stay on the screen while two frames are in flight.
     static constexpr u32 buffer_count = 3;
 
     [[nodiscard]] HRESULT get_back_buffers();

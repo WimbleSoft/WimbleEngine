@@ -8,7 +8,7 @@
 #include <arm_neon.h>
 #endif
 
-// Elle vektörlü ölçüm döngüleri için dört float.
+// Four floats for hand vectorized measurement loops.
 namespace wimble::bench {
 
 #if defined(WIMBLE_X64)

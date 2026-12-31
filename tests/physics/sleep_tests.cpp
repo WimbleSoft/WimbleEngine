@@ -33,7 +33,7 @@ WorldDesc weightless_sleeping_world() {
     return desc;
 }
 
-// Üst yüzü y = 0'da olan zeminde üst üste kutular, adımı atacak iki worker ile.
+// Boxes on top of each other on ground with its top at y = 0, with two workers to take the step.
 struct StackScene {
     explicit StackScene(u32 boxes, const WorldDesc& desc = sleeping_world()) : jobs(JobSystemDesc{.worker_count = 2}) {
         world.init(desc);
@@ -79,7 +79,8 @@ TEST_CASE(island_forest_ignores_the_join_order) {
         for (u32 i = 0; i < count; ++i) {
             islands.reset(i);
         }
-        // Yedide bir aynı kalanlar tek zincir, bağlar uçtan ve ortadan aynı anda kurulur.
+        // Those with the same remainder of seven are one chain, the links are set up from the end and from the middle
+        // at the same time.
         jobs->parallel_for(count - 7, 4, [&](usize begin, usize end, u32) {
             for (usize i = begin; i < end; ++i) {
                 const u32 link = static_cast<u32>(i * 389 % (count - 7));
@@ -96,24 +97,24 @@ TEST_CASE(stack_sleeps) {
     StackScene scene(4);
     World& world = scene.world;
     scene.step(20);
-    scene.require_awake(true); // yarım saniye dolmadan uyumaz
+    scene.require_awake(true); // it does not sleep before half a second has passed
     scene.require_sleep();
     REQUIRE_EQ(world.stats().sleeping_bodies, 4u);
 
     const u64 hash = world.state_hash();
     for (u32 i = 0; i < 600; ++i) {
         scene.step(1);
-        REQUIRE_EQ(world.state_hash(), hash); // üç kopya da aynı
+        REQUIRE_EQ(world.state_hash(), hash); // all three copies are the same
     }
     scene.require_awake(false);
     REQUIRE_EQ(world.stats().pairs, 0u);
     REQUIRE_EQ(world.stats().manifolds, 0u);
-    // Uyuyanın temasları yerindedir.
+    // The contacts of a sleeper are in place.
     REQUIRE_EQ(world.contacts().count(), 4u);
 }
 
 TEST_CASE(falling_body_does_not_sleep) {
-    // Tepe noktasında bir an durur, uyursa havada asılı kalır.
+    // At its highest point it stands still for a moment, if it fell asleep it would hang in the air.
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
     World world;
@@ -131,7 +132,7 @@ TEST_CASE(woken_stack_stays_still) {
     StackScene scene(3);
     World& world = scene.world;
     scene.require_sleep();
-    // Zeminin taşıdığı yük: 3 x 1.000 kg'ın bir alt adımdaki ağırlığı.
+    // The load the ground carries: the weight of 3 x 1,000 kg in one substep.
     f32 load = 0.0f;
     for (u32 i = 0; i < world.contacts().end(); ++i) {
         const ContactPair& pair = world.contacts().pair(i);
@@ -160,7 +161,7 @@ TEST_CASE(island_sleeps_together) {
     StackScene scene(2);
     World& world = scene.world;
     const BodyId lonely = test::add_body(world, scene.box, BodyType::dynamic, {5.0, 0.5, 0.0});
-    // Aralarında temas yok, yalnızca eklem var.
+    // There is no contact between them, only a joint.
     SphericalDesc joint;
     joint.a = test::add_body(world, scene.box, BodyType::dynamic, {-5.0, 0.5, 0.0});
     joint.b = test::add_body(world, scene.box, BodyType::dynamic, {-7.0, 0.5, 0.0});
@@ -168,7 +169,7 @@ TEST_CASE(island_sleeps_together) {
     joint.anchor_b = {1.0f, 0.0f, 0.0f};
     REQUIRE(world.is_joint_valid(world.create_joint(joint)));
 
-    // Biri dürtüldükçe grubu uyumaz, başka gruptaki uyur.
+    // As long as one is nudged its group does not sleep, the one in the other group does.
     for (u32 i = 0; i < 120; ++i) {
         if (i % 10 == 0) {
             world.set_velocity(scene.stack[1], {0.3f, 0.0f, 0.0f}, {});
@@ -190,10 +191,11 @@ TEST_CASE(island_sleeps_together) {
     REQUIRE_EQ(world.stats().joints, 0u);
 }
 
-// --- Uyandıranlar ---
+// --- What wakes ---
 
 TEST_CASE(new_contact_wakes) {
-    // Uyuyan kutu çarpıldığı adımda uyanmalı: bir adım sabit davransa çarpanın momentumu kaybolurdu.
+    // A sleeping box must wake in the step in which it is hit: if it acted as static for one step the momentum of the
+    // one that hit it would be lost.
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
     test::JobScope jobs(JobSystemDesc{.worker_count = 2});
     World world;
@@ -211,7 +213,7 @@ TEST_CASE(new_contact_wakes) {
         const f32 momentum = ball_mass * world.state(ball).velocity.x + box_mass * world.state(target).velocity.x;
         REQUIRE_LT(std::abs(momentum - ball_mass * 5.0f), 0.001f * ball_mass * 5.0f);
         if (i == 15) {
-            REQUIRE(!world.is_awake(target)); // henüz değmedi
+            REQUIRE(!world.is_awake(target)); // it has not touched yet
         }
     }
     REQUIRE(world.is_awake(target));
@@ -228,9 +230,9 @@ TEST_CASE(velocity_wakes) {
 }
 
 TEST_CASE(destroyed_support_wakes) {
-    // Ayrı kapsamlar: bir thread aynı anda tek iş sisteminin worker'ı olabilir.
+    // Separate scopes: a thread can be a worker of only one job system at a time.
     {
-        // Yığının altındaki kutu silinince üsttekiler bir kutu boyu iner.
+        // When the box at the bottom of the pile is removed the ones above come down by one box.
         StackScene boxes(3);
         boxes.require_sleep();
         boxes.world.destroy_body(boxes.stack[0]);
@@ -243,7 +245,7 @@ TEST_CASE(destroyed_support_wakes) {
         boxes.require_sleep();
     }
     {
-        // Sabit zemin silinince hepsi düşer.
+        // When the static ground is removed all of them fall.
         StackScene floor(3);
         floor.require_sleep();
         floor.world.destroy_body(floor.ground);
@@ -263,7 +265,7 @@ TEST_CASE(destroyed_neighbour_wakes) {
     scene.step(1);
     scene.require_awake(true);
     REQUIRE(!scene.world.is_awake(lonely));
-    // Tek başına uyuyanın kendisi de silinebilir.
+    // One that sleeps alone can be removed itself too.
     scene.world.destroy_body(lonely);
     scene.require_sleep();
     REQUIRE_EQ(scene.world.stats().sleeping_bodies, 1u);
@@ -272,7 +274,7 @@ TEST_CASE(destroyed_neighbour_wakes) {
 TEST_CASE(destroyed_joint_wakes) {
     const Hull box = make_box({0.1f, 0.1f, 0.1f});
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
-    // Sarkacın eklemi ya da kancası silinir.
+    // The pendulum's joint or its hook is removed.
     for (const bool destroys_hook : {false, true}) {
         World world;
         world.init(sleeping_world());
@@ -305,13 +307,13 @@ TEST_CASE(moving_kinematic_body_wakes) {
     world.init(sleeping_world());
     const BodyId platform = test::add_body(world, plate, BodyType::kinematic, {0.0, -0.25, 0.0});
     const BodyId rider = test::add_body(world, box, BodyType::dynamic, {0.0, 0.5, 0.0});
-    // Platforma eklemle asılı, ona değmeyen cisim.
+    // A body that hangs from the platform with a joint and does not touch it.
     SphericalDesc desc;
     desc.a = platform;
     desc.b = test::add_round(world, 0.2f, 0.0f, BodyType::dynamic, {0.0, -2.0, 0.0});
     desc.anchor_b = {0.0f, 1.75f, 0.0f};
     REQUIRE(world.is_joint_valid(world.create_joint(desc)));
-    // Duran kinematik gövde zemin gibidir, ikisi de uyur.
+    // A kinematic body that stands still is like the ground, both sleep.
     for (u32 i = 0; i < five_seconds && world.awake_count() != 1; ++i) {
         world.step(*jobs);
     }
@@ -319,14 +321,14 @@ TEST_CASE(moving_kinematic_body_wakes) {
     REQUIRE(!world.is_awake(desc.b));
     REQUIRE(world.is_awake(platform));
 
-    // Durgun sayılacak kadar yavaş, ama üstündeki onunla gider.
+    // Slow enough to count as still, but the one on it goes with it.
     world.set_velocity(platform, {0.03f, 0.0f, 0.0f}, {});
     const f64 start = world.state(rider).position.x;
     for (u32 i = 0; i < 120; ++i) {
         world.step(*jobs);
         REQUIRE(world.is_awake(rider));
         REQUIRE(world.is_awake(desc.b));
-        // Eklem de cisimle birlikte uyanır, yoksa cisim düşerdi.
+        // The joint wakes together with the body too, otherwise the body would fall.
         const BodyState hung = world.state(desc.b);
         const Vec3 gap = to_vec3(hung.position - world.state(platform).position) + rotate(hung.rotation, desc.anchor_b);
         REQUIRE_LE(length(gap), 0.005f);
@@ -337,7 +339,7 @@ TEST_CASE(moving_kinematic_body_wakes) {
 TEST_CASE(late_fixed_body_wakes) {
     StackScene scene(1);
     scene.require_sleep();
-    // Kutuya 20 cm giren duvar onu yana iter.
+    // A wall that goes 20 cm into the box pushes it sideways.
     test::add_body(scene.world, scene.box, BodyType::fixed, {0.8, 0.5, 0.0});
     scene.step(2);
     scene.require_awake(true);
@@ -346,7 +348,7 @@ TEST_CASE(late_fixed_body_wakes) {
 }
 
 TEST_CASE(late_fixed_body_wakes_only_what_it_touches) {
-    // Geniş ve eğik levhanın kutusu üç küreyle de örtüşür, 20 mm'den yakını yalnızca biridir.
+    // The box of the wide tilted slab overlaps all three spheres, only one of them is closer than 20 mm.
     const Hull plate = make_box({10.0f, 0.1f, 10.0f});
     const Quat tilt = test::rotation_about({0.0f, 0.0f, 1.0f}, 0.785398163f);
     const Vec3 normal = rotate(tilt, {0.0f, 1.0f, 0.0f});
@@ -369,7 +371,7 @@ TEST_CASE(late_fixed_body_wakes_only_what_it_touches) {
         REQUIRE(!world.is_awake(beside));
         REQUIRE(!world.is_awake(away));
     }
-    // Uyurken levhayla çifti kurulmadı. Uyanıp ona gidince içinden geçmemeli.
+    // While it slept no pair was set up with the slab. When it wakes and goes there it must not pass through.
     world.set_velocity(beside, normal * -0.5f, {});
     for (u32 i = 0; i < 60; ++i) {
         world.step(*jobs);
@@ -377,7 +379,7 @@ TEST_CASE(late_fixed_body_wakes_only_what_it_touches) {
     }
 }
 
-// --- Sınırlar ---
+// --- Limits ---
 
 TEST_CASE(late_fixed_body_waits_for_room) {
     WorldDesc desc = sleeping_world();
@@ -392,7 +394,7 @@ TEST_CASE(late_fixed_body_waits_for_room) {
     for (u32 i = 0; i < 10; ++i) {
         scene.step(1);
         scene.require_awake(false);
-        // Beklerken duvarın çevresi yeniden aranmaz.
+        // While it waits, the surroundings of the wall are not searched again.
         REQUIRE_EQ(WorldTesting::searched_shapes(world), 0u);
     }
     world.destroy_body(first);
@@ -418,7 +420,7 @@ TEST_CASE(joint_to_a_waiting_body_stays_whole) {
     joint.anchor_a = {0.5f, 0.0f, 0.0f};
     joint.anchor_b = {-0.5f, 0.0f, 0.0f};
     REQUIRE(world.is_joint_valid(world.create_joint(joint)));
-    // a'ya yer yok. b durgun ama onu bekler, tek başına uyusa ayrı gruplarda kalırlardı.
+    // There is no space for a. b is still but waits for it, if it fell asleep alone they would stay in separate groups.
     for (u32 i = 0; i < 100; ++i) {
         world.step(*jobs);
         REQUIRE(!world.is_awake(joint.a));
@@ -439,9 +441,10 @@ TEST_CASE(joint_to_a_waiting_body_stays_whole) {
 }
 
 TEST_CASE(waiting_island_is_not_walked) {
-    // Yer bekleyen 4.000'lik zincirin halkasını dolaşmak en az 8 us sürer (hesap), boyuna bakmak bir şey tutmaz. Yavaş
-    // derlemelerde 2.400: eniyilenmemiş kodda üye başına en az 2 ns ile 4,8 us, sınır yine 3 us. Zincir 2.000'i aşan
-    // moloz olduğu için 32 değil 8 adımda uyur, tek alt adım da ölçülen evreyi etkilemez.
+    // Walking the ring of a chain of 4,000 waiting for space takes at least 8 us (computed), looking at its size costs
+    // nothing. In slow builds 2,400: in unoptimized code 4.8 us with at least 2 ns per member, the limit is still 3 us.
+    // The chain is debris above 2,000, so it sleeps in 8 steps instead of 32, and a single substep does not affect the
+    // measured phase either.
     constexpr u32 count = test::slow_divisor == 1 ? 4000 : 2400;
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
@@ -477,7 +480,8 @@ TEST_CASE(waiting_island_is_not_walked) {
     REQUIRE_EQ(world.awake_count(), 0u);
     test::progress();
 
-    // Bir eksik yer var. Uyandırma bu evrede yapılır; en kısa süre, araya giren işlerden etkilenmez.
+    // One place is missing. The waking is done in this phase; the shortest time is not affected by work that gets in
+    // between.
     test::add_body(world, box, BodyType::kinematic, {0.0, 10.0, 0.0});
     const auto shortest = [&] {
         u64 least = ~u64{0};
@@ -495,7 +499,7 @@ TEST_CASE(waiting_island_is_not_walked) {
     REQUIRE_EQ(world.awake_count(), 1u);
     REQUIRE_LT(waiting, idle + 3'000);
 
-    // İsteği tutulan üye silinince kalanlar tam sığar.
+    // When the member whose request is held is removed, the rest fit exactly.
     world.destroy_body(chain[0]);
     world.step(*jobs);
     REQUIRE_EQ(world.awake_count(), count);
@@ -512,7 +516,7 @@ TEST_CASE(wake_when_full) {
     const BodyId second = test::add_body(world, scene.box, BodyType::kinematic, {15.0, 5.0, 0.0});
     const DVec3 top = world.state(scene.stack[1]).position;
     world.wake(scene.stack[0]);
-    // Tek yer var, iki kutuluk grup sığmaz ve üstüne konan için zemin gibidir.
+    // There is only one place, a group of two boxes does not fit and is like the ground for the one put on it.
     for (u32 i = 0; i < 20; ++i) {
         scene.step(1);
         scene.require_awake(false);
@@ -529,7 +533,8 @@ TEST_CASE(wake_when_full) {
 }
 
 TEST_CASE(debris_rule) {
-    // Boşlukta 0,2 m/s ile giden cisim ancak kalabalıkta, moloz ise durgun sayılır. Kalabalık, duran kinematikler.
+    // A body moving at 0.2 m/s in empty space counts as still only in a crowd, and only if it is debris. The crowd is
+    // kinematic bodies standing still.
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
     test::JobScope jobs(JobSystemDesc{.worker_count = 2});
     for (const u32 crowd : {1998u, 1999u}) {
@@ -562,7 +567,7 @@ TEST_CASE(debris_rule) {
     }
 }
 
-// --- Aynılık ve bellek ---
+// --- Sameness and memory ---
 
 namespace {
 
@@ -572,7 +577,7 @@ struct SleepRun {
     u32 fewest_asleep_later;
 };
 
-// İki piramit ve bir ragdoll. Piramitler uyur, sonra birine küre çarpar, öbürünün altından kutu silinir.
+// Two pyramids and a ragdoll. The pyramids sleep, then a sphere hits one and a box is removed from under the other.
 SleepRun run_sleepers(u32 worker_count) {
     test::JobScope jobs(JobSystemDesc{.worker_count = worker_count});
     constexpr u32 boxes = 12;

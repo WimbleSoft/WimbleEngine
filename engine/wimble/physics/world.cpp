@@ -20,7 +20,7 @@ namespace wimble::physics {
 
 namespace {
 
-constexpr usize reserve_bytes = 1024 * mib; // yalnızca adres, commit bütçeyle sınırlı
+constexpr usize reserve_bytes = 1024 * mib; // address space only, the commit is limited by the budget
 constexpr u32 new_pair_block = 64;
 constexpr u64 no_key = ~u64{0};
 
@@ -29,10 +29,10 @@ constexpr u32 find_grain = 16;
 constexpr u32 fill_grain = 64;
 constexpr u32 pair_blocks_per_part = 8;
 constexpr u32 surface_words_per_part = 4;
-// Çifti düşen şekillerden bir adımda en az bu kadarı yeniden aranır, boş yer varsa daha çoğu.
+// Of the shapes whose pairs were dropped at least this many are searched again per step, more if there is room.
 constexpr u32 min_pair_retries = 64;
 constexpr u32 pairs_per_shape = 32;
-// Uyuyacak grup bu kadar adımda bir aranır.
+// A group to put to sleep is looked for once in this many steps.
 constexpr u32 sleep_interval = 8;
 
 constexpr f32 min_box_margin = 0.02f;
@@ -43,10 +43,11 @@ bool is_finite(const Vec3& v) {
 }
 
 bool is_unit(const Quat& q) {
-    return std::abs(length(q) - 1.0f) <= 0.01f; // NaN'da yanlış
+    return std::abs(length(q) - 1.0f) <= 0.01f; // false for NaN
 }
 
-// f32'ye sığmayan konum ağaca NaN sokar, ilgisiz cisimler de aramada görünmez olurdu.
+// A position that does not fit in f32 would put NaN into the tree, and unrelated bodies would become invisible to the
+// search too.
 void check_position(const DVec3& position) {
     WIMBLE_CHECK(std::isfinite(position.x) && std::isfinite(position.y) && std::isfinite(position.z),
                  "body position is not finite");
@@ -76,7 +77,7 @@ void check_shape(const ShapeDesc& shape) {
                      "capsule half height must be finite and not negative: %g", static_cast<f64>(shape.half_height));
         size = shape.type == ShapeType::sphere ? shape.radius : shape.radius + shape.half_height;
     }
-    // Dev şekil çift aramada binlerce karo yerine baktırırdı.
+    // A giant shape would make the pair search look at thousands of tile places.
     WIMBLE_CHECK(size <= max_shape_size, "shape is larger than %g m: %g", static_cast<f64>(max_shape_size),
                  static_cast<f64>(size));
     WIMBLE_CHECK(is_finite(shape.offset), "shape offset is not finite");
@@ -102,14 +103,15 @@ void check_body(const BodyDesc& desc) {
 }
 
 constexpr f32 half_turn = 3.14159265f;
-// Çözücünün hiç ulaşamayacağı açı. Sınır tam pi olsaydı eklem, açının pi'den -pi'ye atladığı yerde takılırdı.
+// An angle the solver can never reach. If the limit were exactly pi, the joint would get stuck where the angle jumps
+// from pi to -pi.
 constexpr f32 free_angle = 10.0f;
 
 f32 angle_limit(f32 angle) {
     return angle >= half_turn ? free_angle : angle;
 }
 
-// Merkezden çok uzakta f32 santimetrelerce yuvarlanır. Kutu hep dışarı yuvarlanır ki çift kaçmasın.
+// Very far from the center f32 rounds by centimeters. The box is always rounded outward so that no pair is missed.
 f32 round_down(f64 value) {
     const f32 rounded = static_cast<f32>(value);
     return rounded - std::abs(rounded) * 0x1p-23f;
@@ -119,14 +121,14 @@ f32 round_up(f64 value) {
     return rounded + std::abs(rounded) * 0x1p-23f;
 }
 
-// Şeklin dar kutusu ve ortası center'da olan dar küresi.
+// The tight box of the shape and its tight sphere centered at center.
 struct ShapeBounds {
     Aabb box;
     DVec3 center;
 };
 
 ShapeBounds shape_bounds(const Shape& shape, const BodyRecord& record) {
-    // İki şeklin payı birlikte contact_margin eder: temas mesafesindeki çift hep bulunur.
+    // The margins of two shapes together make contact_margin: a pair at contact distance is always found.
     constexpr f32 margin = 0.5f * contact_margin;
     const RelativeBounds relative = relative_bounds(shape, record.rotation);
     const Vec3 center = relative.center;
@@ -140,27 +142,27 @@ ShapeBounds shape_bounds(const Shape& shape, const BodyRecord& record) {
             record.position + center};
 }
 
-// Kutunun ortası, spheres_overlap'in gördüğü f32 toplamdan bulunur.
+// The middle of the box is found from the f32 sum that spheres_overlap sees.
 f32 distance_to_center(const Aabb& box, const DVec3& point) {
     const Vec3 twice = box.lower + box.upper;
     return length(to_vec3(point - DVec3{0.5 * static_cast<f64>(twice.x), 0.5 * static_cast<f64>(twice.y),
                                         0.5 * static_cast<f64>(twice.z)}));
 }
 
-// Dar küre büyütülmüş kürenin içinde mi. Kutu dönerken küçülebildiği için, kutudan çıkmamak merkezin payını
-// aşmadığını göstermez: küre ayrıca denetlenmese çift kaçardı.
+// Is the tight sphere inside the enlarged one. The box can shrink while turning, so not leaving the box does not show
+// that the center has not exceeded its margin: if the sphere were not checked separately a pair would be missed.
 bool sphere_contains(const Aabb& fat, const ShapeBounds& tight) {
     return distance_to_center(fat, tight.center) + tight.box.sphere_radius <= fat.sphere_radius;
 }
 
-// Hareket etmeyen şeklin kutusu dar kalır, küresi yalnızca kutunun yuvarlanması kadar büyür.
+// The box of a shape that does not move stays tight, its sphere grows only by the rounding of the box.
 Aabb fixed_box(const ShapeBounds& tight) {
     Aabb result = tight.box;
     result.sphere_radius += distance_to_center(result, tight.center);
     return result;
 }
 
-// Cisim bu kutudan ya da küreden çıkana kadar çift aranmaz.
+// No pairs are searched until the body leaves this box or sphere.
 Aabb grow_box(const ShapeBounds& tight, f32 radius, const Vec3& velocity) {
     f32 margin = 0.25f * radius;
     margin = margin < min_box_margin ? min_box_margin : margin;
@@ -177,7 +179,7 @@ Aabb grow_box(const ShapeBounds& tight, f32 radius, const Vec3& velocity) {
     return result;
 }
 
-// Bir adımda, dar kutunun içindeki temas payından ve tahmin edilmeyen derinlikten fazla gidilecek yol.
+// The path traveled in one step beyond the contact margin in the tight box and the unpredicted depth.
 Vec3 step_ahead(const Vec3& velocity) {
     const auto past_margin = [](f32 speed) {
         const f32 distance = std::abs(speed) * step_dt - 0.5f * (contact_margin + tuning::unpredicted_depth);
@@ -186,8 +188,8 @@ Vec3 step_ahead(const Vec3& velocity) {
     return {past_margin(velocity.x), past_margin(velocity.y), past_margin(velocity.z)};
 }
 
-// Şekil şimdi ve ahead kadar gidince büyütülmüş kutunun ve kürenin içinde mi. Temas adım içinde değecek çifti de kurar:
-// o çift adımdan önce aranmış olmalı.
+// Is the shape inside the enlarged box and sphere now and after moving by ahead. The contacts also set up a pair that
+// will touch during the step: that pair must have been searched before the step.
 bool stays_inside(const Aabb& fat, const ShapeBounds& tight, const Vec3& ahead) {
     if (!contains(fat, tight.box) || !sphere_contains(fat, tight)) {
         return false;
@@ -202,8 +204,8 @@ bool stays_inside(const Aabb& fat, const ShapeBounds& tight, const Vec3& ahead) 
     return contains(fat, moved.box) && sphere_contains(fat, moved);
 }
 
-// Asal eylemsizlikler yaklaşık %20'den farklı mı. Özdeğer aranmaz: iki uçtakinin farkı, ortalaması çıkarılmış
-// tensörün normunun 1,22 ile 1,41 katı arasındadır.
+// Do the principal inertias differ by more than about 20%. No eigenvalues are searched: the difference of the two
+// extremes is between 1.22 and 1.41 times the norm of the tensor with its mean removed.
 bool has_gyroscopic_torque(const Mat3& inertia) {
     const f32 mean = (inertia.cx.x + inertia.cy.y + inertia.cz.z) / 3.0f;
     const Vec3 diagonal{inertia.cx.x - mean, inertia.cy.y - mean, inertia.cz.z - mean};
@@ -212,12 +214,13 @@ bool has_gyroscopic_torque(const Mat3& inertia) {
     return 2.0f * norm_square > 0.04f * mean * mean;
 }
 
-// Şeklin süpürülen noktası, gövdenin kaydına göre ve onun eksenlerinde.
+// The swept point of the shape, relative to the body's record and in its axes.
 Vec3 middle_of(const Shape& shape) {
     return shape.type == ShapeType::hull ? shape.offset + rotate(shape.rotation, shape.hull->center) : shape.offset;
 }
 
-// Gövdenin ağırlık merkezi şeklin içinde mi. İki şeklin ortak yüzündeki merkez de sayılsın diye 1 mm payla.
+// Is the body's center of mass inside the shape. With a margin of 1 mm so that a center on the shared face of two
+// shapes counts too.
 bool covers_center(const Shape& shape) {
     constexpr f32 slack = 0.001f;
     const Vec3 center = rotate(conjugate(shape.rotation), -shape.offset);
@@ -250,7 +253,7 @@ u32 tile_slot(i32 x, i32 z) {
 f64 tile_corner(i32 tile) {
     return static_cast<f64>(tile) * tile_size;
 }
-// Konulabilecek en uzak karonun ötesi, hiç karosu olmayan iki numaraya sıkışır.
+// Past the farthest tile that can be placed, it is clamped to two numbers that never have a tile.
 i32 tile_coordinate(f64 position) {
     constexpr f64 most = max_tile + 2;
     const f64 tile = std::floor(position / tile_size);
@@ -286,7 +289,7 @@ void World::init(const WorldDesc& desc) {
         bodies_[i].generation = 0;
     }
     for (u32 i = desc.max_bodies; i < body_count; ++i) {
-        bodies_[i] = Body{}; // sabit
+        bodies_[i] = Body{}; // static
     }
     body_pool_.init(memory_, desc.max_bodies);
     shapes_ = require_array<Shape>(memory_, desc.max_shapes);
@@ -306,7 +309,7 @@ void World::init(const WorldDesc& desc) {
     new_tile_count_ = 0;
     all_shapes_ = {shapes_, tiles_, desc.max_bodies};
 
-    // 0. gövde ve son sekizlinin boş yuvaları.
+    // Body 0 and the empty slots of the last group of eight.
     const usize solver_bodies = static_cast<usize>(desc.max_awake) + 8;
     solver_bodies_ = require_array<SolverBody>(memory_, solver_bodies);
     solver_bodies_[0] = {};
@@ -336,13 +339,13 @@ void World::init(const WorldDesc& desc) {
     settle_steps_ = 0;
 
     contacts_.init(memory_, desc.max_pairs, desc.max_manifolds, body_count, desc.max_awake);
-    // Her worker'ın son parçası yarım kalabilir, max_pairs yine de sığsın.
+    // The last part of each worker may stay half full, max_pairs must still fit.
     new_pair_capacity_ =
         ((desc.max_pairs + new_pair_block - 1) / new_pair_block + JobSystem::max_workers) * new_pair_block;
     const usize key_count = new_pair_capacity_ > desc.max_shapes ? new_pair_capacity_ : desc.max_shapes;
     const usize scratch_bytes = 2 * key_count * sizeof(u64) + desc.max_manifolds * sizeof(ColorRequest);
     const usize solver_bytes = contacts_.batch_capacity() * sizeof(ContactBatch<f32x8>);
-    // Çift arama, ağaç kurulumu ve renk dağıtımı çözücüyle hiç aynı anda çalışmaz.
+    // The pair search, the tree build and the coloring never run at the same time as the solver.
     const usize batch_bytes = solver_bytes > scratch_bytes ? solver_bytes : scratch_bytes;
     static_assert(alignof(Manifold) >= alignof(ContactBatch<f32x8>));
     batches_ = memory_.alloc(batch_bytes, alignof(Manifold));
@@ -357,8 +360,9 @@ void World::init(const WorldDesc& desc) {
     const usize joint_batch_bytes = joints_.group_capacity() * sizeof(JointBatch<f32x8>);
     joint_batches_ = memory_.alloc(joint_batch_bytes, alignof(JointBatch<f32x8>));
     check_memory(joint_batches_ != nullptr, MemoryTag::physics, joint_batch_bytes);
-    // Alt adımda iki gövde aşaması ve en çok üç tur renk. Dışında başta üç, sonda iki ağaç kurulumu, askıdakiler, çift,
-    // temas, iki uyandırma, hazırlama, sekme, bitirme, kayıtlar ve uyutma.
+    // In a substep there are two body stages and at most three rounds of colors. Outside it three at the start, two
+    // tree builds at the end, the suspended ones, pairs, contacts, two wake-ups, preparation, bounce, finishing, events
+    // and putting to sleep.
     constexpr u32 solver_colors = ContactSet::color_count + JointSet::color_count;
     runner_.init(memory_, 44 +5 * BoxTree::max_build_stages + KeySort::max_stages + 2 * solver_colors +
                               desc.substeps * (2 + 3 * solver_colors));
@@ -372,7 +376,7 @@ void World::init(const WorldDesc& desc) {
     grown_.init(memory_, desc.max_pairs);
     touched_.init(memory_, desc.max_pairs);
     changed_.init(memory_, desc.max_manifolds);
-    // Uyandırma ve yeni değenler aynı diziyi çiftler için kullanır.
+    // Waking and the newly touching ones use the same array for pairs.
     color_change_first_ = require_array<u32>(
         memory_,
         AtomicBits::words_for(desc.max_pairs > desc.max_manifolds ? desc.max_pairs : desc.max_manifolds));
@@ -395,7 +399,7 @@ void World::destroy() {
     bodies_ = nullptr;
 }
 
-// --- Gövdeler ---
+// --- Bodies ---
 
 BodyId World::create_body(const BodyDesc& desc) {
     WIMBLE_CHECK(bodies_ != nullptr, "physics world is not initialized");
@@ -454,7 +458,7 @@ BodyId World::create_body(const BodyDesc& desc) {
         copy[index] = record;
     }
 
-    // Zincir verilen sırada kalsın diye sondan başa.
+    // From last to first so the chain stays in the given order.
     for (u32 i = desc.shape_count; i-- > 0;) {
         const ShapeDesc& source = desc.shapes[i];
         const u32 number = shape_pool_.take();
@@ -514,7 +518,7 @@ void World::destroy_body(BodyId id) {
         number = next;
     }
     if (sleeps) {
-        // Halkadan çıkar. Tek başına uyuyorsa kendisine bağlıdır.
+        // Leaves the ring. If it sleeps alone it is linked to itself.
         const IslandLink link = island_links_[id.index];
         island_links_[link.previous].next = link.next;
         island_links_[link.next].previous = link.previous;
@@ -535,7 +539,7 @@ void World::destroy_body(BodyId id) {
         solver_index_[last] = place;
     }
     ++body.generation;
-    // Nesli başa dönen yuva yeniden kullanılmaz.
+    // A slot whose generation wrapped around is not used again.
     if (body.generation != 0) {
         body_pool_.give_back(id.index);
     }
@@ -566,8 +570,9 @@ JointId World::create_joint(const HingeDesc& desc) {
     joint.type = JointType::hinge;
     joint.anchor_a = desc.anchor_a;
     joint.anchor_b = desc.anchor_b;
-    // Açı, aralığın ortasından ölçülür: pi'den -pi'ye atladığı yer yasak bölgenin ortasına düşer. Yoksa pi'yi biraz
-    // aşan kapak, yasak yarıdan geçerek alt sınıra savrulurdu.
+    // The angle is measured from the middle of the range: the place where it jumps from pi to -pi falls in the middle
+    // of the forbidden region. Otherwise a lid slightly past pi would be flung through the forbidden half to the lower
+    // limit.
     const SinCos turn = sin_cos(0.25f * (desc.lower + desc.upper));
     joint.frame_a = desc.frame_a * Quat{0.0f, turn.sin, 0.0f, turn.cos};
     joint.frame_b = desc.frame_b;
@@ -609,7 +614,7 @@ void World::destroy_joint(JointId id) {
     request_wake(body);
     request_wake(joints_.joint(id.index).body_b);
     joints_.remove(id.index, bodies_);
-    // Artık çarpışabilirler: çift ancak kutusu yeniden aranan şekilde bulunur.
+    // They can collide from now on: a pair is found only for a shape whose box is searched again.
     for (u32 number = bodies_[body].first_shape; number != no_index; number = shapes_[number].next) {
         moved_.set(number);
     }
@@ -639,7 +644,7 @@ void World::set_velocity(BodyId id, Vec3 linear, Vec3 angular) {
     WIMBLE_CHECK(is_valid(id), "body %u (generation %u) does not exist", id.index, id.generation);
     WIMBLE_CHECK(bodies_[id.index].type != BodyType::fixed, "fixed body %u cannot have a velocity", id.index);
     WIMBLE_CHECK(is_finite(linear) && is_finite(angular), "body velocity is not finite");
-    // Uyuyanı adımlar kopyalamaz: uyanması gecikirse hız hangi kopya okunursa okunsun durmalı.
+    // Steps do not copy a sleeper: if its waking is delayed, the velocity must be there whichever copy is read.
     const bool sleeps = is_asleep(id.index);
     for (u32 i = 0; i < 3; ++i) {
         if (i == current_ || sleeps) {
@@ -649,14 +654,15 @@ void World::set_velocity(BodyId id, Vec3 linear, Vec3 angular) {
     }
     cover_motion(id.index);
     request_wake(id.index);
-    // Değdiklerini adım uyandırır, eklemle bağlı olanlarla ise teması yoktur.
+    // The step wakes the ones it touches, with those connected by a joint it has no contact.
     if (!is_dynamic(id.index) && is_driven(id.index)) {
         joints_.for_each_of(bodies_, id.index, [this](u32, u32 other) { request_wake(other); });
     }
 }
 
-// Hız çift aramadan önce değişti. Büyütülmüş kutu bu adımda gidilecek yeri kapsamazsa çarpılacak cisimle çift ancak
-// içine girildikten sonra bulunur. Yavaş cismin şekillerine bakılmaz: kutu şimdiki yeri zaten kapsar.
+// The velocity changed before the pair search. If the enlarged box does not cover where it will go in this step, the
+// pair with the body it will hit is found only after it is inside. The shapes of a slow body are not looked at: the box
+// already covers its current place.
 void World::cover_motion(u32 body) {
     const BodyRecord& record = records()[body];
     const Vec3 ahead = step_ahead(record.velocity);
@@ -677,7 +683,7 @@ void World::cover_motion(u32 body) {
 void World::set_material(u8 number, const Material& value) {
     WIMBLE_CHECK(bodies_ != nullptr, "physics world is not initialized");
     WIMBLE_CHECK(number < max_materials, "material %u is outside the table", static_cast<u32>(number));
-    // Sonsuz sürtünme, yükü sıfır olan temasta NaN üretirdi.
+    // Infinite friction would give NaN on a contact without load.
     WIMBLE_CHECK(value.friction >= 0.0f && std::isfinite(value.friction) && value.restitution >= 0.0f &&
                      std::isfinite(value.restitution),
                  "friction and restitution must be finite and not negative: %g, %g",
@@ -696,7 +702,7 @@ void World::set_body_material(BodyId id, u8 number) {
     }
     contacts_.for_each_of(id.index, [this, id](u32 index) {
         ContactPair& pair = contacts_.pair(index);
-        pair.allowed_motion = -1.0f; // yüzey numarayı ancak yeniden hesaplanınca alır
+        pair.allowed_motion = -1.0f; // the surface takes the number only when it is computed again
         if (pair.point_count != 0) {
             request_wake(pair.body_a == id.index ? pair.body_b : pair.body_a);
         }
@@ -709,7 +715,7 @@ void World::move_body(u32 index, const DVec3& position, const Quat& rotation) {
     WIMBLE_CHECK(is_unit(rotation), "body rotation is not a unit quaternion");
     const Body& body = bodies_[index];
     const bool moves = body.type != BodyType::fixed;
-    // Eski yerinde ona yaslananlar.
+    // Those that leaned on it at its old place.
     contacts_.for_each_of(index, [this, index](u32 number) {
         const ContactPair& pair = contacts_.pair(number);
         if (pair.point_count != 0) {
@@ -734,8 +740,8 @@ void World::move_body(u32 index, const DVec3& position, const Quat& rotation) {
         tree.insert(number);
         moved_.set(number);
     }
-    // Yeni yerinde değdikleri. Çifti olmayanı find_pairs uyandırır; çifti olan uyuyana ise orada bakılmaz, yoksa yer
-    // bulamadığı için yeniden aranan zemin üstündekileri uyandırırdı.
+    // The ones it touches at its new place. One without a pair is woken by find_pairs; a sleeper with a pair is not
+    // looked at there, otherwise a floor searched again because it found no space would wake the ones on it.
     contacts_.for_each_of(index, [this, index](u32 number) {
         const ContactPair& pair = contacts_.pair(number);
         const u32 other = pair.body_a == index ? pair.body_b : pair.body_a;
@@ -769,7 +775,7 @@ u64 World::state_hash() const {
     return hash;
 }
 
-// --- Adım ---
+// --- Step ---
 
 void World::step(JobSystem& jobs) {
     WIMBLE_CHECK(bodies_ != nullptr, "physics world is not initialized");
@@ -804,9 +810,9 @@ void World::step(JobSystem& jobs) {
                inertias_,
                gyroscopic_inertias_,
                gyroscopic_lanes_};
-    // F yükü altındaki temas, alt adım sayısından bağımsız olarak F / (m w^2) kadar gömülü durur; m çiftin temas
-    // noktasındaki etkin kütlesidir. 30 Hz'te yığının altındaki 1,7 kg'lık kolda bu 4 cm'yi bulur. Sertliğin üst sınırı
-    // yığınların kararlılığıdır (tuning.h).
+    // A contact under load F stays sunk by F / (m w^2) whatever the number of substeps; m is the pair's effective mass
+    // at the contact point. At 30 Hz, for a 1.7 kg arm under a pile, this reaches 4 cm. The upper limit of the
+    // stiffness is the stability of piles (tuning.h).
     const f32 substep_rate = 1.0f / substep_dt_;
     const f32 contact_hertz = limit_hertz(substep_rate * tuning::contact_hertz_ratio);
     const Softness between_dynamic = make_softness(contact_hertz, tuning::contact_damping, substep_dt_);
@@ -829,7 +835,8 @@ void World::step(JobSystem& jobs) {
     joints_.update_groups();
 
     runner_.begin(worker_count_);
-    // Adımların arasında uyandırılan cismin çiftleri bu adımda aranmalı: hızlandırılmış ya da karosu yeni gelmiş olabilir.
+    // The pairs of a body woken between steps must be searched in this step: it may have been accelerated or its tile
+    // may have just arrived.
     if (sleeping_count_ == 0 || !wake_islands()) {
         start_search(0, 1, 0);
     }
@@ -842,7 +849,8 @@ void World::step(JobSystem& jobs) {
         stats_.manifolds += workers_[i].manifolds;
         stats_.reused_manifolds += workers_[i].reused_manifolds;
         stats_.points += workers_[i].points;
-        stats_.dropped_manifolds += workers_[i].unlisted_surfaces; // yer açarken ve çözücüde düşenlere eklenir
+        // It is added to while making space and for those dropped in the solver.
+        stats_.dropped_manifolds += workers_[i].unlisted_surfaces;
     }
     const u64 end = platform::now_ns();
 
@@ -868,7 +876,7 @@ void World::step(JobSystem& jobs) {
     stats_.yields = runner_.yields();
 }
 
-// Bundan sonraki aşamaları update_pairs ve ardından gelen tek parçalılar ekler.
+// The stages after this are added by update_pairs and the single part ones that follow it.
 void World::start_search(u32, u32, u32) {
     search_started_ = true;
     if (has_forces_) {
@@ -894,7 +902,7 @@ void World::start_search(u32, u32, u32) {
     runner_.add(&World::stage<&World::update_pairs>, this, 1, 1);
 }
 
-// --- Ağaçlar ---
+// --- Trees ---
 
 void World::add_tree_stages(BoxTree& tree) {
     if (tree.needs_build()) {
@@ -904,7 +912,7 @@ void World::add_tree_stages(BoxTree& tree) {
     }
 }
 
-// Kutular yazıldıktan sonra.
+// After the boxes are written.
 void World::finish_step(u32, u32, u32) {
     u32 lively = 0;
     for (u32 i = 0; i < worker_count_; ++i) {
@@ -913,7 +921,7 @@ void World::finish_step(u32, u32, u32) {
         stats_.lifted_bodies += workers_[i].lifted_bodies;
         lively += workers_[i].lively_bodies;
     }
-    // Durulmuş sahne kayıt aramaz.
+    // A settled scene looks for no events.
     if (lively != 0) {
         add_event_stages();
     } else {
@@ -932,7 +940,7 @@ void World::end_step(u32, u32, u32) {
         lively_.clear(body_pool_.end());
     }
     if (rested != 0 && step_index_ % sleep_interval == 0) {
-        add_island_stages(); // ağaçları onların sonuncusu yeniler
+        add_island_stages(); // the last of them refreshes the trees
     } else {
         update_trees();
     }
@@ -949,7 +957,7 @@ void World::update_trees() {
     }
 }
 
-// --- Karolar ---
+// --- Tiles ---
 
 bool World::set_tile(i32 x, i32 z, const Tile* tile) {
     WIMBLE_CHECK(bodies_ != nullptr && desc_.has_tiles, "physics world is not set up for tiles");
@@ -966,12 +974,12 @@ bool World::set_tile(i32 x, i32 z, const Tile* tile) {
     const TilePlace holder = is_waiting ? tile_changes_[waiting].place : tile_places_[slot];
     const bool by_other = taken && (holder.x != x || holder.z != z);
     if (tile == nullptr && (!taken || by_other)) {
-        return true; // zaten yok
+        return true; // it is not there anyway
     }
     if (by_other) {
         return false;
     }
-    // Aynı yuvanın iki isteği birleşir: uygulanan hep sonuncusudur.
+    // Two requests for the same slot are merged: the one applied is always the last.
     tile_changes_[waiting] = {{x, z}, tile};
     tile_change_count_ += is_waiting ? 0u : 1u;
     return true;
@@ -1027,7 +1035,7 @@ bool World::is_on_new_tile(u32 body) const {
     return false;
 }
 
-// Adımın başında, tek çekirdekte. Karo gelmeyen adımda bedeli yoktur.
+// At the start of the step, on one core. In a step where no tile arrives it costs nothing.
 void World::apply_tile_changes() {
     new_tile_count_ = 0;
     if (tile_change_count_ == 0) {
@@ -1044,7 +1052,7 @@ void World::apply_tile_changes() {
         tile_count_ += change.tile != nullptr ? 1u : 0u;
         tile_count_ -= replaced ? 1u : 0u;
         if (replaced) {
-            // Merkezi başka karoda olan düşebilir, kalanı karo dönene kadar uyur.
+            // One whose center is on another tile can fall, the rest sleep until the tile returns.
             contacts_.for_each_of(body, [this, body](u32 index) {
                 const ContactPair& pair = contacts_.pair(index);
                 const u32 other = pair.body_a == body ? pair.body_b : pair.body_a;
@@ -1076,7 +1084,7 @@ void World::apply_tile_changes() {
             request_wake(body);
         }
     }
-    // Çift ancak kutusu yeniden aranan şekilde bulunur.
+    // A pair is found only for a shape whose box is searched again.
     for (u32 i = 0; i < awake_count_; ++i) {
         for (u32 number = bodies_[awake_bodies_[i]].first_shape; number != no_index; number = shapes_[number].next) {
             moved_.set(number);
@@ -1084,7 +1092,7 @@ void World::apply_tile_changes() {
     }
 }
 
-// Temastan önce: tahmin, kimin yerinde duracağını bilmeli.
+// Before the contacts: the prediction must know who will stay in place.
 void World::find_suspended(u32 begin, u32 end, u32 worker) {
     u32 count = 0;
     for (u32 i = begin; i < end; ++i) {
@@ -1093,7 +1101,7 @@ void World::find_suspended(u32 begin, u32 end, u32 worker) {
             continue;
         }
         const bool suspended = !has_ground(index);
-        // Değişmeyene yazılmaz, gövdeyi az sonra başka çekirdekler okuyacak.
+        // One that does not change is not written, other cores will read the body shortly.
         if (bodies_[index].suspended != suspended) {
             bodies_[index].suspended = suspended;
         }
@@ -1113,7 +1121,8 @@ void World::hold_suspended(u32 begin, u32 end) {
     }
 }
 
-// Kutu ve küre karonun köşesine göre, iki şeklin payıyla. Küre, dünyadakinin f32'ye yuvarlanmış ortasını izler.
+// The box and sphere relative to the tile's corner, with the margin of two shapes. The sphere follows the f32-rounded
+// middle of the one in the world.
 Aabb World::box_in_tile(const Aabb& box, u32 slot) const {
     constexpr f32 pad = 0.5f * contact_margin + 1e-4f;
     const DVec3& corner = records()[desc_.max_bodies + slot].position;
@@ -1126,7 +1135,7 @@ Aabb World::box_in_tile(const Aabb& box, u32 slot) const {
     return result;
 }
 
-// visit(şekil numarası). Parçalar karonun dışına taşabildiği için bitişik karolara da bakılır.
+// visit(shape number). Parts can stick out of the tile, so the adjacent tiles are looked at too.
 template <class F>
 void World::query_tiles(const Aabb& box, const F& visit) const {
     const i32 end_x = tile_coordinate(static_cast<f64>(box.upper.x)) + 1;
@@ -1142,7 +1151,8 @@ void World::query_tiles(const Aabb& box, const F& visit) const {
     }
 }
 
-// Kutusu bu adımda değişmiş çiftin iki şekli artık ayrı mı. Karonun şekli için ölçü query_tiles'ınkiyle aynıdır.
+// Are the two shapes of a pair whose box changed in this step apart now. For a tile's shape the measure is the same as
+// in query_tiles.
 bool World::has_left(const ContactPair& pair) const {
     const bool a_in_tile = is_tile_shape(pair.shape_a);
     if (!a_in_tile && !is_tile_shape(pair.shape_b)) {
@@ -1158,7 +1168,7 @@ bool World::has_left(const ContactPair& pair) const {
            !tiles_[slot]->touches(place_in_tile(other), box_in_tile(fat_boxes_[number], slot));
 }
 
-// --- Çift arama ---
+// --- Pair search ---
 
 void World::search_later(u32 shape) {
     if (!waiting_.test(shape)) {
@@ -1167,7 +1177,7 @@ void World::search_later(u32 shape) {
     }
 }
 
-// Dolu dünyada bekleyenlerin hepsi her adım aranmasın diye sırayla, azar azar.
+// In turn, a few at a time, so that in a full world not all of those waiting are searched every step.
 void World::retry_dropped_pairs() {
     if (waiting_count_ == 0) {
         return;
@@ -1203,7 +1213,7 @@ void World::push_new_pair(WorkerData& data, u64 key) {
     new_pairs_[data.new_pair_next++] = key;
 }
 
-// Bu adımın listesi baştan alınır: moved_ aynı adımın sonunda yeniden dolar.
+// This step's list is taken from the start: moved_ fills up again at the end of the same step.
 void World::collect_moved_shapes() {
     const u32 end = shape_pool_.end();
     moved_.move_to(searched_, end);
@@ -1222,7 +1232,7 @@ void World::find_pairs(u32 begin, u32 end, u32 worker) {
         const bool is_free = moves_freely && solver_index_[body] != 0;
         const bool has_joints = bodies_[body].first_joint != no_index;
         const auto visit = [&](u32 other) {
-            // Köşeden köşeye bakan kutular örtüşse de içlerindeki şekiller uzaktır.
+            // Boxes that face each other corner to corner can overlap while the shapes inside are far apart.
             if (!spheres_overlap(fat_boxes_[number], fat_boxes_[other])) {
                 return;
             }
@@ -1233,7 +1243,7 @@ void World::find_pairs(u32 begin, u32 end, u32 worker) {
             if (has_joints && joints_.connects(bodies_, body, other_body)) {
                 return;
             }
-            // İkisi de aranıyorsa çifti küçük numaralı yazar.
+            // If both are being searched, the one with the smaller number writes the pair.
             if (other < number && searched_.test(other)) {
                 return;
             }
@@ -1241,9 +1251,10 @@ void World::find_pairs(u32 begin, u32 end, u32 worker) {
             if (contacts_.has(key)) {
                 return;
             }
-            // Uyuyanın yanına sabit ya da kinematik cisim konmuş ya da iki uyuyanın eklemi silinmiş. Değiyorlarsa
-            // uyanmaları istenir: duran kinematiğin temasına wake_touched bakmaz. Uyanık gövdesi olmayan çift kurulmaz.
-            // Uyanan gövdenin çiftleri yeniden arandığı için bu şekil bir daha aranmaz.
+            // A static or kinematic body was put next to a sleeper, or the joint of two sleepers was removed. If they
+            // touch they are asked to wake: wake_touched does not look at the contact of a kinematic body that stands
+            // still. A pair without an awake body is not set up. The pairs of a body that wakes are searched again, so
+            // this shape is not searched once more.
             if (!is_free && (!is_dynamic(other_body) || solver_index_[other_body] == 0)) {
                 if (are_touching(shapes_[number], shapes_[other], records()[body], records()[other_body])) {
                     request_wake(body);
@@ -1282,7 +1293,7 @@ void World::update_pairs(u32, u32, u32) {
         any_held_ = any_held_ || workers_[i].suspended_bodies != 0;
     }
     if (new_pair_overflow_.load(std::memory_order_relaxed) != 0) {
-        // Hangi çiftlerin sığdığı zamanlamaya bağlı kaldı. Tek çekirdekte, sabit sırayla yeniden.
+        // Which pairs fit depended on timing. Again on one core, in a fixed order.
         for (u32 i = 0; i < worker_count_; ++i) {
             workers_[i].new_pair_next = 0;
             workers_[i].new_pair_end = 0;
@@ -1290,8 +1301,9 @@ void World::update_pairs(u32, u32, u32) {
         new_pair_cursor_.store(0, std::memory_order_relaxed);
         new_pair_overflow_.store(0, std::memory_order_relaxed);
         find_pairs(0, searched_count_, 0);
-        // Listeye sığmayan çift hangi şeklinse o yeniden aranmalı. İlk taşma yalnızca worker'ların yarım bıraktığı
-        // parçalardan geldiyse şimdi hepsi sığmıştır: beklemeye yazılan, worker sayısına bağlı olmamalı.
+        // The shape whose pair did not fit in the list must be searched again. If the first overflow came only from the
+        // parts the workers left half full, all of them have fit now: what is put on the waiting list must not depend
+        // on the worker count.
         for (u32 i = 0; i < searched_count_ && new_pair_overflow_.load(std::memory_order_relaxed) != 0; ++i) {
             search_later(shape_list_[i]);
         }
@@ -1320,7 +1332,7 @@ void World::update_pairs(u32, u32, u32) {
     runner_.add(&World::stage<&World::number_new_pairs>, this, 1, 1);
 }
 
-// Numaralar tek çekirdekte, topluca ayrılır; çiftlerin kendisini bütün worker'lar doldurur.
+// The numbers are reserved in bulk on one core; the pairs themselves are filled by all workers.
 void World::number_new_pairs(u32, u32, u32) {
     if (contacts_.available() < new_pair_count_) {
         new_pair_count_ = choose_new_pairs(new_pair_count_);
@@ -1338,8 +1350,9 @@ void World::fill_new_pairs(u32 begin, u32 end, u32) {
     }
 }
 
-// Yer yetmiyor. Zeminden düşmek iç içe geçmekten kötüdür: önce hareketsiz cisimle olanlar alınır, onlar da sığmazsa en
-// büyük numaralı hareketli çiftler çıkarılır. Alınanlar new_pairs_'in başına gelir, dönen onların sayısıdır.
+// There is not enough space. Falling through the ground is worse than overlapping: those with a body that does not move
+// are taken first, and if they do not fit either, the highest numbered moving pairs are taken out. The ones taken come
+// to the front of new_pairs_, the return value is their count.
 u32 World::choose_new_pairs(u32 count) {
     u32 kept = 0;
     u32 rest = 0;
@@ -1357,7 +1370,7 @@ u32 World::choose_new_pairs(u32 count) {
 
     for (u32 index = contacts_.end(); index-- > 0 && contacts_.available() < kept;) {
         const ContactPair& pair = contacts_.pair(index);
-        // Uyuyanlarınki kalır: grup temaslarıyla birlikte uyanmalı.
+        // Those of sleepers stay: a group must wake together with its contacts.
         if (pair.shape_a == no_index || !contacts_.is_live(index) || !is_dynamic(pair.body_a) ||
             !is_dynamic(pair.body_b)) {
             continue;
@@ -1382,7 +1395,7 @@ void World::add_contact_stages() {
     runner_.add(&World::stage<&World::place_new_surfaces>, this, 1, 1);
 }
 
-// --- Temas ---
+// --- Contacts ---
 
 void World::count_contact(WorkerData& data, const ContactPair& pair, bool reused) {
     if (pair.point_count != 0) {
@@ -1396,7 +1409,8 @@ void World::count_contact(WorkerData& data, const ContactPair& pair, bool reused
     }
 }
 
-// Yeniden hesaplanan yüzey çözücüye girecekse ya da noktası kalmadıysa. Noktasız yuvayı update_colors geri verir.
+// If the recomputed surface will enter the solver or has no points left. update_colors gives the slot without points
+// back.
 void World::mark_surface(u32 manifold) {
     const Manifold& surface = contacts_.manifold(manifold);
     if (surface.point_count == 0 || surface.slot == no_index) {
@@ -1412,8 +1426,8 @@ void World::finish_mesh_pair(WorkerData& data, ContactPair& pair, bool reused) {
     count_contact(data, pair, reused);
 }
 
-// Temas hesabının gördüğü kayıt. Yerinde tutulan gövdenin hızı sonrası için saklanır: tahmin onu görse gövde komşusuna
-// varacak sanılır, uyuyan komşu her adım yeniden uyandırılırdı.
+// The record the contact computation sees. The velocity of a body held in place is stored for later: if the prediction
+// saw it, the body would be thought to reach its neighbor and a sleeping neighbor would be woken again every step.
 const BodyRecord& World::contact_record(u32 body, BodyRecord& copy) const {
     const BodyRecord& record = records()[body];
     if (!any_held_ || !is_held(body)) {
@@ -1425,7 +1439,8 @@ const BodyRecord& World::contact_record(u32 body, BodyRecord& copy) const {
     return copy;
 }
 
-// Yüzeyi olmayan çift. Yer ancak değince harcanır, değmezse worker onu sonraki çifte saklar.
+// A pair without a surface. A slot is spent only on touching, if it does not touch the worker keeps it for the next
+// pair.
 void World::refresh_new_pair(WorkerData& data, u32 index) {
     ContactPair& pair = contacts_.pair(index);
     BodyRecord copies[2];
@@ -1444,7 +1459,8 @@ void World::refresh_new_pair(WorkerData& data, u32 index) {
         }
         return;
     }
-    // Yer kalmadı. Değen çifte dokunulmaz, finish_new_surfaces aynı hesabı doğrudan kendi yuvasına yapar.
+    // No space left. The touching pair is left alone, finish_new_surfaces does the same computation directly into its
+    // own slot.
     ContactPair trial = pair;
     Manifold unused{};
     (void)refresh_contact(trial, unused, a, b, all_shapes_);
@@ -1455,7 +1471,7 @@ void World::refresh_new_pair(WorkerData& data, u32 index) {
     }
 }
 
-// Her kelimenin ilk yuvasını da yazar: yüzeyler paralel taşınır ama numaraları çift sırasında kalır.
+// Also writes the first slot of each word: surfaces are moved in parallel but their numbers stay in pair order.
 u32 World::count_touched_pairs() {
     const u32 words = AtomicBits::words_for(contacts_.end());
     u32 count = 0;
@@ -1494,14 +1510,16 @@ void World::place_new_surfaces(u32, u32, u32) {
     runner_.add(&World::stage<&World::remove_ended_pairs>, this, 1, 1);
 }
 
-// Yüzey havuzu yetmiyor. Önce hareketsiz cisimle olanlar alır; onlara da yetmezse en büyük numaralı hareketli çiftlerin
-// yüzeyi bırakılır. Sığmayan çift değmiyormuş gibi kalır ve her adım yeniden hesaplanır, ama yeniden aranmaz.
+// The surface pool is not enough. Those with a body that does not move take first; if it is not enough even for them,
+// the surfaces of the highest numbered moving pairs are released. A pair that does not fit stays as if it were not
+// touching and is computed again every step, but it is not searched again.
 void World::make_room_for_surfaces(u32 mesh_surfaces) {
     const u32 end = contacts_.end();
     const auto both_dynamic = [this](const ContactPair& pair) {
         return is_dynamic(pair.body_a) && is_dynamic(pair.body_b);
     };
-    // Çift ilk kurulduğu haline döner: staged_'de yer bulup bulmadığı zamanlamaya bağlıdır, izi kalmamalı.
+    // The pair goes back to its state when first set up: whether it found space in staged_ depends on timing and must
+    // leave no trace.
     const auto drop = [this](ContactPair& pair) {
         pair.position = {};
         pair.rotation = {};
@@ -1516,7 +1534,8 @@ void World::make_room_for_surfaces(u32 mesh_surfaces) {
     touched_.for_each(end, [&](u32 index) { needed += both_dynamic(contacts_.pair(index)) ? 0u : 1u; });
     for (u32 index = end; index-- > 0 && contacts_.available_manifolds() < needed;) {
         ContactPair& pair = contacts_.pair(index);
-        // Yeni değenin manifold'u henüz staged_ içindeki yeridir. Uyuyanlarınki kalır: grup temaslarıyla uyanmalı.
+        // The manifold of a newly touching one is still its place in staged_. Those of sleepers stay: a group must wake
+        // with its contacts.
         if (pair.shape_a == no_index || pair.manifold == no_index || touched_.test(index) ||
             !contacts_.is_live(index) || !both_dynamic(pair)) {
             continue;
@@ -1559,7 +1578,7 @@ void World::finish_new_surfaces(u32 begin, u32 end, u32 worker) {
             changed_.set(number);
             count_contact(data, pair, false);
         }
-        // Zinciri kısa kalan üçgen model çiftleri yeniden hesaplanır.
+        // Triangle mesh pairs whose chain was too short are computed again.
         for (u64 left = grown_.take_word(word); left != 0; left &= left - 1) {
             ContactPair& pair = contacts_.pair(word * 64 + static_cast<u32>(std::countr_zero(left)));
             const u32 wanted = pair.cache.b;
@@ -1581,7 +1600,8 @@ void World::collide_pairs(u32 begin, u32 end, u32 worker) {
         for (u32 lane = 0; lane < 8 && block * 8 + lane < pair_count; ++lane) {
             const ContactPair& pair = contacts_.pair(numbers[lane]);
             pairs[lane] = &pair;
-            // Kutusu değişmemiş iki şekil hâlâ değiyordur. Durulmuş sahnede kutulara hiç bakılmaz.
+            // Two shapes whose boxes have not changed still touch. In a settled scene the boxes are not looked at at
+            // all.
             if (searched_count_ != 0 && has_left(pair)) {
                 ended_.set(numbers[lane]);
                 continue;
@@ -1593,7 +1613,8 @@ void World::collide_pairs(u32 begin, u32 end, u32 worker) {
         }
 
         u32 still = find_still_pairs(pairs, alive, from);
-        // Sekizli ölçü kayıttaki hızı kullanır. Yerinde tutulan gövdenin ayrık çiftine refresh_contact yeniden bakar.
+        // The 8-wide measure uses the velocity in the record. For a separated pair of a body held in place
+        // refresh_contact looks again.
         for (u32 left = any_held_ ? still : 0u; left != 0; left &= left - 1) {
             const u32 lane = static_cast<u32>(std::countr_zero(left));
             const ContactPair& pair = *pairs[lane];
@@ -1637,7 +1658,7 @@ void World::collide_pairs(u32 begin, u32 end, u32 worker) {
     }
 }
 
-// --- Hızlı cisimler ---
+// --- Fast bodies ---
 
 f32 World::smallest_inner_radius(u32 body) const {
     f32 smallest = inner_radius(shapes_[bodies_[body].first_shape]);
@@ -1650,10 +1671,12 @@ f32 World::smallest_inner_radius(u32 body) const {
 
 bool World::is_fast(u32 body, const SolverBody& moved) const {
     const f32 straight = length(moved.delta_position);
-    // Birden çok şekilli gövde dönerken, merkezi dursa da şekilleri yol alır. Tek şeklin ortası ağırlık merkezidir.
+    // When a body with several shapes turns, its shapes travel even if its center stands still. The middle of a single
+    // shape is the center of mass.
     const u32 first = bodies_[body].first_shape;
     const f32 angle = shapes_[first].next != no_index ? angle_of(moved.delta_rotation) : 0.0f;
-    // Durulmuş sahnede şekillere bakılmaz: milimetreden kısa yol, temas payını geçemez.
+    // In a settled scene the shapes are not looked at: a path shorter than a millimeter cannot cross the contact
+    // margin.
     if (straight + angle * bodies_[body].radius <= 1e-3f) {
         return false;
     }
@@ -1667,9 +1690,9 @@ bool World::is_fast(u32 body, const SolverBody& moved) const {
     return straight + angle * arm > limit;
 }
 
-// Her şeklin ortasındaki, iç yarıçapının yarısı kadar küre eski yerinden yenisine süpürülür. Cismin kendisi değil:
-// yerde kayan cisim zemine takılırdı. Cisim yüzeye biraz girmiş durur, hızını sonraki adımın teması alır.
-// angle, adımdaki dönüş.
+// The sphere at the middle of each shape, half as large as its inner radius, is swept from its old place to the new.
+// Not the body itself: a body sliding on the ground would get stuck on it. The body stops slightly inside the surface,
+// and the contact of the next step takes its velocity. angle is the rotation in the step.
 void World::stop_at_surface(u32 body, f32 angle, const BodyRecord& from, BodyRecord& to) const {
     constexpr u32 most_parts = 16;
     const auto place_at = [&from, &to](f64 fraction) {
@@ -1683,7 +1706,8 @@ void World::stop_at_surface(u32 body, f32 angle, const BodyRecord& from, BodyRec
                                         a.z * before + b.z * after, a.w * before + b.w * after});
         return place;
     };
-    // Eklemli cisim durunca bağlı oldukları yoluna devam eder ve eklem o kadar açılır: yalnızca merkezi geçecekse durur.
+    // When a jointed body stops, the ones attached to it go on and the joint opens by that much: it stops only if its
+    // center would pass.
     const bool has_joints = bodies_[body].first_joint != no_index;
     const f64 core = has_joints ? 0.05 : 0.5;
     f64 fraction = 1.0;
@@ -1691,8 +1715,9 @@ void World::stop_at_surface(u32 body, f32 angle, const BodyRecord& from, BodyRec
         const Shape& shape = shapes_[number];
         const Vec3 middle = middle_of(shape);
         const f64 radius = core * static_cast<f64>(inner_radius(shape));
-        // Merkezden uzaktaki şekil yay çizer, süpürme ise düz gider. Yol, yay ile kirişinin arası radius'un dörtte
-        // birini aşmayacak kadar bölünür. Tek şekilli gövdede hep tek parçadır.
+        // A shape away from the center travels on an arc while the sweep goes straight. The path is divided so that the
+        // gap between the arc and its chord does not exceed a quarter of radius. For a body with a single shape it is
+        // always one piece.
         const f64 wanted = static_cast<f64>(angle) * std::sqrt(static_cast<f64>(length(middle)) / (2.0 * radius));
         const u32 parts = wanted < most_parts - 1 ? 1 + static_cast<u32>(wanted) : most_parts;
         const f64 part_size = 1.0 / static_cast<f64>(parts);
@@ -1723,20 +1748,20 @@ void World::stop_at_surface(u32 body, f32 angle, const BodyRecord& from, BodyRec
     }
 }
 
-// Son çare, hızlı cismi süpürme zaten durdurur. Arazi tek yüzlüdür: merkezi altına geçen cisim ona bir daha değmez,
-// sonsuza kadar düşerdi. Yalnızca bu adımda yüzeyi yukarıdan geçen alınır: delikten giren ya da altta doğan cisim
-// mağaradadır.
+// The last resort, a fast body is already stopped by the sweep. Terrain is one-sided: a body whose center passes below
+// never touches it again and would fall forever. Only one that crossed the surface from above in this step is put back:
+// a body that entered through a hole or was created below is in a cave.
 bool World::lift_above_terrain(u32 body, const BodyRecord& from, BodyRecord& record) const {
     const f64 height = static_cast<f64>(terrain_height(record.position.x, record.position.z));
     if (record.position.y >= height) {
         return false;
     }
-    // Deliğin üstünden gelen, yüzeyi değil deliği geçmiştir.
+    // One coming from above a hole crossed the hole, not the surface.
     const f64 height_before = static_cast<f64>(terrain_height(from.position.x, from.position.z));
     if (!std::isfinite(height_before) || from.position.y < height_before) {
         return false;
     }
-    // Merkezi boşlukta olan halka, ortasından geçen tepenin çevresinde yatabilir.
+    // A ring whose center is in empty space can lie around a hill that passes through its middle.
     bool is_solid = false;
     for (u32 number = bodies_[body].first_shape; number != no_index && !is_solid; number = shapes_[number].next) {
         is_solid = covers_center(shapes_[number]);
@@ -1749,7 +1774,7 @@ bool World::lift_above_terrain(u32 body, const BodyRecord& from, BodyRecord& rec
     return true;
 }
 
-// --- Sonucun yazılması ---
+// --- Writing the result ---
 
 void World::finish_bodies(u32 begin, u32 end, u32 worker) {
     const BodyRecord* const from = records();
@@ -1762,7 +1787,8 @@ void World::finish_bodies(u32 begin, u32 end, u32 worker) {
     for (u32 i = begin; i < end; ++i) {
         const u32 index = awake_bodies_[i];
         const SolverBody& body = solver_bodies_[i + 1];
-        // NaN'lı kutu ağaçta kardeşlerini de görünmez yapar, burada durmazsa hata başka cisimlerde ortaya çıkar.
+        // A box with NaN makes its siblings in the tree invisible too; if it does not stop here the error shows up in
+        // other bodies.
         WIMBLE_ASSERT(is_finite(body.velocity) && is_finite(body.angular_velocity) && is_finite(body.delta_position),
                       "body %u is not finite after the step", index);
         BodyRecord& record = to[index];
@@ -1790,7 +1816,7 @@ void World::finish_bodies(u32 begin, u32 end, u32 worker) {
             ++rested;
         }
 
-        // Hiçbir noktası 5 cm/s'ye varmayan iki cismin göreli hızı kayıt eşiklerinin altındadır.
+        // The relative velocity of two bodies with no point reaching 5 cm/s is below the event thresholds.
         const f32 reach_square = bodies_[index].radius * bodies_[index].radius;
         const auto is_lively = [reach_square](const BodyRecord& motion) {
             return dot(motion.velocity, motion.velocity) +

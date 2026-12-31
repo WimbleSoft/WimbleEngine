@@ -11,8 +11,8 @@ inline constexpr u32 max_components = 256;
 
 struct ComponentInfo {
     const char* name;
-    u64 id; // adın özeti, çalıştırmalar arasında değişmez
-    u32 size; // etikette 0
+    u64 id; // hash of the name, does not change between runs
+    u32 size; // 0 for a tag
 };
 
 namespace detail {
@@ -31,9 +31,10 @@ inline constexpr bool are_distinct<T, Rest...> = !(std::is_same_v<T, Rest> || ..
 
 } // namespace detail
 
-// Tek thread'den, tip ilk kullanılmadan önce çağrılır; statik başlatıcılardan çağrılmaz. name süreç boyunca
-// yaşamalı. Aynı tip ve adla yeniden çağrı aynı sıkı indeksi döndürür. Boş tipler etikettir, veri taşımaz.
-// Bileşenler bayt olarak kopyalanır: dünya bit bit karşılaştırılacaksa tipte dolgu baytı olmamalı.
+// Called from one thread, before the type's first use; not called from static initializers. name must live as long as
+// the process. Calling again with the same type and name returns the same dense index. Empty types are tags and carry
+// no data. Components are copied as bytes: if the world will be compared bit for bit, the type must have no padding
+// bytes.
 template <class T>
 u32 register_component(const char* name) {
     static_assert(std::is_object_v<T> && std::is_same_v<T, std::remove_cv_t<T>>);
@@ -52,7 +53,7 @@ template <class T>
 
 [[nodiscard]] const ComponentInfo& component_info(u32 component);
 
-// Sıkı indekslerin kümesi.
+// A set of dense indices.
 class ComponentMask {
 public:
     void add(u32 component) {
@@ -92,7 +93,8 @@ public:
         return value;
     }
 
-    // default değil: MSVC 14.52, /arch:AVX2 ile boş maskeyle karşılaştırmada hizasız adresi vmovaps ile okuyabilir.
+    // Not default: MSVC 14.52 with /arch:AVX2 can read an unaligned address with vmovaps when comparing with an empty
+    // mask.
     [[nodiscard]] bool operator==(const ComponentMask& other) const {
         for (u32 i = 0; i < word_count; ++i) {
             if (words_[i] != other.words_[i]) {

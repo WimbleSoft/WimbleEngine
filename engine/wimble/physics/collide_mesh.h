@@ -11,11 +11,13 @@ namespace wimble::physics {
 
 inline constexpr u32 max_mesh_surfaces = 4;
 
-// Üçgen model A'dır. rotation ve position, B şeklinin modele göre duruşudur. Normalleri yakın üçgenler tek yüzeyde
-// toplanır. Dönen: yüzey sayısı, en derini başta. Yüzey yoksa separation gerçek uzaklığı aşmaz.
+// The triangle mesh is A. rotation and position are the pose of shape B relative to the mesh. Triangles with close
+// normals are gathered into one surface. Returns the number of surfaces, the deepest first. Without a surface,
+// separation does not exceed the true distance.
 [[nodiscard]] u32 collide_mesh(const TriangleMesh& mesh, const Shape& b, const Quat& rotation, const Vec3& position,
                                HullContact (&surfaces)[max_mesh_surfaces], f32& separation);
-// Karonun arazisi için aynısı, position karonun köşesine göredir. Komşu karonun üstlendiği temas burada kurulmaz.
+// The same for a tile's terrain, position is relative to the tile's corner. A contact claimed by the neighboring tile
+// is not made here.
 [[nodiscard]] u32 collide_terrain(const Terrain& terrain, const Shape& b, const Quat& rotation, const Vec3& position,
                                   HullContact (&surfaces)[max_mesh_surfaces], f32& separation);
 

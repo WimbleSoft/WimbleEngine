@@ -1,11 +1,12 @@
 extends Node
-# nodes_gd sürümü: ajan başına bir Node3D. Bu düğüm adımın başında konumları kopyalar ve ızgarayı kurar.
+# The nodes_gd version: one Node3D per agent. This node copies the positions and builds the grid at the start of the
+# step.
 
 const Crowd := preload("res://crowd.gd")
 const CrowdGrid := preload("res://crowd_grid.gd")
 const CrowdNode := preload("res://nodes_gd_agent.gd")
 
-# Ölçümün başlangıç düğümünden (-1000) sonra, ajanlardan (0) önce.
+# After the start node of the measurement (-1000), before the agents (0).
 const MANAGER_PRIORITY: int = -500
 
 var _grid: CrowdGrid = CrowdGrid.new()
@@ -13,7 +14,7 @@ var _agents: Array[CrowdNode] = []
 var _positions: PackedVector2Array = PackedVector2Array()
 
 
-# Bir kez, sahneye eklenmeden önce.
+# Once, before it is added to the scene.
 func setup(agent_count: int) -> void:
 	process_physics_priority = MANAGER_PRIORITY
 	var side: float = Crowd.side_of(agent_count)

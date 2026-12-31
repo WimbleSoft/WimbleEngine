@@ -10,8 +10,8 @@ namespace wimble::physics {
 
 inline constexpr f32 depth_tolerance = 0.0005f;
 
-// Yüzeyde kalacak en çok dört nokta. En derin nokta hep kalır, öbürleri alanı en büyük yapacak biçimde seçilir.
-// position_of(i), i. noktanın yeri. Dönen: seçilen sayısı.
+// At most four points to keep on a surface. The deepest point always stays, the others are chosen to make the area
+// largest. position_of(i) is the place of point i. Returns the number chosen.
 template <class PositionOf>
 u32 choose_points(const PositionOf& position_of, const f32* separations, u32 count, const Vec3& normal,
                   u32 (&chosen)[4]) {

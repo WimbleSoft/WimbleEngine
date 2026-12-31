@@ -8,7 +8,7 @@
 
 namespace crowd_bench {
 
-// Durum dosyasındaki ajan kaydı, docs/godot-karsilastirma.md.
+// The agent record in the state file, docs/godot-comparison.md.
 struct StateRecord {
     wimble::f32 x;
     wimble::f32 z;

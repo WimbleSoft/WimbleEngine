@@ -85,8 +85,8 @@ void* BlockPool::alloc() {
         index = take_fresh();
     }
     if (index == none) {
-        // İlk bakıştan sonra son yeni bloklar alınıp geri verilmiş olabilir. Bir daha bakılmazsa
-        // havuz dolmadan null dönerdi.
+        // The last new blocks may have been taken and given back after the first look. Without looking again it would
+        // return null before the pool is full.
         index = pop();
     }
     if (index == none) {
@@ -104,7 +104,7 @@ void BlockPool::free(void* block) {
                   "block does not belong to this pool");
     const u32 index = static_cast<u32>(position);
 
-    // Listeye girdiği anda başka thread alabilir, önce işaretlenir.
+    // Another thread can take it the moment it enters the list, so it is marked first.
     retire_memory(block, block_size_);
     u64 head = head_.load(std::memory_order_relaxed);
     do {
@@ -121,7 +121,7 @@ u32 BlockPool::pop() {
         if (index == none) {
             return none;
         }
-        // Blok bu arada başkasına gittiyse okunan bağ eskidir, etiket CAS'i düşürür.
+        // If the block went to someone else meanwhile, the link read is old and the tag makes the CAS fail.
         WIMBLE_RACE_POINT();
         const u32 next = links_[index].load(std::memory_order_relaxed);
         WIMBLE_RACE_POINT();
@@ -161,7 +161,7 @@ bool BlockPool::grow() {
     WIMBLE_RACE_POINT();
     bool ok = true;
     const u32 available = committed_blocks_.load(std::memory_order_relaxed);
-    // Kilidi beklerken başka thread büyütmüş olabilir.
+    // Another thread may have grown it while waiting for the lock.
     if (available < capacity_ && fresh_.load(std::memory_order_relaxed) >= available) {
         const usize stepped = align_up((usize{available} + 1) * block_size_, commit_step_);
         const usize target = stepped < blocks_bytes_ ? stepped : blocks_bytes_;

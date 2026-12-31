@@ -6,14 +6,14 @@
 
 namespace crowd_bench {
 
-// bench/process_meter.h'nin GDScript'ten çağrılan hali. Başarısız ölçüm 0 döner.
+// bench/process_meter.h, callable from GDScript. A failed measurement returns 0.
 class CrowdMeter : public godot::RefCounted {
     GDCLASS(CrowdMeter, godot::RefCounted)
 
 public:
     int64_t now_ns() const;
     int64_t process_cycles() const;
-    // 200 ms sürer.
+    // Takes 200 ms.
     int64_t measure_cycles_per_second() const;
     int64_t private_bytes() const;
     int64_t process_mask() const;

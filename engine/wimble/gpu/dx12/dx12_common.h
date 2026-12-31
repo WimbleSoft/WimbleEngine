@@ -1,6 +1,6 @@
 #pragma once
 
-// Bu klasörün iç başlığı, dışarıdan eklenmez.
+// The internal header of this folder, not included from outside.
 
 #include "wimble/core/log.h"
 
@@ -18,7 +18,7 @@
 
 namespace wimble::gpu::dx12 {
 
-// Tek sahipli COM işaretçisi.
+// A COM pointer with a single owner.
 template <class T>
 class ComPtr {
 public:
@@ -31,12 +31,12 @@ public:
     T* operator->() const { return pointer_; }
     [[nodiscard]] explicit operator bool() const { return pointer_ != nullptr; }
 
-    // Dolduran çağrı için. Eskisini bırakır.
+    // For a call that fills it. Releases the old one.
     [[nodiscard]] T** put() {
         reset();
         return &pointer_;
     }
-    // Sahipliği çağırana verir.
+    // Gives ownership to the caller.
     [[nodiscard]] T* release() {
         T* const pointer = pointer_;
         pointer_ = nullptr;

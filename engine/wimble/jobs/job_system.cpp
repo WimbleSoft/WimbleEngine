@@ -16,10 +16,10 @@ namespace {
 
 constexpr u32 invalid_worker = 0xFFFFFFFF;
 
-// wait başka işleri aynı yığında çalıştırır, iç içe beklemeler için pay bırakılır. Yalnızca adres ayrılır.
+// wait runs other jobs on the same stack, room is left for nested waits. Only address space is reserved.
 constexpr usize worker_stack_bytes = 4 * mib;
 
-// Taramalar arasındaki en uzun bekleme, yaklaşık 0,8 us.
+// The longest wait between scans, about 0.8 us.
 constexpr u32 max_pauses = 64;
 
 struct ThreadBinding {
@@ -29,15 +29,16 @@ struct ThreadBinding {
 
 constinit thread_local ThreadBinding t_binding{nullptr, invalid_worker};
 
-// Yalnızca sahibi artırır, bu yüzden kilitli bir işlem gerekmez.
+// Only the owner increments it, so no locked instruction is needed.
 void bump(std::atomic<u64>& counter) {
     counter.store(counter.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
 }
 
 #if defined(WIMBLE_ASSERTS)
-// Bir worker'ın yığınındaki bitmemiş işler, en üstteki başta. Her halka, işi çağıran fonksiyonun yığınında durur.
+// The unfinished jobs on a worker's stack, the topmost first. Each link sits on the stack of the function that calls
+// the job.
 struct RunningJob {
-    const JobCounter* counter; // null olabilir
+    const JobCounter* counter; // can be null
     const RunningJob* below;
 };
 #endif
@@ -53,9 +54,9 @@ struct RunningJob {
 struct alignas(64) JobSystem::Worker {
     JobDeque deque;
 
-    // Uyandıranlar artırır, yalnızca sahibi bu adreste uyur.
+    // Wakers increment it, only the owner sleeps on this address.
     alignas(64) std::atomic<u32> wake_value{0};
-    std::atomic<u32> asleep{0}; // yalnızca snapshot için
+    std::atomic<u32> asleep{0}; // only for snapshot
 
     alignas(64) std::atomic<u64> executed{0};
     std::atomic<u64> stolen{0};
@@ -63,15 +64,15 @@ struct alignas(64) JobSystem::Worker {
     std::atomic<u64> sleeps{0};
     std::atomic<u64> wakes{0};
 #if defined(WIMBLE_ASSERTS)
-    const RunningJob* running = nullptr; // yalnızca sahibi kullanır
+    const RunningJob* running = nullptr; // used only by the owner
 #endif
 
-    // Kurulumdan sonra değişmez.
+    // Does not change after setup.
     alignas(64) JobSystem* system = nullptr;
-    u64 group_workers = 0; // aynı L3 grubundaki worker'ların bitleri
+    u64 group_workers = 0; // bits of the workers in the same L3 group
     u64 mask = 0;
     u32 index = 0;
-    u8 victims[max_workers] = {}; // çalma sırası, önce aynı grup
+    u8 victims[max_workers] = {}; // steal order, the same group first
     platform::Thread thread;
 };
 
@@ -118,7 +119,7 @@ void JobSystem::init(const JobSystemDesc& desc) {
         worker->system = this;
         worker->mask = placements[i].mask;
         worker->index = i;
-        // Her worker taramaya kendisinden sonrakinden başlar, hırsızlar aynı kuyruğa yığılmaz.
+        // Each worker starts scanning from the one after itself, so thieves do not pile onto the same queue.
         u32 victim_count = 0;
         for (u32 offset = 1; offset < count; ++offset) {
             const u32 other = (i + offset) % count;
@@ -137,7 +138,7 @@ void JobSystem::init(const JobSystemDesc& desc) {
 
     t_binding = {this, 0};
     caller_mask_ = desc.pin_workers ? bind_current_thread(workers_[0].mask) : 0;
-    // Thread'ler diğer kuyruklara bakar, hepsi kurulduktan sonra başlar.
+    // The threads look at the other queues, so they start after all of them are set up.
     for (u32 i = 1; i < count; ++i) {
         const bool created =
             platform::thread_create(workers_[i].thread, "wimble worker", worker_stack_bytes, worker_main, &workers_[i]);
@@ -161,8 +162,8 @@ void JobSystem::shutdown() {
         }
     }
 
-    // Buradan sonra bu kuyruğa kimse iş ekleyemez: yalnızca bu thread ekler ve artık iş çalıştırmaz. Hâlâ çalışan
-    // işlerin gönderdikleri kendi worker'larının kuyruğundadır, o worker kuyruğu boşalmadan çıkmaz.
+    // From here on nobody can add a job to this queue: only this thread adds and it no longer runs jobs. What the still
+    // running jobs submit goes to their own worker's queue, and that worker does not exit until its queue is empty.
     stopping_.store(1, std::memory_order_release);
     for (u32 i = 1; i < worker_count_; ++i) {
         WIMBLE_RACE_POINT();
@@ -198,13 +199,13 @@ void JobSystem::worker_main(void* argument) {
     }
 }
 
-// --- Gönderme ve bekleme ---
+// --- Submitting and waiting ---
 
 void JobSystem::submit_job(Job& job) {
     if (try_submit_job(job)) {
         return;
     }
-    // Sayaca hiç girmez: iş, gönderen dönmeden biter.
+    // It never enters the counter: the job finishes before the submitter returns.
     Worker& worker = current_worker();
     call_function(worker, job);
     bump(worker.executed);
@@ -216,13 +217,14 @@ bool JobSystem::try_submit_job(const Job& job) {
     if (!worker.deque.has_room()) {
         return false;
     }
-    // İş yayınlandığı anda bitebilir, sayaç önce artar.
+    // The job can finish the moment it is published, so the counter is raised first.
     if (job.counter != nullptr) {
         job.counter->add();
     }
     worker.deque.push(job);
     WIMBLE_RACE_POINT();
-    // sleep'teki çitle eşleşir: ya burada uyuyanın biti görülür ya da uyuyan son denetimde bu işi görür.
+    // Pairs with the fence in sleep: either the sleeper's bit is seen here or the sleeper sees this job in its last
+    // check.
     std::atomic_thread_fence(std::memory_order_seq_cst);
     if (sleepers_.load(std::memory_order_relaxed) != 0) {
         wake_sleeper(worker);
@@ -230,7 +232,8 @@ bool JobSystem::try_submit_job(const Job& job) {
     return true;
 }
 
-// Uyku protokolü try_submit_job'daki gibi: önce sayaç, sonra kuyruk, çit, uyuyanlar. Çit bütün işler için bir kez.
+// The sleep protocol is as in try_submit_job: first the counter, then the queue, the fence, the sleepers. One fence for
+// all jobs.
 void JobSystem::submit_batch(JobCounter& counter, Job* jobs, u32 count) {
     Worker& worker = current_worker();
     counter.add(count);
@@ -243,7 +246,7 @@ void JobSystem::submit_batch(JobCounter& counter, Job* jobs, u32 count) {
     for (u32 i = 0; i < pushed && sleepers_.load(std::memory_order_relaxed) != 0; ++i) {
         wake_sleeper(worker);
     }
-    // Sığmayanlar sayaca girdi, bu yüzden submit_job'dakinin tersine execute ile biter.
+    // Those that did not fit entered the counter, so unlike in submit_job they finish with execute.
     for (; pushed < count; ++pushed) {
         bump(worker.executed_inline);
         execute(worker, jobs[pushed]);
@@ -278,13 +281,13 @@ void JobSystem::call_function(Worker& worker, Job& job) {
 void JobSystem::execute(Worker& worker, Job& job) {
     JobCounter* const counter = job.counter;
     call_function(worker, job);
-    // Azaltmadan önce: wait'ten dönen thread bu işi sayılmış görür.
+    // Before the decrement: the thread returning from wait sees this job as counted.
     bump(worker.executed);
     if (counter != nullptr) {
         WIMBLE_RACE_POINT();
         const u32 waiter = counter->complete();
-        // Sayaç artık yok olmuş olabilir. Uyandırma adresi sistemin belleğinde, bekleyen çoktan dönmüşse
-        // artırmanın tek etkisi sebepsiz bir uyanmadır.
+        // The counter may be gone by now. The wake address is in the system's memory; if the waiter has long returned,
+        // the only effect of incrementing is a wake for no reason.
         WIMBLE_RACE_POINT();
         if (waiter != 0) {
             wake_worker(worker, waiter - 1);
@@ -292,7 +295,7 @@ void JobSystem::execute(Worker& worker, Job& job) {
     }
 }
 
-// --- İş arama ve uyuma ---
+// --- Looking for jobs and sleeping ---
 
 StealResult JobSystem::search(Worker& worker, Job& job) {
     if (worker.deque.pop(job)) {
@@ -311,16 +314,18 @@ StealResult JobSystem::search(Worker& worker, Job& job) {
     return lost ? StealResult::lost : StealResult::empty;
 }
 
-// İş bulunca true. counter varsa sayaç sıfırlanınca, yoksa kapanışta iş kalmayınca false.
+// True when a job is found. If there is a counter, false when it reaches zero, otherwise false at shutdown when no job
+// is left.
 bool JobSystem::next_job(Worker& worker, JobCounter* counter, Job& job) {
-    // Bir gönderen bu worker'ı kendi işi için uyandırdı ve o iş henüz aranmadı.
+    // A submitter woke this worker for its own job and that job has not been looked for yet.
     bool owes_search = false;
     bool spinning = false;
     u64 spin_start = 0;
     u32 pauses = 1;
     for (;;) {
         if (counter != nullptr && counter->done()) {
-            // İş aranmadan dönülüyor. Uyandırma başkasına devredilmezse iş kuyrukta beklerken herkes uyurdu.
+            // Returning without looking for a job. If the wake were not passed on, everyone would sleep while the job
+            // waits in the queue.
             if (owes_search) {
                 wake_sleeper(worker);
             }
@@ -328,9 +333,9 @@ bool JobSystem::next_job(Worker& worker, JobCounter* counter, Job& job) {
         }
         const StealResult result = search(worker, job);
         if (result == StealResult::taken) {
-            // Alınan iş, uyandıranın işi olmayabilir. Bu iş için uyandırılan da arayıp boş dönmüşse geride kalan
-            // işten kimse sorumlu olmazdı. Borcu hiç düşürmemek yetmez: iki kez uyandırılan worker iki borcu
-            // tek borç olarak tutar. Borcu olmayan bu taramayı yapmaz.
+            // The job taken may not be the waker's job. If the one woken for this job had also looked and returned
+            // empty, nobody would be responsible for the job left behind. Never dropping the debt is not enough: a
+            // worker woken twice holds two debts as one. A worker without a debt does not do this scan.
             for (u32 i = 0; owes_search && i + 1 < worker_count_; ++i) {
                 if (workers_[worker.victims[i]].deque.size() != 0) {
                     wake_sleeper(worker);
@@ -340,7 +345,7 @@ bool JobSystem::next_job(Worker& worker, JobCounter* counter, Job& job) {
             return true;
         }
         if (result == StealResult::empty) {
-            // Bütün kuyruklar boştu: uyandıranın işini başkası almıştır.
+            // All queues were empty: someone else took the waker's job.
             owes_search = false;
             if (counter == nullptr && stopping_.load(std::memory_order_acquire) != 0) {
                 return false;
@@ -353,9 +358,10 @@ bool JobSystem::next_job(Worker& worker, JobCounter* counter, Job& job) {
             spin_start = now;
             pauses = 1;
         }
-        // Yarış kaybedildiyse süre dolsa da uyunmaz: sleep'in son bakışı başka bir iş bulursa borç unutulurdu.
+        // If the race was lost it does not sleep even when the time is up: the debt would be forgotten if the last look
+        // in sleep found another job.
         if (result == StealResult::lost || now - spin_start < spin_ns_) {
-            // Taramalar çalışanların önbellek satırlarını çeker, bu yüzden giderek seyrekleşir.
+            // Scans pull in the cache lines of the ones working, so they get rarer and rarer.
             for (u32 i = 0; i < pauses && (counter == nullptr || !counter->done()); ++i) {
                 cpu_relax();
             }
@@ -375,17 +381,17 @@ bool JobSystem::next_job(Worker& worker, JobCounter* counter, Job& job) {
 
 JobSystem::SleepResult JobSystem::sleep(Worker& worker, JobCounter* counter, Job& job) {
     const u64 bit = u64{1} << worker.index;
-    // Önce okunur: sonra gelen her uyandırma değeri değiştirir ve uyku başlamaz. Acquire, wake_worker'daki
-    // release ile eşleşir: artmış değer okunduysa aşağıdaki denetim, artıranın sayaca ya da kapanış bayrağına
-    // yazdığını görür.
+    // Read first: any later wake changes the value and the sleep does not start. Acquire pairs with the release in
+    // wake_worker: if the raised value was read, the check below sees what the raiser wrote to the counter or to the
+    // shutdown flag.
     const u32 seen = worker.wake_value.load(std::memory_order_acquire);
     WIMBLE_RACE_POINT();
-    // Release: yukarıdaki okuma, biti alan gönderenin artırmasından önce gelir. Acquire: bu bit konmadan önce
-    // devredilmiş bir uyandırmanın işi görülür.
+    // Release: the read above comes before the increment of the submitter that takes the bit. Acquire: the job of a
+    // wake passed on before this bit was set is seen.
     sleepers_.fetch_or(bit, std::memory_order_acq_rel);
     WIMBLE_RACE_POINT();
     bool finished = counter != nullptr && !counter->add_waiter(worker.index);
-    // try_submit_job ve submit_batch'teki çitle eşleşir.
+    // Pairs with the fence in try_submit_job and submit_batch.
     std::atomic_thread_fence(std::memory_order_seq_cst);
     WIMBLE_RACE_POINT();
 
@@ -411,10 +417,10 @@ JobSystem::SleepResult JobSystem::sleep(Worker& worker, JobCounter* counter, Job
     }
 
     WIMBLE_RACE_POINT();
-    // Acquire, biti alan gönderenin fetch_and'iyle eşleşir: onun işi sonraki aramada görünür.
+    // Acquire pairs with the fetch_and of the submitter that takes the bit: its job shows up in the next search.
     const bool claimed = (sleepers_.fetch_and(~bit, std::memory_order_acq_rel) & bit) == 0;
     if (result == StealResult::taken) {
-        // Bulunan iş, uyandıranın işi olmayabilir.
+        // The job found may not be the waker's job.
         if (claimed) {
             wake_sleeper(worker);
         }
@@ -423,7 +429,7 @@ JobSystem::SleepResult JobSystem::sleep(Worker& worker, JobCounter* counter, Job
     return claimed ? SleepResult::claimed : SleepResult::released;
 }
 
-// Uyuyan varsa tam birini uyandırır. Önce çağıranın L3 grubuna bakar.
+// Wakes exactly one if any is asleep. Looks at the caller's L3 group first.
 void JobSystem::wake_sleeper(Worker& waker) {
     u64 sleepers = sleepers_.load(std::memory_order_relaxed);
     while (sleepers != 0) {
@@ -460,10 +466,10 @@ struct JobSystem::RangeSet {
     JobCounter counter;
 };
 
-// [first, last) parça numaralarıdır. Üst yarıyı gönderir, alt yarıyla sürer: hırsızlar en büyük parçayı alır.
-// Yarılar toplanıp birlikte gönderilir, her biri ayrı bir çit ödemez.
+// [first, last) are part numbers. Submits the upper half and goes on with the lower half: thieves take the largest
+// part. The halves are gathered and submitted together, so each does not pay for its own fence.
 void JobSystem::run_chunks(RangeSet* set, usize first, usize last, u32 worker) {
-    constexpr u32 max_halves = 16; // 65.536 parçaya kadar tek gönderim
+    constexpr u32 max_halves = 16; // a single submission up to 65,536 parts
     Job halves[max_halves];
     u32 half_count = 0;
     while (last - first > 1) {
@@ -497,7 +503,7 @@ void JobSystem::run_ranges(usize count, usize grain, RangeFunction function, con
     wait(set.counter);
 }
 
-// --- Bilgi ---
+// --- Information ---
 
 JobSystem::Worker& JobSystem::current_worker() const {
     WIMBLE_CHECK(t_binding.system == this, "the calling thread is not a worker of this job system");
@@ -516,8 +522,8 @@ u64 JobSystem::worker_mask(u32 worker) const {
 WorkerSnapshot JobSystem::snapshot(u32 worker) const {
     WIMBLE_ASSERT(worker < worker_count_);
     const Worker& source = workers_[worker];
-    // Acquire, sleep'teki fetch_or ile eşleşir: bit görüldüyse asleep önceki uykudan kalmış olamaz ve
-    // worker'ın uyumadan önce artırdığı sayaçlar görünür.
+    // Acquire pairs with the fetch_or in sleep: if the bit was seen, asleep cannot be left over from an earlier sleep,
+    // and the counters the worker raised before sleeping are visible.
     const bool claimable = (sleepers_.load(std::memory_order_acquire) & (u64{1} << worker)) != 0;
     const bool asleep = source.asleep.load(std::memory_order_relaxed) != 0;
     WorkerSnapshot result;

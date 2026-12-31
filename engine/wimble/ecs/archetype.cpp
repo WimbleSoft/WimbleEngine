@@ -26,7 +26,7 @@ usize rows_per_chunk(const Column* columns, u32 column_count) {
     for (u32 i = 0; i < column_count; ++i) {
         row_bytes += columns[i].size;
     }
-    // Hizalama payı sayılmadan bulunan üst sınırdan aşağı inilir.
+    // Goes down from an upper bound found without counting the alignment padding.
     usize rows = chunk_bytes / row_bytes;
     while (rows != 0 && layout_bytes(columns, column_count, rows) > chunk_bytes) {
         --rows;

@@ -38,12 +38,13 @@ LRESULT CALLBACK window_procedure(HWND handle, UINT message, WPARAM wparam, LPAR
         SetWindowLongPtrW(handle, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
         return DefWindowProcW(handle, message, wparam, lparam);
     }
-    // WM_GETMINMAXINFO, WM_NCCREATE'ten önce gelir.
+    // WM_GETMINMAXINFO arrives before WM_NCCREATE.
     if (message == WM_GETMINMAXINFO) {
         auto* const limits = reinterpret_cast<MINMAXINFO*>(lparam);
-        // Varsayılan üst sınır ekran boyudur: ekranla aynı boyda istenen çizim alanı, çerçeve yüzünden kırpılırdı.
+        // The default upper limit is the screen size: a client area as large as the screen would be cut because of the
+        // frame.
         limits->ptMaxTrackSize = {32767, 32767};
-        // Varsayılan alt sınırda çizim alanının yüksekliği sıfır olabiliyor.
+        // With the default lower limit the height of the client area can be zero.
         limits->ptMinTrackSize.y += 16;
         return 0;
     }
@@ -67,8 +68,8 @@ LRESULT CALLBACK window_procedure(HWND handle, UINT message, WPARAM wparam, LPAR
             }
             break;
         case WM_SYSCOMMAND:
-            // Alt ve F10, olmayan menü çubuğunun döngüsüne girip çizimi dondururdu. Alt+Boşluk sistem menüsünü açar.
-            // Son dört bit Windows'undur.
+            // Alt and F10 would enter the loop of the menu bar that does not exist and freeze the drawing. Alt+Space
+            // opens the system menu. The last four bits belong to Windows.
             if ((wparam & 0xFFF0) == SC_KEYMENU && lparam != ' ') {
                 return 0;
             }
@@ -90,7 +91,7 @@ ATOM register_class() {
     return RegisterClassExW(&description);
 }
 
-// Pencerenin bulunduğu ekranın ölçeğindeki çerçeve hesaba katılır, bu yüzden pencere açıldıktan sonra çağrılır.
+// The frame at the scale of the window's screen is taken into account, so it is called after the window is opened.
 bool set_client_size(HWND handle, WindowSize size) {
     RECT frame{0, 0, static_cast<LONG>(size.width), static_cast<LONG>(size.height)};
     return AdjustWindowRectExForDpi(&frame, window_style, FALSE, 0, GetDpiForWindow(handle)) != 0 &&
@@ -101,7 +102,7 @@ bool set_client_size(HWND handle, WindowSize size) {
 } // namespace
 
 void enable_dpi_awareness() {
-    // Zaten açıksa çağrı başarısız olur, bu yüzden sonuca değil duruma bakılır.
+    // The call fails if it is already on, so the state is checked and not the result.
     const BOOL ok = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const DWORD error = GetLastError();
     if (ok == 0 && !is_dpi_aware()) {
@@ -159,10 +160,10 @@ void Window::close() {
 
 WindowEvents Window::poll_events() {
     WIMBLE_ASSERT(is_owner_thread(handle_), "window used from another thread");
-    // Pencereye göre süzülmez: sürücülerin bu thread'de açtığı gizli pencereler de mesaj bekler.
+    // Not filtered by window: hidden windows that drivers open on this thread wait for messages too.
     MSG message;
     while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE) != 0) {
-        // Alt+Boşluk sistem menüsünü bunun ürettiği WM_SYSCHAR ile açar.
+        // Alt+Space opens the system menu with the WM_SYSCHAR this produces.
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
@@ -175,7 +176,7 @@ WindowEvents Window::poll_events() {
 
 void Window::wait_events() {
     WIMBLE_ASSERT(is_owner_thread(handle_), "window used from another thread");
-    // WaitMessage, başka thread'in gönderdiği mesajı kendi içinde işleyip uyumaya devam edebilir.
+    // WaitMessage can handle a message sent by another thread internally and go on sleeping.
     MsgWaitForMultipleObjectsEx(0, nullptr, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 }
 

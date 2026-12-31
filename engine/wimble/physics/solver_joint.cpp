@@ -8,7 +8,8 @@ namespace {
 
 constexpr f32 tiny = 1e-30f;
 constexpr f32 pi = 3.14159265f;
-// Çok açık kurulan eklem ve çok aşılan sınır en çok bu hızla düzelir. Temastaki 3 m/s, çarpmada eklemi açık bırakırdı.
+// A joint set up wide open and a limit exceeded by a lot are corrected at most at this speed. The 3 m/s of contacts
+// would leave the joint open in an impact.
 constexpr f32 max_point_speed = 10.0f; // m/s
 constexpr f32 max_limit_speed = 10.0f; // rad/s
 
@@ -28,7 +29,7 @@ struct WideSoftness {
     W inverse_dt;
 };
 
-// Gövdenin adım başından beri hareketi.
+// The body's motion since the start of the step.
 template <class W>
 struct Drift {
     Vec3W<W> position;
@@ -47,7 +48,7 @@ SymmetricW<W> sum(const SymmetricW<W>& a, const SymmetricW<W>& b) {
     return {a.xx + b.xx, a.yy + b.yy, a.zz + b.zz, a.xy + b.xy, a.xz + b.xz, a.yz + b.yz};
 }
 
-// m, köşegeni eksi olmayan simetrik matris. Boş şeritte (m = 0) sonuç sıfırdır.
+// m is a symmetric matrix whose diagonal is not negative. On an empty lane (m = 0) the result is zero.
 template <class W>
 SymmetricW<W> inverse(const SymmetricW<W>& m) {
     const W xx = fnma(m.yz, m.yz, m.yy * m.zz);
@@ -62,10 +63,10 @@ SymmetricW<W> inverse(const SymmetricW<W>& m) {
             fnma(m.xx, m.yz, m.xy * m.xz) * scale};
 }
 
-// Noktaya verilen birim impulsun orada doğurduğu hızın dönmeden gelen kısmı: -[r] I^-1 [r].
+// The part from rotation of the velocity a unit impulse at the point causes there: -[r] I^-1 [r].
 template <class W>
 SymmetricW<W> turning_response(const SymmetricW<W>& i, const Vec3W<W>& r) {
-    // I^-1 cross(r, eksen), üç eksen için.
+    // I^-1 cross(r, axis), for the three axes.
     const Vec3W<W> x{fnma(r.y, i.xz, r.z * i.xy), fnma(r.y, i.yz, r.z * i.yy), fnma(r.y, i.zz, r.z * i.yz)};
     const Vec3W<W> y{fnma(r.z, i.xx, r.x * i.xz), fnma(r.z, i.xy, r.x * i.yz), fnma(r.z, i.xz, r.x * i.zz)};
     const Vec3W<W> z{fnma(r.x, i.xy, r.y * i.xx), fnma(r.x, i.yy, r.y * i.xy), fnma(r.x, i.yz, r.y * i.xz)};
@@ -73,7 +74,7 @@ SymmetricW<W> turning_response(const SymmetricW<W>& i, const Vec3W<W>& r) {
             fnma(r.y, y.z, r.z * y.y), fnma(r.y, z.z, r.z * z.y), fnma(r.z, z.x, r.x * z.z)};
 }
 
-// Dönüş matrisinin ikinci sütunu.
+// The second column of the rotation matrix.
 template <class W>
 Vec3W<W> y_axis(const QuatW<W>& q) {
     const W two = splat<W>(2.0f);
@@ -81,7 +82,7 @@ Vec3W<W> y_axis(const QuatW<W>& q) {
             two * fma(q.w, q.x, q.y * q.z)};
 }
 
-// math/trig.h'deki atan2_approx'un sekizlisi, y eksi olamaz.
+// The 8-wide version of atan2_approx in math/trig.h, y cannot be negative.
 template <class W>
 W angle_from(const W& y, const W& x) {
     const W ax = abs(x);
@@ -99,10 +100,10 @@ W angle_from(const W& y, const W& x) {
     return select(less(x, splat<W>(0.0f)), splat<W>(pi) - angle, angle);
 }
 
-// B'nin A'ya göre Y çevresindeki dönüşü, [-pi, pi]. Yana yatma ayrılır.
+// The rotation of B relative to A around Y, [-pi, pi]. The sideways lean is separated.
 template <class W>
 W twist_angle(const QuatW<W>& a, const QuatW<W>& b) {
-    // conjugate(a) * b'nin y ve w'si.
+    // The y and w of conjugate(a) * b.
     const W y = fnma(a.z, b.x, fnma(a.y, b.w, fma(a.x, b.z, a.w * b.y)));
     const W w = fma(a.z, b.z, fma(a.y, b.y, fma(a.x, b.x, a.w * b.w)));
     const W half = angle_from(abs(y), abs(w));
@@ -110,7 +111,7 @@ W twist_angle(const QuatW<W>& a, const QuatW<W>& b) {
     return select(less(y * w, splat<W>(0.0f)), neg(angle), angle);
 }
 
-// Yönler, B'nin A'ya göre açısal hızıyla çarpılınca açının değişme hızını verir.
+// The directions give the rate of change of the angle when multiplied by the angular velocity of B relative to A.
 template <class W>
 struct SphericalAxes {
     Vec3W<W> cone;
@@ -127,8 +128,8 @@ SphericalAxes<W> find_spherical_axes(const QuatW<W>& frame_a, const QuatW<W>& fr
     const Vec3W<W> swing = cross(a, b);
     const W sine = sqrt(dot(swing, swing));
     const W cosine = dot(a, b);
-    // Yana yatmış kemikte burulma, iki eksenin ortasının çevresindedir. Tam ters durumda yön yoktur, bölen
-    // sınırlanır.
+    // On a bone leaning sideways the twist is around the middle of the two axes. In the exactly opposite case there is
+    // no direction, the divisor is clamped.
     return {swing * (one / max(sine, splat<W>(1e-6f))), (a + b) * (one / max(one + cosine, splat<W>(0.1f))),
             angle_from(sine, cosine), twist_angle(frame_a, frame_b)};
 }
@@ -136,7 +137,7 @@ SphericalAxes<W> find_spherical_axes(const QuatW<W>& frame_a, const QuatW<W>& fr
 template <class W>
 struct HingeAxes {
     Vec3W<W> axis;
-    Vec3W<W> align[2]; // B'nin ekseninin, A'nın öbür iki eksenine doğru yatması
+    Vec3W<W> align[2]; // the lean of B's axis towards A's other two axes
     W errors[2];
     W angle;
 };
@@ -159,12 +160,13 @@ Vec3W<W> total_torque(const JointBatch<W>& batch, const HingeAxes<W>& axes) {
                       axes.axis, batch.angular_impulse.z + (batch.limit_impulses[0] - batch.limit_impulses[1]));
 }
 
-// İki gövdenin göreli dönmesi. Satırlar yalnızca bunu görür, impulsların toplamı sonda gövdelere bir kez geçer.
+// The relative rotation of two bodies. The rows see only this, the total of the impulses passes to the bodies once at
+// the end.
 template <class W>
 struct Turning {
-    SymmetricW<W> response; // ters eylemsizliklerin toplamı
-    Vec3W<W> speed; // B'nin A'ya göre
-    Vec3W<W> impulse; // B'ye, A'ya tersi
+    SymmetricW<W> response; // the sum of the inverse inertias
+    Vec3W<W> speed; // of B relative to A
+    Vec3W<W> impulse; // to B, the opposite to A
 
     void push(const Vec3W<W>& change) {
         impulse = impulse + change;
@@ -172,12 +174,13 @@ struct Turning {
     }
 };
 
-// Yalnızca itebilen satır. room, sınıra kalan pay; speed, onun değişme hızı. Dönen: impulsun değişimi.
+// A row that can only push. room is what is left to the limit, speed its rate of change. Returns the change of the
+// impulse.
 template <bool use_bias, class W>
 W push_from_limit(const WideSoftness<W>& soft, const W& room, const W& speed, const W& mass, W& impulse) {
     const W zero = splat<W>(0.0f);
     const W old = impulse;
-    // Pay varsa bu alt adımda tam kapanmasına izin verilir.
+    // If there is room, it is allowed to close exactly in this substep.
     const W closing_speed = room * soft.inverse_dt;
     W wanted;
     if constexpr (use_bias) {
@@ -278,7 +281,7 @@ void solve_angles(JointBatch<W>& batch, const WideSoftness<W>& soft, const Drift
     }
 }
 
-// Bağlantı noktası en son: açılan eklem, birkaç derece aşılan sınırdan daha çok göze batar.
+// The connection point last: a joint that opens is more visible than a limit exceeded by a few degrees.
 template <bool use_bias, class W>
 void solve_point(JointBatch<W>& batch, [[maybe_unused]] const WideSoftness<W>& soft, const Drift<W>& drift_a,
                  const Drift<W>& drift_b, Motion<W>& a, Motion<W>& b) {

@@ -19,7 +19,7 @@ namespace {
 
 constexpr u32 agent_count = 2000;
 
-// Çağrıları gerçek listeye iletir ve indeksli çizimleri sayar.
+// Forwards the calls to the real list and counts the indexed draws.
 class CountingList final : public gpu::CommandList {
 public:
     explicit CountingList(gpu::CommandList& list) : list_(&list) {}
@@ -91,7 +91,7 @@ void require_same_on_any_worker_count(gpu::Api api) {
             const Image image = capture_scene(*device, scene, target, width, height);
             const usize bytes = image.pixels.size() * sizeof(Pixel);
             if (workers == 1) {
-                // Değişmeyen bir görüntü her worker sayısında aynı çıkardı.
+                // An image that never changes would come out the same at every worker count.
                 REQUIRE(frame == 0 ||
                         std::memcmp(image.pixels.data(), expected[frame - 1].pixels.data(), bytes) != 0);
                 expected.push_back(image);
@@ -116,7 +116,7 @@ Image draw_crowd(gpu::Api api, u32 adapter, u32 width, u32 height) {
 void require_same_on_both_apis(u32 adapter) {
     const Image dx12 = draw_crowd(gpu::Api::dx12, adapter, 640, 360);
     const Image vulkan = draw_crowd(gpu::Api::vulkan, adapter, 640, 360);
-    // Üstte gökyüzü, altta zemin ve kalabalık: iki boş görüntü de aynı olurdu.
+    // Sky at the top, ground and crowd at the bottom: two empty images would be the same too.
     constexpr gpu::Color sky = CrowdScene::sky_color;
     REQUIRE(test::is_near(dx12.at(320, 0), test::srgb_byte(sky.r), test::srgb_byte(sky.g), test::srgb_byte(sky.b), 1));
     REQUIRE_GT(test::largest_difference(dx12.at(320, 0), dx12.at(320, 350)), 20);
@@ -173,8 +173,8 @@ TEST_CASE(crowd_scene_draws_the_agent_where_it_stands) {
         const viewer::Camera camera = viewer::crowd_camera(
             scene.simulation().side(), 1, static_cast<f32>(width) / static_cast<f32>(height));
 
-        // Noktanın çevresindeki piksellerden, aynı satırdaki boş zeminden belirgin biçimde ayrılanlar. İlk adımda
-        // kamera -X'e bakar, dünyada Z boyunca kayan nokta ekranda yana kayar.
+        // Of the pixels around the point, those clearly different from the empty ground in the same row. In the first
+        // step the camera looks toward -X, a point that moves along Z in the world moves sideways on the screen.
         const auto count_people_pixels = [&](f32 offset_z) {
             const f32 point[4] = {transform.values[3], 0.9f, transform.values[11] + offset_z, 1.0f};
             f32 clip[4] = {};
@@ -219,7 +219,7 @@ TEST_CASE(crowd_scene_sends_every_transform_to_the_gpu) {
         REQUIRE(scene.init(*device));
         REQUIRE(scene.resize(size, size));
 
-        // Numaralar yalnızca ilk karede gider, dönüşümler her karede: son kare okunur.
+        // The numbers go only in the first frame, the transforms in every frame: the last frame is read.
         constexpr int frames = 3;
         for (int frame = 1; frame <= frames; ++frame) {
             (void)scene.advance(1, 1.0f);

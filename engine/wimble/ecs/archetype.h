@@ -13,31 +13,31 @@ inline constexpr usize chunk_bytes = 16 * kib;
 struct Column {
     u32 component;
     u32 size;
-    u32 offset; // chunk içinde
+    u32 offset; // in the chunk
 };
 
-// Aynı bileşen kümesini taşıyan entity'ler. Silinen satıra her zaman son satır taşınır, bu yüzden sonuncusu
-// dışındaki bütün chunk'lar doludur ve satır sayıları tek bir entity_count'tan çıkar.
+// Entities with the same set of components. The last row always moves into a removed row, so all chunks but the last
+// are full and the row counts follow from a single entity_count.
 struct Archetype {
     static constexpr u16 no_column = 0xFFFF;
 
     ComponentMask mask;
-    u32 index = 0; // World::archetypes içinde
-    u32 capacity = 0; // chunk başına satır
+    u32 index = 0; // in World::archetypes
+    u32 capacity = 0; // rows per chunk
     u32 entity_count = 0;
     u32 column_count = 0;
-    const Column* columns = nullptr; // artan bileşen sırasıyla, etiketler yok
+    const Column* columns = nullptr; // in increasing component order, without tags
     VirtualArray<u8*> chunks;
-    u16 offsets[max_components]; // bileşenden dizinin yerine, dizisi yoksa no_column
+    u16 offsets[max_components]; // from the component to the array's place, no_column if it has no array
 
     [[nodiscard]] u32 rows_in_chunk(usize chunk) const {
         return chunk + 1 < chunks.size() ? capacity : entity_count - static_cast<u32>(chunk) * capacity;
     }
-    // Entity dizisi chunk'ın başındadır.
+    // The entity array is at the start of the chunk.
     [[nodiscard]] Entity* entities(usize chunk) const { return reinterpret_cast<Entity*>(chunks[chunk]); }
 };
 
-// Chunk'a tek satır bile sığmıyorsa WIMBLE_CHECK. Bellek storage'dan gelir, yıkıcıyı dünya çağırır.
+// WIMBLE_CHECK if not even one row fits in a chunk. The memory comes from storage, the world calls the destructor.
 [[nodiscard]] Archetype* create_archetype(Arena& storage, const ComponentMask& mask, u32 index, u32 max_chunks);
 
 } // namespace wimble

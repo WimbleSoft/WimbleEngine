@@ -21,7 +21,7 @@ struct alignas(64) Budget {
 
 static_assert(std::atomic<usize>::is_always_lock_free);
 
-// MemoryTag sırasıyla.
+// In MemoryTag order.
 constinit Budget g_budgets[] = {
     {"jobs", 64 * mib},     {"ecs", 1024 * mib},    {"commands", 256 * mib},
     {"frame", 256 * mib},   {"gpu", 64 * mib},      {"physics", 64 * mib},
@@ -59,7 +59,7 @@ bool memory_commit(MemoryTag tag, void* address, usize bytes) {
     WIMBLE_ASSERT(bytes % platform::page_size == 0);
     Budget& budget = budget_of(tag);
     const usize limit = budget.limit.load(std::memory_order_relaxed);
-    // Yer önce bütçeden alınır: iki thread sınırı birlikte aşamaz.
+    // The space is taken from the budget first: two threads cannot exceed the limit together.
     usize current = budget.current.load(std::memory_order_relaxed);
     do {
         if (bytes > limit - current) {

@@ -5,19 +5,21 @@
 
 namespace wimble::viewer {
 
-// Kaynaklar aygıta aittir, onunla birlikte silinir.
+// The resources belong to the device and are released with it.
 class Scene {
 public:
     [[nodiscard]] virtual bool init(gpu::Device& device) = 0;
-    // Hedefin boyu. İlk kareden önce ve her değişiklikte, kareler arasında çağrılır. Kaynak kurulamazsa false.
+    // The size of the target. Called before the first frame and at every change, between frames. False if a resource
+    // cannot be created.
     [[nodiscard]] virtual bool resize(u32 width, u32 height) = 0;
-    // Gerçek zamanda bir karede atılacak en çok adım.
+    // The most steps to take in one frame in real time.
     [[nodiscard]] virtual u32 max_steps() const = 0;
-    // 1/60 saniyelik adımlar. alpha, çizilecek anın son iki adımın arasındaki yeri: 0 önceki, 1 son adım. Kullanmayan
-    // sahne son adımı çizer. Kamera da toplam adım sayısından hesaplanır. Simülasyonun süresini döner, ns.
+    // Steps of 1/60 second. alpha is where the moment to draw lies between the last two steps: 0 the previous, 1 the
+    // last step. A scene that does not use it draws the last step. The camera is computed from the total step count
+    // too. Returns the time of the simulation, ns.
     [[nodiscard]] virtual u64 advance(u32 steps, f32 alpha) = 0;
-    // Açık karede çağrılır. target color_target kullanımında gelir ve öyle kalır, önceki içeriği yoktur.
-    // Yükleme belleğine yazmanın süresini döner, ns.
+    // Called in an open frame. target arrives in color_target use and stays so, it has no previous contents. Returns
+    // the time of writing to upload memory, ns.
     [[nodiscard]] virtual u64 record(gpu::CommandList& list, gpu::TextureHandle target) = 0;
 
 protected:

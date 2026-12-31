@@ -10,10 +10,10 @@ namespace wimble::physics {
 
 namespace {
 
-// Kendi parçaları biten worker, başkasınınkilere bakmadan önce bu kadar bekler (yaklaşık 0,2 us). Dengeli aşama o
-// sırada zaten biter; hemen bakmak ise çalışanların önbellek satırlarını çekerdi.
+// A worker whose own parts are done waits this long before looking at someone else's (about 0.2 us). A balanced stage
+// finishes in that time anyway; looking right away would pull in the cache lines of the ones working.
 constexpr u32 pauses_before_stealing = 16;
-// Yaklaşık 25 us. Bundan uzun bekleyen, büyük olasılıkla işletim sisteminin durdurduğu bir thread'i bekliyordur.
+// About 25 us. One that waits longer than this is most likely waiting for a thread the operating system has stopped.
 constexpr u32 pauses_before_yield = 2048;
 
 u32 first_part(u32 part_count, u32 owner, u32 worker_count) {
@@ -44,7 +44,7 @@ void StageRunner::set_phase(u32 phase) {
 u32 StageRunner::add(StageFunction function, void* context, u32 item_count, u32 items_per_part) {
     WIMBLE_CHECK(stage_count_ < capacity_, "more than %u stages in one step", capacity_);
     WIMBLE_ASSERT(items_per_part != 0);
-    // Tek worker parça parça ilerlemenin bedelini ödemez.
+    // A single worker does not pay the cost of advancing part by part.
     const u32 step = worker_count_ == 1 && item_count != 0 ? item_count : items_per_part;
     const u32 part_count = item_count / step + (item_count % step != 0 ? 1u : 0u);
     WIMBLE_CHECK(part_count < (1u << part_bits), "stage has too many parts: %u", part_count);
@@ -59,28 +59,29 @@ void StageRunner::run(JobSystem& jobs) {
     phase_ = no_phase;
     phase_start_ = platform::now_ns();
     yields_.store(0, std::memory_order_relaxed);
-    // Sınırı aşan biletin üst biti imlece sığmaz, parçalar hiç ilerlemezdi. Burada içeride kimse yok, baştan başlanır.
+    // The upper bits of a ticket past the limit do not fit in the cursor and the parts would never advance. Nobody is
+    // inside here, so it starts over.
     if (first_ticket_ + capacity_ >= ticket_limit) {
         first_ticket_ = 1;
         for (Cursor& cursor : cursors_) {
             cursor.next.store(0, std::memory_order_relaxed);
         }
     }
-    // Önceki run'ın bütün worker'ları çıktı. Yeni işler bunları kuyruğun release'i üzerinden görür.
+    // All workers of the previous run have left. New jobs see these through the queue's release.
     open_.store(not_open, std::memory_order_relaxed);
     started_.store(0, std::memory_order_relaxed);
 
-    // Worker başına bir iş. Yarılayarak yaydığı için çağıran yalnızca log2 kadar worker uyandırır. Hiçbir worker'a
-    // geçmemiş iş, sondaki beklemede burada çalışıp kapanmış listeyi görür ve hemen döner; başlamış olan ise beklenir,
-    // bu yüzden dönüşten sonra kimse içeride değildir.
+    // One job per worker. It spreads by halving, so the caller wakes only log2 as many workers. A job that has not
+    // passed to any worker runs here in the wait at the end, sees the closed list and returns at once; one that has
+    // started is waited for, so nobody is inside after returning.
     jobs.parallel_for(worker_count_, 1, [this](usize, usize, u32 worker) { work(worker); });
 
     first_ticket_ += stage_count_;
 }
 
 void StageRunner::work(u32 worker) {
-    // İlk aşamayı ilk giren açar, belirli bir iş değil: kuyruk doluysa herhangi bir iş göndermenin içinde çalışır ve
-    // sırası gelemeyecek olanı sonsuza kadar beklerdi.
+    // The first one to enter opens the first stage, not a particular job: when the queue is full any job runs inside a
+    // submission and would wait forever for one whose turn cannot come.
     if (started_.exchange(1, std::memory_order_relaxed) == 0) {
         open_from(0, worker);
     }
@@ -92,7 +93,8 @@ void StageRunner::work(u32 worker) {
         if (ticket == closed) {
             break;
         }
-        // Bilet acquire ile okundu, onu açanın yazdığı aşama görünür. Açılmış aşama bir daha değişmez.
+        // The ticket was read with acquire, so the stage written by the one that opened it is visible. An opened stage
+        // never changes again.
         const Stage& stage = stages_[ticket - first_ticket_];
         const u32 own = run_parts(stage, ticket, home, worker);
         if (own != 0) {
@@ -105,7 +107,7 @@ void StageRunner::work(u32 worker) {
             ++pauses;
         }
         if (pauses < pauses_before_stealing) {
-            continue; // aşama bitti
+            continue; // the stage is over
         }
         u32 stolen = 0;
         for (u32 offset = 1; offset < worker_count_; ++offset) {
@@ -114,7 +116,7 @@ void StageRunner::work(u32 worker) {
         if (stolen != 0) {
             finish_parts(ticket, stolen, worker);
         }
-        // Bütün parçalar alındı, bu aşamada yapacak iş kalmadı.
+        // All parts are taken, there is no work left in this stage.
     }
     if (yields != 0) {
         yields_.fetch_add(yields, std::memory_order_relaxed);
@@ -123,7 +125,7 @@ void StageRunner::work(u32 worker) {
 
 u64 StageRunner::wait_for_change(u64 ticket, u64& yields) const {
     for (u32 pauses = 0;; ++pauses) {
-        // Acquire, open_from'daki release ile eşleşir: önceki aşamaların bütün yazdıkları görünür.
+        // Acquire pairs with the release in open_from: everything written by the previous stages is visible.
         const u64 now_open = open_.load(std::memory_order_acquire);
         if (now_open != ticket) {
             return now_open;
@@ -137,11 +139,11 @@ u64 StageRunner::wait_for_change(u64 ticket, u64& yields) const {
     }
 }
 
-// owner'a ayrılan parçalardan alabildiklerini çalıştırır, sayısını döndürür.
+// Runs as many of the parts reserved for owner as it can take and returns the count.
 //
-// Alma relaxed'dır: tek görevi parçayı bir kişiye vermektir ve bunu CAS'ın bölünmezliği sağlar. Verinin sırasını
-// open_ ve remaining_ kurar. Aşama bittiyse bütün imleçler onun biletinde sona gelmiş ya da ilerlemiştir; geç kalan
-// worker'ın okuduğu değer eski olabilir, ama CAS her zaman son değere bakar ve başarısız olur.
+// Taking is relaxed: its only job is to give a part to one taker, and the atomicity of the CAS ensures that. open_ and
+// remaining_ set the order of the data. If the stage is over all cursors have reached the end on its ticket or moved
+// on; the value a late worker reads can be old, but the CAS always looks at the latest value and fails.
 u32 StageRunner::run_parts(const Stage& stage, u64 ticket, u32 owner, u32 worker) {
     const u32 first = first_part(stage.part_count, owner, worker_count_);
     const u32 end = first_part(stage.part_count, owner + 1, worker_count_);
@@ -178,8 +180,8 @@ u32 StageRunner::run_parts(const Stage& stage, u64 ticket, u32 owner, u32 worker
 
 void StageRunner::finish_parts(u64 ticket, u32 done, u32 worker) {
     WIMBLE_RACE_POINT();
-    // Release: bu worker'ın yazdıkları sıradakini açana görünür. Acquire: son bitiren herkesin yazdığını görür.
-    // Aradaki her değişiklik RMW olduğundan zincir kopmaz.
+    // Release: what this worker wrote is visible to the one that opens the next. Acquire: the last to finish sees what
+    // everyone wrote. Every change in between is an RMW, so the chain does not break.
     const u32 before = remaining_.fetch_sub(done, std::memory_order_acq_rel);
     WIMBLE_ASSERT(before >= done);
     if (before == done) {
@@ -187,9 +189,9 @@ void StageRunner::finish_parts(u64 ticket, u32 done, u32 worker) {
     }
 }
 
-// Yalnızca önceki aşamayı bitiren worker'da: açık aşama yokken başka kimse bu alanlara dokunmaz.
+// Only on the worker that finished the previous stage: while no stage is open nobody else touches these fields.
 void StageRunner::open_from(u32 index, u32 worker) {
-    // stage_count_, burada çalışan aşamanın eklemesiyle büyüyebilir.
+    // stage_count_ can grow when the stage running here adds more.
     for (; index < stage_count_; ++index) {
         const Stage& stage = stages_[index];
         if (stage.part_count == 0) {
@@ -200,7 +202,7 @@ void StageRunner::open_from(u32 index, u32 worker) {
             stage.function(stage.context, 0, stage.item_count, worker);
             continue;
         }
-        // Relaxed yeter: azaltacak olanlar önce aşağıdaki release'i görür.
+        // Relaxed is enough: those that will decrement first see the release below.
         remaining_.store(stage.part_count, std::memory_order_relaxed);
         WIMBLE_RACE_POINT();
         open_.store(first_ticket_ + index, std::memory_order_release);
@@ -215,7 +217,7 @@ void StageRunner::enter_phase(u32 phase) {
     if (phase == phase_) {
         return;
     }
-    // İlk evre run'ın başından sayılır.
+    // The first phase counts from the start of run.
     if (phase_ != no_phase) {
         const u64 now = platform::now_ns();
         phase_ns_[phase_] += now - phase_start_;

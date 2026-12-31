@@ -8,42 +8,43 @@
 
 namespace wimble::physics {
 
-// [begin, end), aşamanın bir parçası. İçinden submit, wait ya da parallel_for çağrılmaz: diğer worker'lar bu parçayı
-// beklerken iş çalıştırmaz.
+// [begin, end) is one part of the stage. submit, wait and parallel_for are not called from inside it: the other workers
+// do not run jobs while they wait for this part.
 using StageFunction = void (*)(void* context, u32 begin, u32 end, u32 worker);
 
-// Bir adımın paralel döngüleri. Her worker adım boyunca tek bir işin içinde kalır ve aşamaları sırayla birlikte
-// bitirir; bir aşama, öncekinin bütün parçaları bitmeden başlamaz.
+// The parallel loops of one step. Each worker stays inside a single job for the whole step and they finish the stages
+// together in order; a stage does not start before all parts of the previous one are done.
 //
-// Aşamayı bitiren son worker sıradakini açar, sabit bir yönetici yoktur. Hiç gelmeyen worker'ın parçalarını diğerleri
-// alır. Tek parçalı aşama açılmaz, öncekini bitiren worker onu hemen kendisi çalıştırır.
+// The last worker to finish a stage opens the next, there is no fixed manager. The parts of a worker that never arrives
+// are taken by the others. A stage with one part is not opened, the worker that finished the previous one runs it
+// itself right away.
 class StageRunner {
 public:
     static constexpr u32 max_phases = 16;
 
-    // Yer yoksa WIMBLE_CHECK.
+    // WIMBLE_CHECK if there is no space.
     void init(Arena& arena, u32 max_stages);
 
-    // Listeyi boşaltır. worker_count kadar iş gönderilir, parçalar da bu sayıya bölünür.
+    // Empties the list. worker_count jobs are submitted and the parts are divided by this number too.
     void begin(u32 worker_count);
-    // Sonra eklenen aşamaların süresi phase_ns(phase) içinde toplanır.
+    // The time of the stages added afterwards is gathered in phase_ns(phase).
     void set_phase(u32 phase);
-    // Dönen: aşamanın sırası. Parçalar items_per_part'ın katlarında başlar. run sürerken yalnızca tek parçalı bir
-    // aşamanın içinden çağrılabilir, eklenen aşama listenin sonuna girer.
+    // Returns the position of the stage. Parts start at multiples of items_per_part. While run is in progress it can
+    // only be called from inside a stage with one part, the added stage goes to the end of the list.
     u32 add(StageFunction function, void* context, u32 item_count, u32 items_per_part);
-    // Bütün aşamalar bitince ve hiçbir worker bu nesneye dokunmaz olunca döner.
+    // Returns when all stages are done and no worker touches this object any more.
     void run(JobSystem& jobs);
 
-    // Son run'ın ölçümü. Saat yalnızca evre değişirken okunur.
+    // The measurement of the last run. The clock is read only when the phase changes.
     [[nodiscard]] u64 phase_ns(u32 phase) const { return phase_ns_[phase]; }
-    // Uzun bekleyen worker'ların işletim sistemine yol verme sayısı.
+    // How many times workers that waited long yielded to the operating system.
     [[nodiscard]] u64 yields() const { return yields_.load(std::memory_order_relaxed); }
 
 private:
     friend struct StageTesting;
 
     static constexpr u32 part_bits = 24;
-    static constexpr u64 ticket_limit = u64{1} << (64 - part_bits); // biletler bundan küçüktür
+    static constexpr u64 ticket_limit = u64{1} << (64 - part_bits); // tickets are smaller than this
     static constexpr u32 no_phase = max_phases;
     static constexpr u64 not_open = 0;
     static constexpr u64 closed = ~u64{0};
@@ -57,8 +58,9 @@ private:
         u32 phase;
     };
 
-    // Bir worker'a ayrılan parçalardan sıradaki: üstte biletin numarası, altta parça. Bilet run sürerken hiç küçülmez.
-    // Yeni aşamanın ilk alıcısı eski değeri değiştirir, geç kalmış worker ise güncel değerde kendi biletini bulamaz.
+    // The next of the parts reserved for a worker: the ticket number on top, the part below. The ticket never decreases
+    // while run is in progress. The first taker of a new stage replaces the old value, and a late worker does not find
+    // its own ticket in the current value.
     struct alignas(64) Cursor {
         std::atomic<u64> next;
     };
@@ -72,23 +74,23 @@ private:
     void open_from(u32 index, u32 worker);
     void enter_phase(u32 phase);
 
-    // run sürerken yalnızca okunur.
+    // Only read while run is in progress.
     Stage* stages_ = nullptr;
     u32 capacity_ = 0;
     u32 worker_count_ = 0;
-    u64 first_ticket_ = 1; // 0. aşamanın bileti
+    u64 first_ticket_ = 1; // the ticket of stage 0
 
-    // Yalnızca sıradaki aşamayı açan worker'ın.
+    // Only for the worker that opens the next stage.
     alignas(64) u32 stage_count_ = 0;
     u32 added_phase_ = 0;
     u32 phase_ = no_phase;
     u64 phase_start_ = 0;
     u64 phase_ns_[max_phases] = {};
 
-    alignas(64) std::atomic<u64> open_{not_open}; // açık aşamanın bileti
-    alignas(64) std::atomic<u32> remaining_{0}; // açık aşamanın bitmemiş parçaları
+    alignas(64) std::atomic<u64> open_{not_open}; // ticket of the open stage
+    alignas(64) std::atomic<u32> remaining_{0}; // unfinished parts of the open stage
     alignas(64) std::atomic<u64> yields_{0};
-    std::atomic<u32> started_{0}; // bu run'a giren oldu mu
+    std::atomic<u32> started_{0}; // has anyone entered this run
     Cursor cursors_[JobSystem::max_workers] = {};
 };
 

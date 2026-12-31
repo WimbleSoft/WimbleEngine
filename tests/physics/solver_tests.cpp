@@ -45,7 +45,7 @@ bool is_finite(const BodyState& state) {
            std::isfinite(length(state.angular_velocity));
 }
 
-// Aynı kütledeki gövdelerin dünya eksenlerinde, başlangıç noktasına göre toplam açısal momentumu.
+// The total angular momentum of bodies with the same mass, in world axes, relative to the origin.
 Vec3 angular_momentum(const World& world, const std::vector<BodyId>& bodies, const MassProperties& mass) {
     Vec3 total{};
     for (const BodyId id : bodies) {
@@ -63,7 +63,8 @@ MassProperties box_mass(const Hull& hull) {
     return body_mass(&shape, 1);
 }
 
-// Eğimdeki kutunun yokuş aşağı, x ya da z yönünde aldığı yol. İki yön iki ayrı sürtünme teğetini dener.
+// The path a box on a slope travels downhill, in the x or z direction. The two directions try the two separate friction
+// tangents.
 f64 slide_distance(f32 degrees, u32 steps, bool along_z) {
     const Hull ground = make_box({20.0f, 0.5f, 20.0f});
     const Hull box = make_box({0.5f, 0.25f, 0.5f});
@@ -88,7 +89,7 @@ f64 slide_distance(f32 degrees, u32 steps, bool along_z) {
 } // namespace
 
 TEST_CASE(friction_slope) {
-    // tan(26,57) = 0,5: bunun altında durur, üstünde g (sin a - 0,5 cos a) ile hızlanır.
+    // tan(26.57) = 0.5: below this it stays, above it accelerates with g (sin a - 0.5 cos a).
     for (const bool along_z : {false, true}) {
         REQUIRE_LT(std::abs(slide_distance(25.5f, 600, along_z)), 0.01);
         const f64 slid = slide_distance(35.0f, 120, along_z);
@@ -98,7 +99,7 @@ TEST_CASE(friction_slope) {
 }
 
 TEST_CASE(twist_friction_stops_a_spinning_box) {
-    // Tek sürtünme noktası dönmeyi görmez, burulma satırı olmasa kutu yerinde sonsuza kadar dönerdi.
+    // A single friction point does not see rotation, without the twist row the box would spin in place forever.
     const Hull ground = make_box({10.0f, 0.5f, 10.0f});
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
@@ -110,20 +111,22 @@ TEST_CASE(twist_friction_stops_a_spinning_box) {
     for (u32 i = 0; i < 120; ++i) {
         world.step(*jobs);
         if (i < 10) {
-            // Sürtünme merkezi köşelerin ortasından kaysa kutu eğilip titrerdi.
+            // If the friction center shifted from the middle of the corners the box would tilt and jitter.
             REQUIRE_LT(std::abs(world.state(id).velocity.y), 0.001f);
         }
     }
     REQUIRE_LT(length(world.state(id).angular_velocity), 0.01f);
-    // Dört köşe merkezden r = 0,707 m uzakta: yavaşlama mu g r m / I = 25 rad/s^2, durana kadar 5^2 / (2 * 25) radyan.
+    // The four corners are r = 0.707 m from the center: the deceleration is mu g r m / I = 25 rad/s^2, 5^2 / (2 * 25)
+    // radians until it stops.
     const f32 turned = 2.0f * std::asin(std::abs(world.state(id).rotation.y));
     REQUIRE_GE(turned, 0.45f);
     REQUIRE_LE(turned, 0.55f);
 }
 
 TEST_CASE(free_rod_keeps_its_angular_momentum) {
-    // Enerji ve takla, jiroskop teriminin işareti ters olsa da aynı kalır. Dünya eksenlerindeki açısal momentum
-    // kalmaz: ters işarette ilk saniyede birkaç kez yön değiştirirdi. Örtük adım onu saniyede yaklaşık %2 azaltır.
+    // The energy and the tumbling stay the same even if the sign of the gyroscopic term is wrong. The angular momentum
+    // in world axes does not: with the wrong sign it would change direction several times in the first second. The
+    // implicit step reduces it by about 2% per second.
     const Hull rod = make_box({1.0f, 0.05f, 0.1f});
     const MassProperties mass = box_mass(rod);
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
@@ -139,8 +142,8 @@ TEST_CASE(free_rod_keeps_its_angular_momentum) {
 }
 
 TEST_CASE(slipped_contact_keeps_angular_momentum) {
-    // İkinci adım, 15 mm kaymış eski yüzeyi yeniden kullanır. Normal kuvvet iki gövdeye kendi eski noktasından
-    // uygulansaydı impuls * 15 mm kadar açısal momentum doğardı.
+    // The second step reuses the old surface, shifted by 15 mm. If the normal force were applied to each body at its
+    // own old point, an angular momentum of impulse * 15 mm would arise.
     const Hull box = make_box({0.08f, 0.08f, 0.08f});
     const MassProperties mass = box_mass(box);
     constexpr u8 smooth = 1;
@@ -184,7 +187,7 @@ TEST_CASE(rest_gap) {
 
 TEST_CASE(heavy_on_light) {
     const Hull ground = make_box({10.0f, 0.5f, 10.0f});
-    const Hull rubble = make_box({0.1f, 0.1f, 0.1f}); // 0,008 m3
+    const Hull rubble = make_box({0.1f, 0.1f, 0.1f}); // 0.008 m3
     const Hull load = make_box({1.0f, 0.25f, 1.0f}); // 2 m3
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
     World world;
@@ -210,8 +213,8 @@ TEST_CASE(heavy_on_light) {
 }
 
 TEST_CASE(light_boxes_hold_a_heavy_plate) {
-    // Yumuşak temas F / (m w^2) çöker, alt adım sayısı bunu değiştirmez. 4 kg'lık kutuya 375 kg biner: 30 Hz'te 26 mm,
-    // 60 Hz'te 6,5 mm.
+    // A soft contact sinks by F / (m w^2), the number of substeps does not change that. 375 kg sits on a 4 kg box: 26
+    // mm at 30 Hz, 6.5 mm at 60 Hz.
     const Hull ground = make_box({10.0f, 0.5f, 10.0f});
     const Hull rubble = make_box({0.1f, 0.1f, 0.1f});
     const Hull load = make_box({1.0f, 0.25f, 1.0f});
@@ -238,8 +241,8 @@ TEST_CASE(light_boxes_hold_a_heavy_plate) {
 }
 
 TEST_CASE(quick_ball_does_not_sink_before_its_contact) {
-    // Adımda 83 mm. Temas adımda bir kez arandığı için, 20 mm'lik paya girmeden değecek küre önceden bulunmazsa
-    // bir adım boyunca serbestçe içeri girer.
+    // 83 mm per step. Contacts are searched once per step, so if a sphere that will touch without entering the 20 mm
+    // margin is not found ahead it goes in freely for a whole step.
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
     for (const f64 gap : {0.11, 0.13, 0.15}) {
@@ -287,7 +290,8 @@ TEST_CASE(quick_corner_does_not_sink_before_its_contact) {
 }
 
 TEST_CASE(spinning_corner_does_not_sink_before_its_contact) {
-    // 20 rad/s: adımda 19 derece döner. Köşe değince cisim öbür köşesine doğru döner, o da yüzeyin noktası olmalı.
+    // 20 rad/s: it turns 19 degrees per step. When a corner touches, the body turns toward its other corner, which must
+    // be a point of the surface too.
     const Hull wall = make_box({0.5f, 0.5f, 0.5f});
     const Hull box = make_box({0.2f, 0.2f, 0.2f});
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
@@ -312,8 +316,8 @@ TEST_CASE(spinning_corner_does_not_sink_before_its_contact) {
 }
 
 TEST_CASE(grazing_box_is_not_hit_head_on) {
-    // Adımda 0,5 m giden kutu öbürünü 5 mm sıyırır. Önceden kurulan temas ona hareketin yönünde çarpsa, eşit kütleli iki
-    // kutu 15 m/s ile birlikte giderdi.
+    // A box moving 0.5 m per step grazes the other by 5 mm. If the contact made ahead hit it in the direction of
+    // motion, two boxes of equal mass would go on together at 15 m/s.
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
     World world;
@@ -329,8 +333,9 @@ TEST_CASE(grazing_box_is_not_hit_head_on) {
 }
 
 TEST_CASE(box_landing_from_the_side_does_not_turn) {
-    // Kutu platformun kenarının 3 cm dışından gelir ve üstüne 36 cm içeride iner. Düzlemine şimdiden 15 mm'dir: kuvvet
-    // iki noktanın ortasından, yani kutunun 18 cm yanından uygulansa onu döndürürdü.
+    // The box comes from 3 cm outside the platform's edge and lands on it 36 cm further in. It is already 15 mm from
+    // its plane: if the force were applied at the middle of the two points, 18 cm beside the box, it would make it
+    // turn.
     const Hull platform = make_box({5.0f, 0.5f, 5.0f});
     const Hull box = make_box({0.1f, 0.1f, 0.1f});
     constexpr u8 smooth = 1;
@@ -349,7 +354,7 @@ TEST_CASE(box_landing_from_the_side_does_not_turn) {
 }
 
 TEST_CASE(momentum) {
-    // Boşlukta birbirine giren 200 cisim: iç kuvvetler toplam momentumu değiştirmez.
+    // 200 bodies running into each other in empty space: internal forces do not change the total momentum.
     constexpr u32 count = 200;
     const Hull boxes[2] = {make_box({0.4f, 0.3f, 0.5f}), make_box({0.2f, 0.6f, 0.3f})};
     std::mt19937 random(51);
@@ -400,7 +405,7 @@ TEST_CASE(spinning_rod) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
     World world;
     world.init(weightless());
-    // Ortanca eksene (z) yakın dönüş kararsızdır: jiroskop terimi çubuğu takla attırır.
+    // Rotation near the middle axis (z) is unstable: the gyroscopic term makes the rod tumble.
     const BodyId id =
         test::add_body(world, rod, BodyType::dynamic, {}, test::no_rotation, {}, {0.5f, 0.3f, 10.0f});
     const auto energy = [&] {
@@ -439,11 +444,11 @@ TEST_CASE(restitution) {
         highest = landed ? std::fmax(highest, state.position.y - 0.5) : 0.0;
     }
     REQUIRE(landed);
-    // Kutu 27. adımın sonunda 2,5 mm içeridedir, teması 28.'de 4,41 m/s ile kurulur. Alt adımlar da 5 mm düşürür: tepe
-    // yaklaşık 0,24 m.
+    // At the end of step 27 the box is 2.5 mm deep, its contact is made in step 28 with 4.41 m/s. The substeps lower it
+    // by 5 mm too: the top is at about 0.24 m.
     REQUIRE_GE(highest, 0.22);
     REQUIRE_LE(highest, 0.27);
-    // Eşiğin altına inince sekme biter.
+    // The bouncing ends when it drops below the threshold.
     for (u32 i = 0; i < 180; ++i) {
         world.step(*jobs);
     }
@@ -451,7 +456,8 @@ TEST_CASE(restitution) {
 }
 
 TEST_CASE(early_contact_bounces_as_high) {
-    // Bu yüksekliklerden düşen kutunun teması değmeden önceki adımda kurulur, bir adımlık yer çekimi eksik kalır.
+    // The contact of a box falling from these heights is made in the step before it touches, so one step of gravity is
+    // missing.
     const Hull ground = make_box({10.0f, 0.5f, 10.0f});
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
@@ -513,7 +519,7 @@ TEST_CASE(exact_overlap_is_finite) {
             REQUIRE_LT(length(state.velocity), 20.0f);
         }
     }
-    // Ayrılmış olmalılar.
+    // They must have separated.
     const Vec3 between = to_vec3(world.state(bodies[0]).position - world.state(bodies[1]).position);
     REQUIRE_GT(length(between), 0.9f);
 }
@@ -539,7 +545,7 @@ TEST_CASE(destroy_in_stack_is_clean) {
     for (u32 i = 0; i < 180; ++i) {
         world.step(*jobs);
     }
-    // Üsttekiler bir kutu boyu iner.
+    // The ones above come down by one box.
     REQUIRE_EQ(world.stats().manifolds, 4u);
     REQUIRE_LE(std::abs(world.state(bodies[4]).position.y - 4.0), 0.01);
     REQUIRE_LE(std::abs(world.state(bodies[0]).position.y - 1.0), 0.01);
@@ -547,7 +553,7 @@ TEST_CASE(destroy_in_stack_is_clean) {
 
 namespace {
 
-// Büyük hareketli levhanın üstünde ve altında 32'den çok kutu: renkler tükenir, taşma kümesi dolar.
+// More than 32 boxes on top of and below a large moving slab: the colors run out and the overflow set fills.
 struct PlateScene {
     void fill(World& world) const {
         test::add_body(world, ground, BodyType::fixed, {0.0, -0.5, 0.0});
@@ -558,7 +564,7 @@ struct PlateScene {
             }
         }
         test::add_body(world, plate, BodyType::dynamic, {0.0, 0.775, 0.0});
-        // Dünyayı dağıtan cisim: temaslar doğar, kaybolur, renkler değişir.
+        // A body that shakes up the world: contacts arise and vanish, colors change.
         test::add_body(world, plate, BodyType::dynamic, {0.0, 4.0, 0.0},
                        test::rotation_about({0.0f, 0.0f, 1.0f}, 0.4f), {0.0f, -4.0f, 0.0f});
     }
@@ -587,7 +593,7 @@ void require_disjoint_colors(const World& world, u32 fixed_body, std::vector<u32
             }
         }
     }
-    // Noktası olan her yüzey tam bir listededir.
+    // Every surface with points is in exactly one list.
     REQUIRE_EQ(listed, world.stats().manifolds);
 }
 
@@ -606,7 +612,7 @@ TEST_CASE(colors_are_disjoint) {
     u32 ended = 0;
     for (u32 i = 0; i < 300 / test::slow_divisor; ++i) {
         if (i % 100 == 10) {
-            // Üst katın bir sütunu levhadan kopar, bir sütunu komşusuna çarpar.
+            // One column of the upper layer breaks away from the slab, one column hits its neighbor.
             for (u32 row = 0; row < 7; ++row) {
                 world.set_velocity({56 + row * 7, 1}, {0.0f, 6.0f, 0.0f}, {});
                 world.set_velocity({54 + row * 7, 1}, {-6.0f, 0.0f, 0.0f}, {});
@@ -630,7 +636,8 @@ TEST_CASE(colors_are_disjoint) {
 }
 
 TEST_CASE(colors_are_released_with_their_contacts) {
-    // Geri verilmeyen renk yalnızca yavaşlatır: gövde bir süre sonra bütün temaslarını taşma kümesine koyardı.
+    // A color that is not given back only slows things down: after a while the body would put all of its contacts into
+    // the overflow set.
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
     test::JobScope jobs(JobSystemDesc{.worker_count = 2});
     World world;
@@ -671,7 +678,7 @@ TEST_CASE(overflow_returns_when_colors_free_up) {
     world.step(*jobs);
     REQUIRE_EQ(world.stats().manifolds, 40u);
     REQUIRE_EQ(world.stats().overflow_manifolds, 8u);
-    // Küçük numaralı çiftler renkleri ilk alanlardır.
+    // The pairs with small numbers are the first to take the colors.
     for (u32 i = 0; i < 12; ++i) {
         world.destroy_body(boxes[i]);
     }
@@ -681,8 +688,8 @@ TEST_CASE(overflow_returns_when_colors_free_up) {
 }
 
 TEST_CASE(crowded_plate_solves_every_contact) {
-    // Tek hareketli levhada yan yana değen 1.000 kasa: levhanın temaslarının çoğu renk bulamaz. Her biri ayrı grup
-    // tutsaydı çözücünün yeri kasaların arasındaki temaslara yetmezdi.
+    // 1,000 crates side by side and touching on a single moving slab: most of the slab's contacts find no color. If
+    // each took a separate group, the solver's space would not be enough for the contacts between the crates.
     const Hull ground = make_box({30.0f, 0.5f, 30.0f});
     const Hull plate = make_box({20.5f, 0.25f, 13.0f});
     const Hull crate = make_box({0.5f, 0.5f, 0.5f});

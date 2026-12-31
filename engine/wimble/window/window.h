@@ -4,7 +4,7 @@
 
 namespace wimble {
 
-// Çizilebilir alan, fiziksel piksel.
+// The drawable area, physical pixels.
 struct WindowSize {
     u32 width = 0;
     u32 height = 0;
@@ -18,17 +18,17 @@ struct WindowDesc {
     bool visible = true;
 };
 
-// Son poll_events çağrısından beri olanlar.
+// What happened since the last poll_events call.
 struct WindowEvents {
-    bool close_requested; // pencere kendiliğinden kapanmaz, kararı çağıran verir
+    bool close_requested; // the window does not close by itself, the caller decides
     bool resized;
     bool escape_pressed;
 };
 
-// Süreç başlangıcında, ilk pencereden önce çağrılır.
+// Called at process start, before the first window.
 void enable_dpi_awareness();
 
-// Bütün çağrılar pencereyi açan thread'den yapılır.
+// All calls are made from the thread that opened the window.
 class Window {
 public:
     Window() = default;
@@ -39,21 +39,22 @@ public:
     [[nodiscard]] bool open(const WindowDesc& desc);
     void close();
 
-    // Bekleyen mesajları işler ve hemen döner. Kullanıcı pencereyi sürüklerken ya da boyutlandırırken Windows kendi
-    // mesaj döngüsünü çalıştırır, çağrı o bitene kadar dönmez.
+    // Handles the waiting messages and returns at once. While the user drags or resizes the window Windows runs its own
+    // message loop, and the call does not return until that ends.
     [[nodiscard]] WindowEvents poll_events();
-    // Yeni bir mesaj gelene kadar uyur, mesajı işlemez. Küçültülmüş pencerede poll_events'ler arasında çağrılır.
+    // Sleeps until a new message arrives, does not handle it. Called between poll_events calls while the window is
+    // minimized.
     void wait_events();
 
     void set_title(const char* title); // UTF-8
 
-    // Küçültülmüşken son boyut korunur.
+    // The last size is kept while minimized.
     [[nodiscard]] WindowSize size() const { return state_.size; }
     [[nodiscard]] bool minimized() const { return state_.minimized; }
-    // Windows'ta HWND.
+    // HWND on Windows.
     [[nodiscard]] void* native_handle() const { return handle_; }
 
-    // Pencere yordamının yazdığı durum.
+    // The state written by the window procedure.
     struct State {
         WindowSize size;
         bool minimized = false;

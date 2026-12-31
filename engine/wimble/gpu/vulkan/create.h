@@ -4,7 +4,7 @@
 
 namespace wimble::gpu {
 
-// Aygıt storage'ın içinde durur. Kurulamazsa log yazar ve null döner.
+// The device lives inside storage. If it cannot be created, logs and returns null.
 [[nodiscard]] Device* create_vulkan_device(const DeviceDesc& desc, Arena& storage);
 
 } // namespace wimble::gpu

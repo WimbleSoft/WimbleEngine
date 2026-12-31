@@ -30,7 +30,7 @@ std::string quoted(std::string_view text) {
     return result + '"';
 }
 
-// JSON'da sonsuz yok.
+// JSON has no infinity.
 std::string number(double value) {
     if (!std::isfinite(value)) {
         return "null";
@@ -110,12 +110,13 @@ std::string describe(const char* path, const physics_scene::RecordHeader& header
 
 } // namespace
 
-// Kaydın kalması hata değildir, JSON'da yazar. Çıkış kodu yalnızca bir dosya okunamaz ya da sahneye uymazsa 1.
+// A failing record is not an error, the JSON says so. The exit code is 1 only if a file cannot be read or does not fit
+// the scene.
 int main(int argc, char** argv) {
     const char* scene_path = nullptr;
     const char* json_path = nullptr;
     std::vector<const char*> records;
-    std::uint32_t pair_count = 0; // kayıt başına yazılacak en derin çiftler
+    std::uint32_t pair_count = 0; // the deepest pairs to write per record
     bool known = true;
     for (int i = 1; i < argc; ++i) {
         const std::string_view argument = argv[i];
@@ -144,7 +145,7 @@ int main(int argc, char** argv) {
     std::string text = "{\n  \"scene\": " + quoted(scene.header.name) + ",\n";
     text += "  \"steps\": " + std::to_string(scene.header.step_count) + ",\n";
     text += "  \"settled_seconds\": " + number(physics_judge::settled_seconds) + ",\n";
-    // Gömülme her adımda değil, durulmuş sürenin bu kadar adımda birinde ölçülür.
+    // Overlap is measured not in every step but in one of this many steps of the settled time.
     text += "  \"penetration_step_stride\": " + std::to_string(physics_judge::penetration_stride) + ",\n";
     text += "  \"records\": [\n";
     for (std::size_t i = 0; i < records.size(); ++i) {

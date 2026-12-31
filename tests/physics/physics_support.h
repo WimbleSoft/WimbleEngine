@@ -39,13 +39,13 @@ inline Quat random_rotation(std::mt19937& random) {
     }
 }
 
-// axis birim olmalı.
+// axis must be unit.
 inline Quat rotation_about(const Vec3& axis, f32 radians) {
     const Vec3 v = axis * std::sin(0.5f * radians);
     return {v.x, v.y, v.z, std::cos(0.5f * radians)};
 }
 
-// Tek şekilli gövde. hull gövdeden uzun yaşamalı.
+// A body with a single shape. hull must outlive the body.
 inline physics::BodyId add_body(physics::World& world, const physics::Hull& hull, physics::BodyType type,
                                 const DVec3& position, const Quat& rotation = no_rotation, const Vec3& velocity = {},
                                 const Vec3& angular_velocity = {}) {
@@ -62,7 +62,7 @@ inline physics::BodyId add_body(physics::World& world, const physics::Hull& hull
     return world.create_body(body);
 }
 
-// half_height 0 ise küre, değilse kendi Y ekseninde kapsül. Kök şeklin ortasıdır.
+// A sphere if half_height is 0, otherwise a capsule on its own Y axis. The origin is the middle of the shape.
 inline physics::BodyId add_round(physics::World& world, f32 radius, f32 half_height, physics::BodyType type,
                                  const DVec3& position, const Quat& rotation = no_rotation, const Vec3& velocity = {},
                                  const Vec3& angular_velocity = {}) {
@@ -89,7 +89,7 @@ inline physics::WorldDesc small_world() {
     desc.max_pairs = 16384;
     desc.max_manifolds = 16384;
     desc.max_joints = 1024;
-    desc.allow_sleep = false; // uykunun kendi testleri açar
+    desc.allow_sleep = false; // sleep's own tests turn it on
     return desc;
 }
 

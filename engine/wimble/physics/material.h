@@ -27,7 +27,7 @@ namespace wimble::physics {
         value = a > b ? a : b;
         break;
     }
-    // Çok büyük iki sayının çarpımı sonsuza taşar, sınırdaki yüzeyde farkı NaN olurdu.
+    // The product of two very large numbers overflows to infinity, and on a border surface the difference would be NaN.
     constexpr f32 largest = std::numeric_limits<f32>::max();
     return value < largest ? value : largest;
 }

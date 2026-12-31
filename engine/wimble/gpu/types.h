@@ -12,14 +12,14 @@ constexpr const char* api_name(Api api) {
 
 inline constexpr u32 frames_in_flight = 2;
 inline constexpr u32 max_push_bytes = 128;
-inline constexpr u32 max_gpu_zones = 32; // kare başına
+inline constexpr u32 max_gpu_zones = 32; // per frame
 inline constexpr u32 max_buffers = 4096;
 inline constexpr u32 max_textures = 1024;
 inline constexpr u32 max_pipelines = 256;
 
-// --- Tutamaçlar ---
+// --- Handles ---
 
-// Nesil 0 geçersizdir.
+// Generation 0 is invalid.
 template <class Tag>
 struct Handle {
     u32 index = 0;
@@ -33,17 +33,17 @@ using BufferHandle = Handle<struct BufferTag>;
 using TextureHandle = Handle<struct TextureTag>;
 using PipelineHandle = Handle<struct PipelineTag>;
 
-// --- Kaynaklar ---
+// --- Resources ---
 
 enum class BufferMemory : u8 {
-    gpu,      // kopya kaynağı ve hedefi, shader'da okunur, indeks buffer'ı olur
-    readback, // yalnızca kopya hedefi, işlemciden okunur
+    gpu,      // copy source and target, read in shaders, can be an index buffer
+    readback, // only a copy target, read by the CPU
 };
 
 struct BufferDesc {
     usize bytes;
     BufferMemory memory = BufferMemory::gpu;
-    const char* name = "buffer"; // doğrulama mesajlarında görünür
+    const char* name = "buffer"; // shows up in validation messages
 };
 
 enum class Format : u8 {
@@ -59,18 +59,18 @@ struct Color {
     f32 a = 1.0f;
 };
 
-// rgba8_srgb çizim hedefi olur, shader'da okunur, kopyalanır. d32 yalnızca derinlik hedefi olur.
+// rgba8_srgb can be a render target, read in shaders and copied. d32 can only be a depth target.
 struct TextureDesc {
     u32 width;
     u32 height;
     Format format;
-    // Doğrusal. Pass başına değil burada: ekran kartı temizlemeyi rengi baştan bilirse hızlandırıyor.
-    // d32 her zaman 0'a, yani sonsuza temizlenir.
+    // Linear. Here and not per pass: the graphics card clears faster if it knows the clear color up front.
+    // d32 is always cleared to 0, that is to infinity.
     Color clear_color = {};
     const char* name = "texture";
 };
 
-// Bütün kartlarda aynı satır düzeni: satırlar 256 bayta hizalı, üst satır önce.
+// The same row layout on all cards: rows aligned to 256 bytes, top row first.
 struct ReadbackLayout {
     u32 row_bytes;
     usize bytes;
@@ -91,7 +91,7 @@ constexpr ShaderBytes shader_bytes(const u8 (&code)[count]) {
     return {code, count};
 }
 
-// Arka uç kendi biçimini seçer. Verinin hizalı olması gerekmez.
+// The backend picks its own format. The data does not have to be aligned.
 struct ShaderCode {
     ShaderBytes dxil;
     ShaderBytes spirv;
@@ -101,35 +101,36 @@ struct PipelineDesc {
     ShaderCode vertex;
     ShaderCode pixel;
     Format color_format = Format::rgba8_srgb;
-    // Pipeline'ın kullanıldığı pass'inkiyle aynı olmalı, pass'te derinlik yoksa none.
+    // Must be the same as in the pass the pipeline is used in, none if the pass has no depth.
     Format depth_format = Format::none;
-    // Ters derinlik: büyük olan yakındır, geçen piksel derinliğini yazar.
+    // Reversed depth: larger is nearer, a pixel that passes writes its depth.
     bool depth_test = false;
-    // Ön yüzün köşeleri ekranda saat yönünün tersine dizilir.
+    // The vertices of a front face go counterclockwise on the screen.
     bool cull_back = true;
     const char* name = "pipeline";
 };
 
-// Shader'daki sampler dizisinin indeksleri, bindless.hlsli ile aynı.
+// The indices of the sampler array in the shader, the same as in bindless.hlsli.
 enum class Sampler : u32 { linear_clamp, count };
 
-// --- Komutlar ---
+// --- Commands ---
 
 enum class BufferUse : u8 {
     copy_source,
     copy_dest,
-    shader_read, // vertex ve pixel shader
+    shader_read, // vertex and pixel shader
     index_read,
-    host_read, // geri okuma buffer'ına son yazmadan sonra
+    host_read, // after the last write to a readback buffer
 };
 
 enum class TextureUse : u8 {
-    // Yalnızca önceki kullanım: eski içerik atılır, ilk pass load ile başlayamaz. Kaynak aynı komut listesinde daha
-    // önce kullanılmamış olmalı: DX12 bu geçişte beklemez, sırayı yalnızca listelerin gönderilme sırası sağlar.
+    // Only as the previous use: the old contents are discarded and the first pass cannot start with load. The resource
+    // must not have been used earlier in the same command list: DX12 does not wait in this transition, only the
+    // submission order of the lists provides the order.
     undefined,
     color_target,
     depth_target,
-    shader_read, // vertex ve pixel shader
+    shader_read, // vertex and pixel shader
     copy_source,
 };
 
@@ -142,13 +143,13 @@ struct RenderTarget {
     StoreOp store = StoreOp::store;
 };
 
-// Hedefler aynı boyda, color_target ve depth_target kullanımında olmalı.
+// The targets must have the same size and be in color_target and depth_target use.
 struct RenderPassDesc {
     RenderTarget color;
-    RenderTarget depth = {}; // texture geçersizse derinlik yok
+    RenderTarget depth = {}; // no depth if the texture is invalid
 };
 
-// Piksel, sol üst köşeden.
+// Pixels, from the top left corner.
 struct Viewport {
     f32 x;
     f32 y;
@@ -163,13 +164,13 @@ struct Scissor {
     u32 height;
 };
 
-// --- Aygıt ---
+// --- Device ---
 
 struct DeviceDesc {
     Api api = Api::dx12;
-    u32 adapter = 0; // hızlıdan yavaşa sıralı, 0 en hızlısı
-    usize upload_bytes = 16 * mib; // kare başına
-    // Windows'ta HWND, null ise penceresiz. Pencere aygıttan uzun yaşar.
+    u32 adapter = 0; // sorted from fast to slow, 0 is the fastest
+    usize upload_bytes = 16 * mib; // per frame
+    // HWND on Windows, no window if null. The window outlives the device.
     void* window = nullptr;
     u32 window_width = 0;
     u32 window_height = 0;
@@ -184,11 +185,11 @@ struct AdapterInfo {
     bool mesh_shaders;
 };
 
-// Yazma birleştirmeli bellek olabilir: yalnızca sırayla yazılır, okunmaz.
+// Can be write-combined memory: only written in order, never read.
 struct UploadAllocation {
     void* data;
     BufferHandle buffer;
-    u64 offset; // buffer'ın başından
+    u64 offset; // from the start of the buffer
 };
 
 struct GpuZone {
@@ -198,9 +199,9 @@ struct GpuZone {
 
 struct GpuTimings {
     u64 frame;
-    u64 total_ns; // komutların başından sonuna, pencereye kopya hariç
+    u64 total_ns; // from the start to the end of the commands, excluding the copy to the window
     u32 zone_count;
-    GpuZone zones[max_gpu_zones]; // başlama sırasıyla
+    GpuZone zones[max_gpu_zones]; // in the order they started
 };
 
 } // namespace wimble::gpu

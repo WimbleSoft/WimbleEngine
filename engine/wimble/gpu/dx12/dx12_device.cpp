@@ -95,7 +95,7 @@ D3D12_CLEAR_VALUE clear_value(const TextureInfo& texture) {
     return value;
 }
 
-// --- Kurulum ---
+// --- Setup ---
 
 bool Dx12Device::init(const DeviceDesc& desc, Arena& storage) {
     buffers_ = allocate_slots<ID3D12Resource>(storage, max_buffers);
@@ -147,7 +147,7 @@ void Dx12Device::enable_debug_layer() {
 bool Dx12Device::select_adapter(u32 wanted) {
     u32 hardware_count = 0;
     for (UINT i = 0;; ++i) {
-        // Yüksek başarım sırası: ayrı kartlar önce gelir.
+        // High performance order: discrete cards come first.
         const HRESULT result = factory_->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
                                                                     IID_PPV_ARGS(adapter_.put()));
         if (FAILED(result)) {
@@ -168,7 +168,7 @@ bool Dx12Device::select_adapter(u32 wanted) {
 void Dx12Device::read_adapter_info() {
     DXGI_ADAPTER_DESC1 desc{};
     if (SUCCEEDED(adapter_->GetDesc1(&desc))) {
-        // Sığmazsa ad yarıda kalır ama sonu her zaman sıfırdır, info_ sıfırlanmış başlar.
+        // If it does not fit the name is cut short, but its end is always zero because info_ starts zeroed.
         WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, info_.name, static_cast<int>(sizeof(info_.name) - 1),
                             nullptr, nullptr);
         info_.video_memory_bytes = desc.DedicatedVideoMemory;
@@ -193,7 +193,7 @@ bool Dx12Device::create_device() {
     D3D12_FEATURE_DATA_D3D12_OPTIONS7 options7{};
     D3D12_FEATURE_DATA_D3D12_OPTIONS12 options12{};
     D3D12_FEATURE_DATA_SHADER_MODEL shader_model{D3D_SHADER_MODEL_6_6};
-    // Eski çalışma zamanı tanımadığı seçenek için hata döner, o da destek yok demektir.
+    // An old runtime returns an error for an option it does not know, which also means no support.
     const bool has_binding = query_feature(device.get(), D3D12_FEATURE_D3D12_OPTIONS, options) &&
                              options.ResourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_3;
     const bool has_shader_model = query_feature(device.get(), D3D12_FEATURE_SHADER_MODEL, shader_model) &&
@@ -294,8 +294,8 @@ bool Dx12Device::create_descriptor_heap(DescriptorHeap& heap, D3D12_DESCRIPTOR_H
 }
 
 bool Dx12Device::create_root_signature() {
-    // Shader'daki diziler sınırsız, aralıklar da öyle olmalı. Sürüm 1.0'da tanımlayıcılar uçucu sayılır: liste
-    // kaydedildikten sonra başka yerlere yazılabilir.
+    // The arrays in the shader are unbounded, so the ranges must be too. In version 1.0 descriptors count as volatile:
+    // other places can be written after the list is recorded.
     D3D12_DESCRIPTOR_RANGE buffers{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, unbounded, 0, 1, 0};
     D3D12_DESCRIPTOR_RANGE textures{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, unbounded, 0, 2, 0};
     D3D12_DESCRIPTOR_RANGE samplers{D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, unbounded, 0, 0, 0};
@@ -365,7 +365,7 @@ bool Dx12Device::create_upload_buffers(usize bytes) {
         ComPtr<ID3D12Resource> buffer;
         create_buffer_resource(buffer, D3D12_HEAP_TYPE_UPLOAD, capacity, "upload");
         void* mapped = nullptr;
-        // Boş okuma aralığı: işlemci bu belleği okumaz.
+        // An empty read range: the CPU does not read this memory.
         const D3D12_RANGE no_read{0, 0};
         if (!buffer || !succeeded(buffer->Map(0, &no_read, &mapped), "Map")) {
             return false;
@@ -380,7 +380,7 @@ bool Dx12Device::create_upload_buffers(usize bytes) {
     return true;
 }
 
-// --- Kaynaklar ---
+// --- Resources ---
 
 void Dx12Device::create_buffer_resource(ComPtr<ID3D12Resource>& buffer, D3D12_HEAP_TYPE heap, u64 bytes,
                                         const char* name) {
@@ -556,7 +556,7 @@ void Dx12Device::bind_root(ID3D12GraphicsCommandList* list) const {
     list->SetGraphicsRootDescriptorTable(root_samplers, sampler_heap_.gpu(0));
 }
 
-// --- Kare ---
+// --- Frame ---
 
 void Dx12Device::begin_frame() {
     const u64 finished = open_frame();
@@ -585,12 +585,12 @@ void Dx12Device::end_frame() {
         ID3D12CommandList* const lists[] = {list_.get()};
         queue_->ExecuteCommandLists(1, lists);
         if (list_.copied_to_window()) {
-            // Present'in kendi işlemci maliyeti beklemesinden ayrılamıyor, ikisi birlikte bekleme sayılır.
+            // The CPU cost of Present itself cannot be separated from its waiting, both together count as waiting.
             timed_wait([this] { require(swapchain_.present(), "IDXGISwapChain::Present"); });
             mark_presented();
         }
     }
-    // Present'ten sonra: fence bitince arka görüntü de serbest kalmış olur, boyut o zaman değiştirilebilir.
+    // After Present: when the fence finishes the back buffer is free too, the size can be changed then.
     require(queue_->Signal(fence_.get(), frame()), "ID3D12CommandQueue::Signal");
     read_stored_messages();
 }
@@ -600,7 +600,7 @@ void Dx12Device::wait_for_frame(u64 finished) {
         require(fence_->SetEventOnCompletion(finished, fence_event_), "ID3D12Fence::SetEventOnCompletion");
         WaitForSingleObject(fence_event_, INFINITE);
     }
-    // Aygıt kaybında fence en büyük değere atlar ve bekleyenler uyanır.
+    // When the device is lost the fence jumps to its largest value and the waiters wake.
     if (fence_->GetCompletedValue() == UINT64_MAX) {
         require(DXGI_ERROR_DEVICE_REMOVED, "waiting for the gpu");
     }
@@ -651,10 +651,10 @@ void Dx12Device::shutdown() {
     release_slots(textures_, max_textures);
     release_slots(buffers_, max_buffers);
     if (callback_queue_) {
-        // Aygıtı başka bir program katmanı yaşatabilir, geri çağırma bu nesneye dokunmasın.
+        // Another program's layer can keep the device alive, the callback must not touch this object.
         callback_queue_->UnregisterMessageCallback(callback_cookie_);
     }
-    // Bellek arena'nın, delete çağrılmaz.
+    // The memory belongs to the arena, delete is not called.
     this->~Dx12Device();
 }
 

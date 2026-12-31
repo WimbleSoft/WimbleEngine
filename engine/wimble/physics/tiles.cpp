@@ -63,7 +63,8 @@ Vec3 Terrain::normal(i32 x, i32 z, bool second) const {
 }
 
 TriangleView Terrain::view(u32 triangle) const {
-    // k. kenarın öbür yanındaki hücre ve üçgen, o üçgenin kenarda olmayan köşesi. Hepsi bu hücreye göre.
+    // The cell and triangle on the other side of edge k, and that triangle's corner that is not on the edge. All
+    // relative to this cell.
     struct Neighbor {
         i32 x;
         i32 z;

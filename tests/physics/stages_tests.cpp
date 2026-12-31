@@ -18,12 +18,12 @@ namespace {
 constexpr u32 max_items = 200;
 constexpr u32 max_list = 12;
 
-// Her öğe, önceki dolu aşamanın bir öğesini okur. Değerler atomik değildir: sıra ya da görünürlük bozulursa eski
-// listenin damgası okunur, bir parça iki kez çalışırsa sayaç 2 olur.
+// Each item reads an item of the previous non-empty stage. The values are not atomic: if the order or visibility breaks
+// the stamp of the old list is read, and if a part runs twice the counter becomes 2.
 struct ListCheck {
     struct Stage {
         ListCheck* list;
-        const Stage* previous; // yoksa null
+        const Stage* previous; // null if there is none
         u32 item_count;
         u64 stamp;
         u64 values[max_items];
@@ -104,7 +104,7 @@ TEST_CASE(stages_run_each_part_once) {
 }
 
 TEST_CASE(stages_can_be_added_by_a_single_part_stage) {
-    // Çözücünün düzeni: sayılar belli olunca sonraki aşamaları ekleyen tek parçalı aşama.
+    // The solver's layout: a stage with one part that adds the following stages once the counts are known.
     struct Chain {
         StageRunner* stages;
         u32 left;
@@ -139,7 +139,7 @@ TEST_CASE(stages_can_be_added_by_a_single_part_stage) {
 }
 
 TEST_CASE(stages_finish_without_a_busy_worker) {
-    // Diğer worker başka bir işte kalmışken liste biter, sonra aynı nesne yeniden kullanılır.
+    // The list finishes while the other worker is stuck in another job, then the same object is used again.
     test::JobScope jobs(JobSystemDesc{.worker_count = 2});
     Runner runner(8);
     std::atomic<u32> started{0};
@@ -181,7 +181,8 @@ TEST_CASE(stages_finish_without_a_busy_worker) {
 }
 
 TEST_CASE(stages_finish_with_a_full_queue) {
-    // Worker işleri kuyruğa sığmayınca göndermenin içinde çalışır. Hangisi önce girerse girsin liste bitmeli.
+    // When the worker jobs do not fit in the queue they run inside the submission. Whichever enters first, the list
+    // must finish.
     test::JobScope jobs(JobSystemDesc{.worker_count = 2, .queue_capacity = 2});
     Runner runner(4);
     std::atomic<u32> started{0};
@@ -219,7 +220,8 @@ TEST_CASE(stages_finish_with_a_full_queue) {
 }
 
 TEST_CASE(stages_survive_the_ticket_limit) {
-    // Bilet imlece sığmayacak kadar büyüseydi parça hiç ilerlemez, liste bitmezdi.
+    // If the ticket had grown too large to fit in the cursor, the part would never advance and the list would not
+    // finish.
     for (const u32 worker_count : {1u, 7u}) {
         test::JobScope jobs(JobSystemDesc{.worker_count = worker_count});
         Runner runner(8);

@@ -10,7 +10,7 @@ namespace wimble::crowd {
 
 namespace {
 
-// Daha küçük şeritlerin işi, dağıtma maliyetine değmez.
+// The work of smaller bands is not worth the cost of distributing it.
 constexpr u32 min_agents_per_band = 512;
 
 void* allocate(Arena& storage, usize bytes) {
@@ -61,7 +61,7 @@ void Grid::place() {
     u32 next = 0;
     for (u32 band = 0; band < band_count_; ++band) {
         band_starts_[band] = next;
-        // Parçalar numara sırasıyla: şeritte ajan numarası sırası korunur.
+        // Parts in number order: agent number order is kept within the band.
         for (u32 part = 0; part < part_count_; ++part) {
             u32& slot = parts_[part].bands[band];
             const u32 agents = slot;
@@ -108,7 +108,7 @@ void Grid::sort_band(usize band) {
         next += starts[cell];
         starts[cell] = next;
     }
-    // Hücre sonlarından geriye: bitince her sayaç hücresinin başındadır ve gelen sıra korunur.
+    // Backwards from the cell ends: when done, each counter is at the start of its cell and the incoming order is kept.
     for (u32 i = end; i > begin; --i) {
         const Position position = source[i - 1];
         target[--starts[cell_of(position)]] = position;

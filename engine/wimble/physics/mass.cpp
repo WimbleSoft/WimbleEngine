@@ -25,7 +25,7 @@ MassProperties shape_mass(const ShapeDesc& shape) {
         const f32 caps = shape.density * (4.0f / 3.0f) * pi * r * r * r;
         mass = cylinder + caps;
         const f32 along = (0.5f * cylinder + 0.4f * caps) * r * r;
-        // Yarım kürenin ağırlık merkezi düz yüzünden 3r/8 uzaktadır.
+        // The center of mass of a hemisphere is 3r/8 away from its flat face.
         const f32 across = cylinder * (0.25f * r * r + h * h / 3.0f) + caps * (0.4f * r * r + h * h + 0.75f * h * r);
         inertia = {{across, 0.0f, 0.0f}, {0.0f, along, 0.0f}, {0.0f, 0.0f, across}};
         break;
@@ -36,7 +36,7 @@ MassProperties shape_mass(const ShapeDesc& shape) {
         inertia = {shape.hull->inertia.cx * shape.density, shape.hull->inertia.cy * shape.density,
                    shape.hull->inertia.cz * shape.density};
         break;
-    case ShapeType::mesh: // yalnızca sabit gövdede, kütlesi okunmaz
+    case ShapeType::mesh: // only in a static body, its mass is not read
     case ShapeType::terrain:
         break;
     }
@@ -56,7 +56,7 @@ MassProperties body_mass(const ShapeDesc* shapes, u32 count) {
     total.center = total.center * (1.0f / total.mass);
     for (u32 i = 0; i < count; ++i) {
         const MassProperties part = shape_mass(shapes[i]);
-        // Paralel eksen kuralı.
+        // The parallel axis theorem.
         const Vec3 d = part.center - total.center;
         const f32 square = dot(d, d);
         total.inertia.cx = total.inertia.cx + part.inertia.cx + (Vec3{square, 0.0f, 0.0f} - d * d.x) * part.mass;

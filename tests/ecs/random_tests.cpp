@@ -20,7 +20,7 @@ using test::Tag;
 
 namespace {
 
-// Her entity değişmeyen bir Id taşır, aşağıdakiler rastgele eklenip çıkarılır.
+// Every entity carries an Id that does not change, the ones below are added and removed at random.
 constexpr u32 number_component = 0;
 constexpr u32 tag_component = 4;
 constexpr u32 component_count = 5;
@@ -46,7 +46,7 @@ void with_component(u32 component, const F& function) {
     }
 }
 
-// Tohum 0 sıfırlanmış değerdir.
+// Seed 0 is the zeroed value.
 template <class T>
 T make_value([[maybe_unused]] u64 seed) {
     T value{};
@@ -59,7 +59,7 @@ T make_value([[maybe_unused]] u64 seed) {
 
 enum class OpKind { create, destroy, add, add_zero, remove };
 
-// create: Id ile değere göre Number ve Tag, sonra yeni entity'ye bir ekleme, bazen de silme.
+// create: Number and Tag by value along with the Id, then one addition to the new entity, sometimes also a removal.
 struct Op {
     OpKind kind;
     u64 id;
@@ -71,12 +71,12 @@ struct Op {
     bool destroys_created() const { return value % 5 == 0; }
 };
 
-// ECS'in basit karşılığı: canlı entity başına bileşenlerin tohumları.
+// The simple counterpart of the ECS: the seeds of the components per living entity.
 class Model {
 public:
     using Row = std::optional<u64>[component_count];
 
-    // Hedef ölüyse false.
+    // False if the target is dead.
     bool apply(const Op& op) {
         if (op.kind == OpKind::create) {
             if (!op.destroys_created()) {
@@ -158,7 +158,7 @@ private:
     std::map<u64, Entry> entries_;
 };
 
-// Aynı işlemi dünyaya doğrudan ya da komut olarak verir.
+// Applies the same operation to the world directly or as a command.
 template <class Sink>
 void issue(Sink& sink, const Op& op, Entity target) {
     if (op.kind == OpKind::create) {
@@ -203,7 +203,7 @@ std::vector<Op> make_ops(test::Random& random, const std::vector<u64>& alive, u6
         if (known_ids == 0 || pick < create_chance) {
             op.id = next_id++;
         } else {
-            // Çoğunlukla canlılardan, bazen eskiden kalan bir tutamaç.
+            // Mostly from the living ones, sometimes a handle left from before.
             op.id = !alive.empty() && random.below(10) != 0 ? alive[random.below(static_cast<u32>(alive.size()))]
                                                            : random.next() % known_ids;
             const u32 kind = random.below(100);
@@ -217,13 +217,13 @@ std::vector<Op> make_ops(test::Random& random, const std::vector<u64>& alive, u6
     return ops;
 }
 
-// workers 0 ise işlemler doğrudan yapılır. Dönen değer dünyanın özetidir.
+// If workers is 0 the operations are applied directly. The return value is the hash of the world.
 u64 run_random_operations(u32 workers, u32 batches) {
     test::register_components();
     test::JobScope jobs(JobSystemDesc{.worker_count = workers != 0 ? workers : 1u});
     World world;
-    // En çok 250 kadar canlı entity ve 32 archetype bu sınıra sığar, havuza dönmeyen chunk'lar sığmaz. Archetype
-    // tablosu 64 yuvadır, çakışmalar da denenir.
+    // About 250 living entities and 32 archetypes at most fit in this limit, chunks that do not return to the pool do
+    // not. The archetype table has 64 slots, so collisions are tried too.
     world.init({.max_chunks = 128, .max_archetypes = 32});
     const auto ids = world.query<const Id>();
     test::Random random{42};
@@ -255,7 +255,7 @@ u64 run_random_operations(u32 workers, u32 batches) {
         usize dead_targets = 0;
         if (workers == 0) {
             for (const Op& op : ops) {
-                // Doğrudan işlem ölü entity'de süreci durdurur, komut atlanır.
+                // A direct operation on a dead entity stops the process, a command is skipped.
                 if (op.kind == OpKind::create || model.contains(op.id)) {
                     issue(world, op, handles[op.id]);
                 } else {
@@ -280,7 +280,7 @@ u64 run_random_operations(u32 workers, u32 batches) {
     REQUIRE_GT(model.size(), 50);
 
     const u64 result = test::digest(world);
-    // Her şey silinince hiçbir chunk kalmaz.
+    // When everything is destroyed no chunk is left.
     for (const u64 id : model.ids()) {
         world.destroy_entity(handles[id]);
     }

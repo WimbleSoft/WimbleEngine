@@ -46,7 +46,7 @@ void HullFaceBuilder::add(const u8* loop, u32 count, const Vec3& normal, f32 off
 
 Hull make_box(Vec3 half_extents) {
     constexpr u32 face_count = 6;
-    // Köşe numarasının 0., 1. ve 2. biti x, y ve z'nin artı tarafıdır.
+    // Bits 0, 1 and 2 of the corner number are the positive side of x, y and z.
     static constexpr u8 loops[face_count][4] = {{1, 3, 7, 5}, {0, 4, 6, 2}, {2, 6, 7, 3},
                                                 {0, 1, 5, 4}, {4, 5, 7, 6}, {0, 2, 3, 1}};
     static constexpr Vec3 normals[face_count] = {{1.0f, 0.0f, 0.0f},  {-1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f},

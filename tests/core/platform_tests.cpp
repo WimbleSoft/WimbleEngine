@@ -23,7 +23,7 @@ void sleep_ms(int milliseconds) {
 
 } // namespace
 
-// --- Sanal bellek ---
+// --- Virtual memory ---
 
 TEST_CASE(platform_vm_commit_is_counted_and_zeroed) {
     const usize bytes = 4 * platform::page_size;
@@ -73,7 +73,7 @@ TEST_CASE(platform_vm_commit_stops_on_null) {
 
 namespace {
 
-// Her adım en az 4 KB yığın kullanır.
+// Each step uses at least 4 KB of stack.
 u32 use_stack(u32 depth) {
     volatile u8 page[4096];
     page[0] = static_cast<u8>(depth);
@@ -84,7 +84,7 @@ u32 use_stack(u32 depth) {
 }
 
 void use_deep_stack(void* argument) {
-    // 3 MB: programın varsayılan 1 MB yığınına sığmaz.
+    // 3 MB: does not fit in the program's default 1 MB stack.
     *static_cast<u32*>(argument) = use_stack(768);
 }
 
@@ -95,7 +95,7 @@ TEST_CASE(platform_thread_gets_argument_and_stack_size) {
     platform::Thread thread;
     REQUIRE(platform::thread_create(thread, "deep stack", 16 * mib, use_deep_stack, &result));
     platform::thread_join(thread);
-    // 1..768 arasında alt baytı sıfır olan üç değer var: 256, 512, 768.
+    // There are three values in 1..768 whose low byte is zero: 256, 512, 768.
     REQUIRE_EQ(result, 765);
 }
 
@@ -125,11 +125,12 @@ CHILD_CASE(child_thread_handles) {
         }
         highest = std::max(highest, handle);
     }
-    // Tutamaçlar dörder artar: 200 sızıntı 800 eder.
+    // Handles go up by four: 200 leaks make 800.
     REQUIRE_LT(highest, first + 400);
 }
 
-// Taze süreç gerekir: önceki testlerin kapattığı tutamaçlar yeniden dağıtılınca değerler sızıntısız da gezer.
+// A fresh process is needed: when the handles closed by earlier tests are given out again, the values move around
+// without a leak too.
 TEST_CASE(platform_thread_join_closes_the_handle) {
     const test::ChildResult result = test::run_child("child_thread_handles");
     REQUIRE_EQ(result.exit_code, 0);
@@ -189,8 +190,9 @@ CHILD_CASE(child_affinity_outside_process_mask) {
     const u64 process_mask = platform::query_cpu_topology().process_mask;
     const u64 lowest = process_mask & (~process_mask + 1);
     const u64 highest = std::bit_floor(process_mask);
-    // Süreç maskesindeki ilk boş bit. İşlemciler 0'dan boşluksuz numaralanır ve üst test makinede
-    // başka çekirdek olduğunu denetler, bu yüzden bu işlemci gerçekten vardır.
+    // The first empty bit in the process mask. Processors are numbered from 0 without gaps, and the test above checks
+    // that the machine
+    // has another core, so this processor really exists.
     const u64 outside = ~process_mask & (process_mask + 1);
 
     REQUIRE_EQ(platform::set_current_thread_affinity(lowest), process_mask);
@@ -211,7 +213,7 @@ TEST_CASE(platform_affinity_rejects_cores_outside_process_mask) {
     REQUIRE_EQ(result.exit_code, 0);
 }
 
-// --- Bekletme ve uyandırma ---
+// --- Waiting and waking ---
 
 TEST_CASE(platform_wait_wakes_in_ping_pong) {
     constexpr u32 turns = 5000;
@@ -254,10 +256,11 @@ TEST_CASE(platform_wake_all_wakes_every_sleeper) {
     while (ready.load() != 8) {
         std::this_thread::yield();
     }
-    sleep_ms(30); // hepsi gerçekten uyusun
+    sleep_ms(30); // all of them must really be asleep
 
-    // Değer değişmedi: uyanan yeniden uyur. Uyumayan bekleme milyonlarca kez, herkesi uyandıran
-    // wake_one 8 kez döner. Sebepsiz dönüşlere pay var.
+    // The value has not changed: one that wakes sleeps again. A wait that does not sleep returns millions of times, a
+    // wake_one
+    // that wakes everyone 8 times. There is room for wake-ups without a reason.
     platform::wake_one(gate);
     sleep_ms(30);
     REQUIRE_LE(returns.load(), 4);
@@ -275,7 +278,7 @@ TEST_CASE(platform_timed_wait_times_out_only_when_value_matches) {
     while (platform::wait_on_address_for(value, 5, 60 * ms)) {
         start = platform::now_ns();
     }
-    // Zamanlayıcı bir adım erken dönebilir, bu yüzden tam 60 ms beklenmez.
+    // The timer can return a tick early, so exactly 60 ms is not expected.
     REQUIRE_GE(platform::now_ns() - start, 30 * ms);
 
     start = platform::now_ns();
@@ -284,7 +287,7 @@ TEST_CASE(platform_timed_wait_times_out_only_when_value_matches) {
 }
 
 TEST_CASE(platform_wait_compares_every_byte) {
-    // Alt baytı 0 olan değer, yalnızca ilk baytı karşılaştıran beklemeyi uyutur.
+    // A value whose low byte is 0 puts a wait that compares only the first byte to sleep.
     std::atomic<u32> value{0x01000100};
     const u64 start = platform::now_ns();
     REQUIRE(platform::wait_on_address_for(value, 0, 2000 * ms));
@@ -302,7 +305,7 @@ TEST_CASE(platform_short_wait_is_not_rounded_to_zero) {
 
 namespace {
 
-// timeout_ns süreyle uyuyan thread, asleep_ms sonra uyandırılana kadar süresini doldurmamalı.
+// A thread that sleeps for timeout_ns must not run out of time before it is woken after asleep_ms.
 void require_sleeps_until_woken(u64 timeout_ns, int asleep_ms) {
     std::atomic<u32> value{0};
     std::atomic<bool> timed_out{false};
@@ -328,11 +331,11 @@ TEST_CASE(platform_timed_wait_returns_when_woken) {
 }
 
 TEST_CASE(platform_long_wait_does_not_wrap_to_32_bits) {
-    // Milisaniye sayısı 32 bite kırpılırsa 5 kalır.
+    // If the millisecond count is cut to 32 bits, 5 is left.
     require_sleeps_until_woken(((u64{1} << 32) + 5) * ms, 100);
 }
 
-// --- Saat ---
+// --- Clock ---
 
 TEST_CASE(platform_clock_matches_steady_clock) {
     using Clock = std::chrono::steady_clock;
@@ -346,13 +349,13 @@ TEST_CASE(platform_clock_matches_steady_clock) {
 
     const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(reference_end - reference_start);
     const u64 reference = static_cast<u64>(elapsed.count());
-    // Referans iç ve dış ölçümün arasında kalmalı, 1 us yuvarlama payıyla.
+    // The reference must stay between the inner and the outer measurement, with a margin of 1 us for rounding.
     REQUIRE_LE(inner_end - inner_start, reference + 1000);
     REQUIRE_LE(reference, outer_end - outer_start + 1000);
 }
 
 TEST_CASE(platform_clock_has_the_steady_clock_epoch) {
-    // Sıra önemli: ters okunursa işaretsiz çıkarma taşar.
+    // The order matters: if read the other way round the unsigned subtraction overflows.
     const u64 mine = platform::now_ns();
     const auto since_epoch = std::chrono::steady_clock::now().time_since_epoch();
     const u64 reference =
@@ -360,7 +363,7 @@ TEST_CASE(platform_clock_has_the_steady_clock_epoch) {
     REQUIRE_LT(reference - mine, 1000 * ms);
 }
 
-// --- Topoloji ---
+// --- Topology ---
 
 namespace {
 
@@ -373,7 +376,7 @@ void require_consistent(const platform::CpuTopology& topology) {
     for (u32 g = 0; g < topology.group_count; ++g) {
         const platform::CacheGroup& group = topology.groups[g];
         REQUIRE_GT(group.core_count, 0);
-        // L2 yanlışlıkla L3 sayılırsa görünür.
+        // Shows up if L2 is counted as L3 by mistake.
         REQUIRE(group.l3_bytes == 0 || group.l3_bytes >= 2 * mib);
         REQUIRE_EQ(group.first_core, cores_seen);
         REQUIRE_EQ(all_groups & group.logical_mask, 0);
@@ -410,8 +413,8 @@ CHILD_CASE(child_print_topology) {
 
 TEST_CASE(platform_topology_follows_process_mask) {
     const platform::CpuTopology topology = platform::query_cpu_topology();
-    // Son grubun ilk çekirdeği bütünüyle, varsa ikinci çekirdeğin tek mantıksal çekirdeği:
-    // diğer gruplar boş kalır ve atılmalıdır.
+    // The first core of the last group completely, and one logical core of the second core if there is one:
+    // the other groups are left empty and must be dropped.
     const platform::CacheGroup& group = topology.groups[topology.group_count - 1];
     u64 mask = topology.core_masks[group.first_core];
     u32 cores = 1;
@@ -430,7 +433,7 @@ TEST_CASE(platform_topology_follows_process_mask) {
     REQUIRE_EQ(result.exit_code, 0);
 }
 
-// --- Süreç ---
+// --- Process ---
 
 TEST_CASE(platform_private_bytes_follow_commit) {
     const usize bytes = 64 * mib;
@@ -440,25 +443,25 @@ TEST_CASE(platform_private_bytes_follow_commit) {
     REQUIRE(platform::vm_commit(base, bytes));
     const u64 after = platform::process_private_bytes();
     platform::vm_release(base, bytes);
-    // Süreçteki diğer thread'ler bu arada az miktarda bellek geri verebilir.
+    // Other threads in the process can give back a little memory meanwhile.
     REQUIRE_GE(after, before + bytes - 4 * mib);
     REQUIRE_LE(platform::process_private_bytes(), after - bytes / 2);
 }
 
 TEST_CASE(platform_process_cycles_advance) {
     const u64 before = platform::process_cycles();
-    // Başka thread'de dönülür: yalnızca çağıranın çevrimini sayan uygulama böyle yakalanır.
+    // It spins on another thread: this is how an implementation that counts only the caller's cycles is caught.
     std::thread spinner([] {
         const u64 start = platform::now_ns();
         while (platform::now_ns() - start < 20 * ms) {
         }
     });
     spinner.join();
-    // 20 ms, 1 GHz'te 20 milyon çevrimdir. Yarısı kesintiye pay.
+    // 20 ms is 20 million cycles at 1 GHz. Half of it is a margin for interruptions.
     REQUIRE_GT(platform::process_cycles() - before, 10'000'000);
 }
 
-// --- Günlük ---
+// --- Log ---
 
 CHILD_CASE(child_logs_long_line) {
     const std::string text(5000, 'x');

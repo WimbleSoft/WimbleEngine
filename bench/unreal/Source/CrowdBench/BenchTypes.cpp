@@ -39,7 +39,7 @@ void ACrowdAgent::Tick(float DeltaSeconds)
 	const float Speed = crowd_bench::length(Velocity);
 	if (Speed >= crowd_bench::min_turning_speed)
 	{
-		// Yön, Z çevresinde yarım açıdan: trigonometri gerekmez.
+		// The orientation from half the angle around Z: no trigonometry needed.
 		const double Cos = Velocity.x / Speed;
 		const double HalfCos = FMath::Sqrt(FMath::Max(0.0, (1 + Cos) / 2));
 		const double HalfSin = FMath::Sqrt(FMath::Max(0.0, (1 - Cos) / 2));

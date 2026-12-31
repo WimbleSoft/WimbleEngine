@@ -40,8 +40,9 @@ JobScope::JobScope(const JobSystemDesc& desc) {
 }
 
 JobScope::~JobScope() {
-    // Kapanışta kilitlenme de raporlansın diye kayıt sonra silinir. Gözcü tam kapanış biterken rapor yazarsa
-    // geri verilmiş belleği okuyabilir, ama o çalıştırma zaten süreci kapatmak üzeredir.
+    // The registration is removed afterwards so that a deadlock in the shutdown is reported too. If the watchdog writes
+    // its report exactly while the shutdown ends it can read memory that was given back, but that run is about to end
+    // the process anyway.
     system_.shutdown();
     remove_watchdog_report(&system_);
 }

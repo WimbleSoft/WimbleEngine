@@ -10,7 +10,7 @@ namespace crowd_bench {
 
 namespace {
 
-// Ölçümün başlangıç düğümünden (-1000) sonra, ajanlardan (0) önce.
+// After the start node of the measurement (-1000), before the agents (0).
 constexpr int32_t manager_priority = -500;
 
 } // namespace

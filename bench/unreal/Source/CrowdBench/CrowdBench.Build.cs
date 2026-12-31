@@ -8,12 +8,13 @@ public class CrowdBench : ModuleRules
 		PCHUsage = PCHUsageMode.NoPCHs;
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "MassCore", "MassEntity", "Chaos", "ChaosCore", "PhysicsCore" });
 
-		// wimble_bench ile aynı: AVX2 ve sıkı kayan nokta. Aksi halde iki simülasyon bit bit ayrılır.
+		// The same as wimble_bench: AVX2 and strict floating point. Otherwise the two simulations stop matching bit for bit.
 		MinCpuArchX64 = MinimumCpuArchitectureX64.AVX2;
 		FPSemantics = FPSemanticsMode.Precise;
 		bUseUnity = false;
 
-		// Kalabalığın motordan bağımsız kısmı ve fizik sahnesinin dosya düzeni, common.ps1 yanımıza kopyalar.
+		// The engine-independent part of the crowd and the file layout of the physics scene, common.ps1 copies them next to
+		// us.
 		PrivateIncludePaths.Add(Path.Combine(ModuleDirectory, "Shared"));
 	}
 }

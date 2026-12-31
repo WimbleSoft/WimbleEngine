@@ -37,7 +37,7 @@ std::string json_string(const std::string& value) {
 }
 
 std::string json_number(double value) {
-    // JSON'da NaN ve sonsuz yok.
+    // JSON has no NaN or infinity.
     if (!std::isfinite(value)) {
         return "null";
     }
@@ -84,7 +84,7 @@ void State::set_samples(std::vector<double> sample_ns, u64 operations_per_sample
     std::sort(sample_ns.begin(), sample_ns.end());
     const usize total = sample_ns.size();
     const double operations = static_cast<double>(operations_per_sample);
-    const usize p99_rank = (total * 99 + 99) / 100; // yukarı yuvarlanmış sıra, 1'den başlar
+    const usize p99_rank = (total * 99 + 99) / 100; // rank rounded up, starts at 1
 
     result_.operations_per_sample = operations_per_sample;
     result_.sample_count = total;

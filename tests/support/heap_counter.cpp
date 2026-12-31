@@ -33,7 +33,7 @@ void* require_memory(void* memory, std::size_t bytes) {
 
 #if defined(WIMBLE_COUNT_MALLOC)
 int __cdecl count_malloc(int operation, void*, std::size_t, int block_type, long, const unsigned char*, int) {
-    // _CRT_BLOCK, CRT'nin kendi iç tamponlarıdır.
+    // _CRT_BLOCK is the CRT's own internal buffers.
     if ((operation == _HOOK_ALLOC || operation == _HOOK_REALLOC) && _BLOCK_TYPE(block_type) != _CRT_BLOCK) {
         g_malloc_count.fetch_add(1, std::memory_order_relaxed);
     }
@@ -43,8 +43,8 @@ int __cdecl count_malloc(int operation, void*, std::size_t, int block_type, long
 
 } // namespace
 
-// Diğer new ve delete biçimleri CRT'de bu dördüne yönlenir.
-// delete'ler dilin kuralıyla kendiliğinden noexcept'tir.
+// In the CRT the other forms of new and delete lead to these four.
+// By the rules of the language deletes are noexcept on their own.
 void* operator new(std::size_t bytes) {
     g_new_count.fetch_add(1, std::memory_order_relaxed);
     return require_memory(std::malloc(bytes), bytes);

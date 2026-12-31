@@ -7,7 +7,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
-// windows.h'den sonra gelmeli.
+// Must come after windows.h.
 #include <psapi.h>
 
 #include <intrin.h>
@@ -36,7 +36,7 @@ void for_each_relation(LOGICAL_PROCESSOR_RELATIONSHIP relation, const Visit& vis
     GetLogicalProcessorInformationEx(relation, nullptr, &bytes);
     WIMBLE_CHECK(bytes != 0, "GetLogicalProcessorInformationEx error %lu", GetLastError());
 
-    // İkinci çağrı bytes'ı değiştirebilir.
+    // The second call can change bytes.
     const usize reserved_bytes = bytes;
     void* const memory = vm_reserve(reserved_bytes);
     WIMBLE_CHECK(memory != nullptr && vm_commit(memory, reserved_bytes), "topology buffer, error %lu",
@@ -62,21 +62,21 @@ void* vm_reserve(usize bytes) {
 }
 
 bool vm_commit(void* address, usize bytes) {
-    // Null adresle MEM_COMMIT yeni bir aralık ayırır ve hatayı gizlerdi.
+    // With a null address MEM_COMMIT would reserve a new range and hide the error.
     WIMBLE_ASSERT(address != nullptr && bytes != 0);
     g_commit_calls.fetch_add(1, std::memory_order_relaxed);
     return VirtualAlloc(address, bytes, MEM_COMMIT, PAGE_READWRITE) != nullptr;
 }
 
 void vm_decommit(void* address, usize bytes) {
-    // 0 bayt bütün aralığı geri verirdi.
+    // 0 bytes would release the whole range.
     WIMBLE_ASSERT(bytes != 0);
     const BOOL ok = VirtualFree(address, bytes, MEM_DECOMMIT);
     WIMBLE_CHECK(ok != 0, "VirtualFree(MEM_DECOMMIT) error %lu", GetLastError());
 }
 
 void vm_release(void* base, [[maybe_unused]] usize reserved_bytes) {
-    // Windows aralığın boyutunu kendisi bilir, MEM_RELEASE 0 ister.
+    // Windows knows the size of the range itself, MEM_RELEASE wants 0.
     const BOOL ok = VirtualFree(base, 0, MEM_RELEASE);
     WIMBLE_CHECK(ok != 0, "VirtualFree(MEM_RELEASE) error %lu", GetLastError());
 }
@@ -94,7 +94,7 @@ bool thread_create(Thread& thread, const char* name, usize stack_bytes, ThreadFu
     if (handle == nullptr) {
         return false;
     }
-    // Ad yalnızca hata ayıklayıcı içindir, sığmazsa adsız kalır.
+    // The name is only for the debugger, it stays unnamed if it does not fit.
     wchar_t wide_name[64];
     if (MultiByteToWideChar(CP_UTF8, 0, name, -1, wide_name, 64) != 0) {
         (void)SetThreadDescription(handle, wide_name);
@@ -121,7 +121,7 @@ void wait_on_address(std::atomic<u32>& address, u32 expected) {
 bool wait_on_address_for(std::atomic<u32>& address, u32 expected, u64 timeout_ns) {
     constexpr u64 ns_per_ms = 1'000'000;
     const u64 whole = timeout_ns / ns_per_ms + (timeout_ns % ns_per_ms != 0 ? 1 : 0);
-    // INFINITE en büyük DWORD değeridir, süreli bekleme ona ulaşmamalı.
+    // INFINITE is the largest DWORD value, a timed wait must not reach it.
     const DWORD milliseconds = whole < INFINITE ? static_cast<DWORD>(whole) : INFINITE - 1;
     return WaitOnAddress(&address, &expected, sizeof(expected), milliseconds) != 0 ||
            GetLastError() != ERROR_TIMEOUT;
@@ -148,7 +148,8 @@ u64 now_ns() {
     LARGE_INTEGER counter;
     QueryPerformanceCounter(&counter);
     const u64 ticks = static_cast<u64>(counter.QuadPart);
-    // Tek çarpım uzun açık kalmış makinede taşar, saniye ve kalan ayrı çevrilir.
+    // A single multiplication overflows on a machine that has been on for long, seconds and remainder are converted
+    // separately.
     constexpr u64 ns_per_second = 1'000'000'000;
     return ticks / frequency * ns_per_second + ticks % frequency * ns_per_second / frequency;
 }
@@ -163,7 +164,7 @@ CpuTopology query_cpu_topology() {
     topology.process_mask = process_mask;
     topology.logical_count = static_cast<u32>(std::popcount(topology.process_mask));
 
-    // Süreç maskesi tek bir işlemci grubuna aittir, diğer grupların kayıtları atlanır.
+    // The process mask belongs to a single processor group, records of other groups are skipped.
     GROUP_AFFINITY thread_affinity{};
     const BOOL group_ok = GetThreadGroupAffinity(GetCurrentThread(), &thread_affinity);
     WIMBLE_CHECK(group_ok != 0, "GetThreadGroupAffinity error %lu", GetLastError());
@@ -180,7 +181,7 @@ CpuTopology query_cpu_topology() {
         }
     });
 
-    // Çekirdekler gruplarına taşındıkça cores içinde sıfırlanır.
+    // Cores are cleared from cores as they move into their groups.
     const auto add_group = [&](u64 mask, u64 l3_bytes) {
         CacheGroup group{0, l3_bytes, topology.core_count, 0};
         for (u32 i = 0; i < core_count; ++i) {
@@ -200,7 +201,7 @@ CpuTopology query_cpu_topology() {
             add_group(info.Cache.GroupMask.Mask, info.Cache.CacheSize);
         }
     });
-    // L3'ü olmayan çekirdekler tek bir grupta toplanır.
+    // Cores without an L3 are gathered in one group.
     add_group(~u64{0}, 0);
     return topology;
 }
@@ -217,7 +218,7 @@ CpuFeatures query_cpu_features() {
     __cpuid(registers, 1);
     const u32 leaf1_ecx = static_cast<u32>(registers[2]);
     features.fma = (leaf1_ecx & (1u << 12)) != 0;
-    // OSXSAVE biti yokken _xgetbv geçersiz komuttur. XCR0'da 1. bit XMM, 2. bit YMM.
+    // Without the OSXSAVE bit _xgetbv is an invalid instruction. In XCR0 bit 1 is XMM, bit 2 is YMM.
     const bool osxsave = (leaf1_ecx & (1u << 27)) != 0;
     features.ymm_enabled = osxsave && (_xgetbv(0) & 6) == 6;
     __cpuidex(registers, 7, 0);

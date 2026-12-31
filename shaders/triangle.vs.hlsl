@@ -10,7 +10,7 @@ struct VertexOutput {
     float3 color : COLOR0;
 };
 
-// Köşe: float2 konum, float3 renk.
+// Vertex: float2 position, float3 color.
 static const uint vertex_bytes = 20;
 
 VertexOutput main(uint vertex_id : SV_VertexID) {

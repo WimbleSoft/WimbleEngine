@@ -20,13 +20,13 @@ namespace {
 
 constexpr f64 nothing = std::numeric_limits<f64>::infinity();
 
-// --- Kaba kuvvet: motorun sorgu kodunu hiç kullanmaz ---
+// --- Brute force: does not use the engine's query code at all ---
 
 struct Solid {
     ShapeType type;
     DVec3 position;
     Quat rotation;
-    Vec3 size; // kutuda yarı boylar; yuvarlakta x yarıçap, y yarı yükseklik
+    Vec3 size; // half sizes for a box; for a round one x is the radius, y the half height
 };
 struct Triangle {
     DVec3 corners[3];
@@ -43,7 +43,7 @@ DVec3 turn_back(const Quat& q, const DVec3& v) {
     return v + once * (-2.0 * static_cast<f64>(q.w)) + cross(u, once) * 2.0;
 }
 
-// Yuvarlakta yarıçap çıkarılmış, kutuda içeride 0.
+// With the radius subtracted for a round one, 0 inside for a box.
 f64 distance_to(const Solid& solid, const DVec3& point) {
     const DVec3 p = turn_back(solid.rotation, point - solid.position);
     const DVec3 size = to_dvec3(solid.size);
@@ -73,10 +73,11 @@ f64 distance_to(const Triangle& triangle, const DVec3& point) {
 
 struct Expected {
     f64 distance = nothing;
-    bool is_grazing = false; // yüzeye teğet geçiyor, milimetre yuvarlamaya bağlı
+    bool is_grazing = false; // it passes tangent to the surface, a millimeter depends on rounding
 };
 
-// Dışbükey cisme uzaklık yol boyunca dışbükeydir: önce en küçüğü, sonra reach'e ilk indiği yer aranır.
+// The distance to a convex body is convex along the path: first its minimum is searched, then where it first drops to
+// reach.
 template <class T>
 void cast_by_search(const T& shape, const DVec3& from, const DVec3& direction, f64 length_limit, f64 reach,
                     Expected& best) {
@@ -90,7 +91,7 @@ void cast_by_search(const T& shape, const DVec3& from, const DVec3& direction, f
     for (u32 i = 0; i < 80; ++i) {
         const f64 a = low + (high - low) * 0.4;
         const f64 b = low + (high - low) * 0.6;
-        // Gövdenin içinde uzaklık düzdür: aralık değdiği yerin başına iner.
+        // Inside the body the distance is flat: the range goes down to the start of where it touches.
         if (gap(a) <= 0.0 || gap(a) < gap(b)) {
             high = b;
         } else {
@@ -113,7 +114,7 @@ void cast_by_search(const T& shape, const DVec3& from, const DVec3& direction, f
     best.is_grazing = best.is_grazing || gap(high - 1e-3) < 1e-5;
 }
 
-// Möller-Trumbore, yalnızca ön yüz.
+// Möller-Trumbore, front face only.
 void cast_ray(const Triangle& triangle, const DVec3& from, const DVec3& direction, f64 length_limit, Expected& best) {
     const DVec3 e1 = triangle.corners[1] - triangle.corners[0];
     const DVec3 e2 = triangle.corners[2] - triangle.corners[0];
@@ -152,7 +153,7 @@ struct Scene {
         REQUIRE(tile != nullptr);
         REQUIRE(world.set_tile(0, 0, tile));
 
-        // Arazinin 12 m üstünde, yüzü aşağı bakan pürüzlü tavan.
+        // A rough ceiling 12 m above the terrain, facing down.
         constexpr u32 side = 20;
         std::vector<Vec3> vertices;
         std::vector<u32> indices;
@@ -217,7 +218,7 @@ struct Scene {
         world.step(*jobs);
     }
 
-    // radius 0 ise ışın, değilse küre.
+    // A ray if radius is 0, otherwise a sphere.
     [[nodiscard]] Expected find(const DVec3& from, const DVec3& direction, f64 limit, f64 radius) const {
         Expected best;
         const auto passes = [&](const DVec3& center, f64 around) {
@@ -350,7 +351,7 @@ TEST_CASE(rays_match_brute_force) {
         const Expected expected =
             scene.find(rays[i].origin, unit(rays[i].direction), static_cast<f64>(rays[i].max_distance), 0.0);
         require_close(hits[i], expected, compared, touched);
-        // Tek tek sorulan ışın, sekizli yürüyenle aynı yanıtı alır.
+        // A ray asked alone gets the same answer as one that walks in a group of eight.
         REQUIRE(same(hits[i], cast_one(scene.world, rays[i])));
         if (i % 1000 == 0) {
             test::progress();
@@ -387,7 +388,7 @@ TEST_CASE(sweeps_match_brute_force) {
     REQUIRE_GT(touched, query_count / 5);
 }
 
-// Kapsülün ya da kutunun küreye gidişi, kürenin ona ters yönde gelişiyle aynıdır.
+// A capsule or box going to a sphere is the same as the sphere coming to it in the opposite direction.
 TEST_CASE(swept_capsules_and_hulls_match_brute_force) {
     std::mt19937 random(64);
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
@@ -431,7 +432,7 @@ TEST_CASE(queries_are_the_same_from_32_threads) {
     for (u32 i = 0; i < 32; ++i) {
         threads.emplace_back([&, i] {
             std::vector<Hit> hits(rays.size());
-            // Her thread sekizlileri başka yerden böler.
+            // Each thread splits the groups of eight in a different place.
             const u32 first = i % 8;
             scene.world.raycast(rays.data(), hits.data(), first);
             scene.world.raycast(rays.data() + first, hits.data() + first, query_count - first);
@@ -454,11 +455,11 @@ TEST_CASE(query_edge_cases) {
     World world;
     world.init(test::small_world());
     const BodyId first = test::add_body(world, box, BodyType::fixed, {0.0, 0.0, 0.0});
-    // Eşit uzaklıkta, aynı yerde iki kutu: küçük numaralı.
+    // At equal distance, two boxes in the same place: the one with the smaller number.
     const BodyId second = test::add_body(world, box, BodyType::kinematic, {0.0, 0.0, 0.0});
     const Vec3 right{1.0f, 0.0f, 0.0f};
     for (u32 round = 0; round < 2; ++round) {
-        // İlk turda ağaçlar henüz yenilenmedi.
+        // In the first round the trees have not been refreshed yet.
         Hit hit = cast_one(world, make_ray({-5.0, 0.0, 0.0}, {3.0f, 0.0f, 0.0f}));
         REQUIRE(hit.hit);
         REQUIRE_EQ(hit.body.index, first.index);
@@ -489,14 +490,14 @@ TEST_CASE(query_edge_cases) {
     }
 }
 
-// Karo sınırındaki, köşedeki ve delikteki ışınlar, kökte ve 100 km uzakta.
+// Rays at the tile border, at the corner and in the hole, at the origin and 100 km away.
 TEST_CASE(rays_on_tile_borders_and_holes) {
     Arena arena;
     REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 16 * mib}));
     std::vector<f32> heights;
     for (i32 z = -1; z <= tile_size + 1; ++z) {
         for (i32 x = -1; x <= tile_size + 1; ++x) {
-            // Komşu karoyla aynı kenar: 256 m'de yinelenir.
+            // The same border as the neighboring tile: it repeats every 256 m.
             heights.push_back(static_cast<f32>(((x + tile_size) % 2) + ((z + tile_size) % 2)) * 0.5f);
         }
     }
@@ -520,7 +521,7 @@ TEST_CASE(rays_on_tile_borders_and_holes) {
         const f64 z = -x;
         for (u32 i = 0; i < 64; ++i) {
             const f64 along = 20.0 + 0.25 * static_cast<f64>(i);
-            // İki karonun arasındaki kenarda dik ve eğik, dünyanın bittiği kenarda dik.
+            // Vertical and slanted at the border between two tiles, vertical at the border where the world ends.
             const f64 height = static_cast<f64>(world.terrain_height(x + tile_size, z + along));
             Hit hit = cast_one(world, make_ray({x + tile_size, 5.0, z + along}, {0.0f, -1.0f, 0.0f}));
             REQUIRE(hit.hit);
@@ -533,12 +534,12 @@ TEST_CASE(rays_on_tile_borders_and_holes) {
         }
         REQUIRE(!cast_one(world, make_ray({x + 10.5, 5.0, z + 10.25}, {0.0f, -1.0f, 0.0f})).hit);
         REQUIRE(cast_one(world, make_ray({x + 11.5, 5.0, z + 10.25}, {0.0f, -1.0f, 0.0f})).hit);
-        // Alttan gelen geçer.
+        // One that comes from below passes.
         REQUIRE(!cast_one(world, make_ray({x + 30.5, -5.0, z + 30.25}, {0.0f, 1.0f, 0.0f})).hit);
     }
 }
 
-// Her hücrenin malzemesi komşularınınkinden başka, iki üçgeni aynı.
+// The material of each cell differs from its neighbors', its two triangles have the same.
 TEST_CASE(ray_finds_the_material_of_its_cell) {
     Arena arena;
     REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 16 * mib}));
@@ -593,7 +594,7 @@ TEST_CASE(overlap_counts_bodies_once) {
     }
     OverlapQuery query;
     query.shape.radius = 0.6f;
-    query.position = {0.5, 2.25, 0.0}; // 1. ve 2. gövdenin arasında, 25 cm'lik boşlukta
+    query.position = {0.5, 2.25, 0.0}; // between bodies 1 and 2, in the 25 cm gap
     BodyId out[4];
     for (u32 round = 0; round < 2; ++round) {
         REQUIRE_EQ(world.overlap(query, out, 4), 2u);
@@ -637,7 +638,7 @@ TEST_CASE(queries_allocate_nothing) {
         sweep.direction = rays[0].direction;
         scene.world.sweep(&sweep, hits.data(), 1);
         OverlapQuery overlap;
-        overlap.shape.radius = 12.0f; // araziye hep değer
+        overlap.shape.radius = 12.0f; // always touches the terrain
         overlap.position = rays[0].origin;
         BodyId out[8];
         return scene.world.overlap(overlap, out, 8) != 0;

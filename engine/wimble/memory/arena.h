@@ -16,8 +16,8 @@ struct ArenaDesc {
     MemoryTag tag;
     usize reserve_bytes;
     usize initial_commit = 0;
-    // İkinin kuvveti, en az bir sayfa. Bütçe bu adımlarla harcanır: sığacak bir istek de null dönebilir,
-    // küçük bütçede adım küçültülür.
+    // A power of two, at least one page. The budget is spent in these steps: a request that would fit can return null
+    // too, so the step is made smaller for a small budget.
     usize commit_step = 64 * kib;
 };
 
@@ -25,7 +25,7 @@ struct ArenaMark {
     usize offset;
 };
 
-// Tek thread'lidir. Bellek sıfırlanmış gelmez.
+// Single threaded. The memory does not come zeroed.
 class Arena {
 public:
     Arena() = default;
@@ -36,11 +36,11 @@ public:
     [[nodiscard]] bool init(const ArenaDesc& desc);
     void destroy();
 
-    // Yer ya da bütçe yetmezse null döner ve arena değişmez.
+    // If the space or the budget is not enough, returns null and the arena does not change.
     [[nodiscard]] void* alloc(usize bytes, usize alignment = 16) {
         WIMBLE_ASSERT(std::has_single_bit(alignment) && alignment <= 4096);
-        // Taban 64 KB hizalı, bu yüzden kaydırmayı hizalamak yeter. committed_ sayfa katı ve
-        // hizalama en çok bir sayfa olduğundan start <= committed_, çıkarma taşmaz.
+        // The base is 64 KB aligned, so aligning the offset is enough. committed_ is a multiple of the page and the
+        // alignment is at most one page, so start <= committed_ and the subtraction does not overflow.
         const usize start = align_up(offset_, alignment);
         if (bytes > committed_ - start) [[unlikely]] {
             return commit_and_alloc(start, bytes);
@@ -59,14 +59,14 @@ public:
 
     [[nodiscard]] ArenaMark mark() const { return {offset_}; }
 
-    // Yalnızca sahibi tek olan arenada. mark ile rewind arasına wait, submit ya da parallel_for giremez.
+    // Only in an arena with a single owner. No wait, submit or parallel_for may come between mark and rewind.
     void rewind(ArenaMark target) {
         WIMBLE_ASSERT(target.offset <= offset_);
         retire_memory(base_ + target.offset, offset_ - target.offset);
         offset_ = target.offset;
     }
 
-    // Commit edilmiş bellek korunur.
+    // The committed memory is kept.
     void reset() { rewind({0}); }
 
     [[nodiscard]] usize used() const { return offset_; }

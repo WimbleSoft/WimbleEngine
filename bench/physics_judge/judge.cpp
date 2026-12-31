@@ -24,11 +24,12 @@ namespace format = physics_scene;
 namespace {
 
 constexpr double infinity = std::numeric_limits<double>::infinity();
-// Hızı bir adımda, yer çekimi dışında, bundan çok değişen gövde o adımda çarpmıştır (motorun çarpışma kaydının eşiği).
+// A body whose velocity changes by more than this in one step, gravity aside, had an impact in that step (the threshold
+// of the engine's collision event).
 constexpr double impact_speed = 0.5; // m/s
 constexpr uint32_t steps_after_impact = 2;
 constexpr double fall_limit = 5.0; // m
-// Yükseklik haritasının altı doludur. Düşen gövde bu derinliğe kadar gömülmüş, daha aşağıda düşmüş sayılır.
+// The height field is solid below. A falling body counts as sunk down to this depth, and as fallen below it.
 constexpr double terrain_depth = 20.0; // m
 
 struct Box {
@@ -64,7 +65,7 @@ Point to_point(const float (&v)[3]) {
     return {static_cast<double>(v[0]), static_cast<double>(v[1]), static_cast<double>(v[2])};
 }
 
-// Değerleri yerinden oynatır. values boş olmamalı.
+// Reorders the values. values must not be empty.
 double quantile(std::vector<double>& values, double part) {
     const double place = std::ceil(part * static_cast<double>(values.size())) - 1.0;
     const auto at = values.begin() + static_cast<std::ptrdiff_t>(std::max(0.0, place));
@@ -103,7 +104,7 @@ private:
     struct BodyShape {
         uint32_t body;
         uint32_t geometry;
-        Solid solid; // gövdenin kökünde
+        Solid solid; // at the body's origin
     };
 
     [[nodiscard]] bool add_shape(uint32_t body, const format::Shape& shape, std::string& error);
@@ -119,7 +120,8 @@ private:
     [[nodiscard]] uint32_t settled_steps() const {
         return static_cast<uint32_t>(std::lround(settled_seconds / scene_.header.step_seconds));
     }
-    // Son settled_steps() karenin ilki. prepare, ondan önceki karenin de olduğunu ve hepsinin ardışıklığını denetler.
+    // The first of the last settled_steps() frames. prepare checks that the frame before it exists too and that all are
+    // consecutive.
     [[nodiscard]] size_t first_settled_frame() const { return record_.frame_steps.size() - settled_steps(); }
     [[nodiscard]] bool may_touch(uint32_t a, uint32_t b) const {
         return a != b && (is_dynamic(a) || is_dynamic(b)) && !jointed_.contains(std::minmax(a, b));
@@ -140,7 +142,7 @@ private:
     std::vector<BodyShape> shapes_;
     std::vector<HeightField> fields_;
     std::set<std::pair<uint32_t, uint32_t>> jointed_;
-    double lowest_ = infinity; // sahnenin başlangıcındaki en alçak yer
+    double lowest_ = infinity; // the lowest place at the start of the scene
 };
 
 bool Judge::prepare(std::string& error) {
@@ -162,7 +164,7 @@ bool Judge::prepare(std::string& error) {
         error = "scene is too short to settle";
         return false;
     }
-    // Sonuncusu son adım olan, ardışık settled + 1 kare.
+    // settled + 1 consecutive frames, the last being the last step.
     const size_t frames = record_.frame_steps.size();
     const uint32_t needed = settled_steps() + 1;
     bool complete = frames >= needed;
@@ -238,7 +240,7 @@ bool Judge::add_shape(uint32_t body, const format::Shape& shape, std::string& er
         return true;
     }
     default:
-        // Tek yüzlü bir kabuğa gömülmenin iki motorda ortak bir tanımı yok ve S1-S4'te üçgen ağ yok.
+        // Two engines have no common definition of sinking into a one-sided shell, and S1-S4 have no triangle mesh.
         error = "the judge cannot measure triangle meshes";
         return false;
     }
@@ -313,7 +315,7 @@ uint32_t Judge::count_fallen() const {
     return count;
 }
 
-// Karenin bütün temaslarının derinlikleri. Temas bir şekil çiftidir, yükseklik haritası da tek şekil sayılır.
+// The depths of all contacts of the frame. A contact is a pair of shapes, a height field counts as one shape too.
 void Judge::add_depths(size_t frame, std::vector<double>& depths, std::vector<DeepPair>& pairs) const {
     struct Placed {
         uint32_t body;
@@ -346,7 +348,7 @@ void Judge::add_depths(size_t frame, std::vector<double>& depths, std::vector<De
             }
         }
     }
-    // x'e göre sıralı: bir şekle ancak ondan önce başlamış ve bitmemiş olanlar değebilir.
+    // Sorted by x: only shapes that started before it and have not ended can touch a shape.
     std::sort(placed.begin(), placed.end(), [](const Placed& a, const Placed& b) { return a.box.lower.x < b.box.lower.x; });
     for (size_t i = 0; i < placed.size(); ++i) {
         for (size_t k = i + 1; k < placed.size() && placed[k].box.lower.x <= placed[i].box.upper.x + touching; ++k) {
@@ -357,7 +359,8 @@ void Judge::add_depths(size_t frame, std::vector<double>& depths, std::vector<De
     }
 }
 
-// Yüzeyin altı, her üçgenin aşağı uzatılmış prizmalarından oluşur: cismin en derin girdiği prizma sayılır.
+// The space below the surface is made of each triangle's prism extended downward: the prism the body is deepest in
+// counts.
 double Judge::terrain_overlap(const HeightField& field, const Solid& solid, const Box& box) const {
     const auto cell_at = [&field](double value, double corner, int64_t cells) {
         const double cell = std::floor((value - corner) / field.cell);
@@ -412,11 +415,11 @@ void Judge::measure_joints(Judgement& result) const {
     const size_t body_count = scene_.bodies.size();
     const double dt = scene_.header.step_seconds;
     const Point gravity_move{0.0, -static_cast<double>(scene_.header.gravity) * dt * dt, 0.0};
-    std::vector<Point> centers[3]; // bu, önceki ve ondan önceki karenin
+    std::vector<Point> centers[3]; // of this frame, the previous one and the one before that
     for (std::vector<Point>& points : centers) {
         points.resize(body_count);
     }
-    std::vector<uint32_t> free_after(body_count, 0); // bu adıma kadar, o da dahil, eklemi sayılmaz
+    std::vector<uint32_t> free_after(body_count, 0); // up to and including this step its joint does not count
     std::vector<double> gaps;
     uint64_t excluded = 0;
     for (size_t frame = 0; frame < record_.frame_steps.size(); ++frame) {
@@ -426,7 +429,8 @@ void Judge::measure_joints(Judgement& result) const {
         for (size_t body = 0; body < body_count; ++body) {
             centers[0][body] = center(frame, body);
         }
-        // Atlanan adımların arasında çarpma aranmaz: hiçbir ölçüm elenmez, sonuç ancak daha kötü çıkar.
+        // No impacts are looked for between the skipped steps: no measurement is dropped, the result can only come out
+        // worse.
         if (frame >= 2 && record_.frame_steps[frame - 2] == step - 2) {
             for (size_t body = 0; body < body_count; ++body) {
                 const Point change =
@@ -436,7 +440,8 @@ void Judge::measure_joints(Judgement& result) const {
                 }
             }
         }
-        // Durulmuş sahnede çarpma olmaz. Orada titreyen eklem, titremesi çarpmaya benziyor diye elenmesin.
+        // A settled scene has no impacts. A joint that jitters there must not be dropped because its jitter looks like
+        // an impact.
         const bool settled = frame >= first_settled_frame();
         for (const format::Joint& joint : scene_.joints) {
             if (!settled && (step <= free_after[joint.body_a] || step <= free_after[joint.body_b])) {
@@ -457,7 +462,7 @@ void Judge::measure_joints(Judgement& result) const {
 }
 
 void Judge::measure_speed(Judgement& result) const {
-    // Hiç durmayan sahne.
+    // A scene that never stops.
     for (const format::Body& body : scene_.bodies) {
         if (body.type == format::body_kinematic &&
             (length(to_point(body.velocity)) > 0.0 || length(to_point(body.angular_velocity)) > 0.0)) {

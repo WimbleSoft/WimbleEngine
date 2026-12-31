@@ -7,7 +7,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-// windows.h'den sonra gelmeli.
+// Must come after windows.h.
 #include <psapi.h>
 
 namespace process_meter {
@@ -30,7 +30,8 @@ std::uint64_t now_ns() {
     LARGE_INTEGER counter;
     QueryPerformanceCounter(&counter);
     const std::uint64_t ticks = static_cast<std::uint64_t>(counter.QuadPart);
-    // Tek çarpım uzun açık kalmış makinede taşar, saniye ve kalan ayrı çevrilir.
+    // A single multiplication overflows on a machine that has been on for long, seconds and remainder are converted
+    // separately.
     constexpr std::uint64_t ns_per_second = 1'000'000'000;
     return ticks / frequency * ns_per_second + ticks % frequency * ns_per_second / frequency;
 }
@@ -49,19 +50,20 @@ std::uint64_t private_bytes() {
 }
 
 std::uint64_t measure_cycles_per_second() {
-    // Kısa pencereler: yüklü makinede uzun pencerelerin hepsi kesiliyor ve hız düşük çıkıyor.
+    // Short windows: on a loaded machine all the long windows get interrupted and the rate comes out low.
     constexpr int window_count = 200;
     constexpr std::uint64_t window_ns = 1'000'000;
     double best = 0;
     for (int window = 0; window < window_count; ++window) {
-        // Çevrim okumaları zaman okumalarının içinde kalır: hız olduğundan yüksek çıkamaz, en yükseği almak güvenlidir.
+        // The cycle reads stay inside the time reads: the rate cannot come out higher than it is, so taking the highest
+        // is safe.
         const std::uint64_t start = now_ns();
         const std::uint64_t start_cycles = thread_cycles();
         while (now_ns() - start < window_ns) {
         }
         const std::uint64_t cycles = thread_cycles() - start_cycles;
         const std::uint64_t elapsed = now_ns() - start;
-        // Thread'in kesildiği pencere düşük çıkar.
+        // A window in which the thread was interrupted comes out low.
         const double rate = static_cast<double>(cycles) * 1e9 / static_cast<double>(elapsed);
         best = rate > best ? rate : best;
     }

@@ -7,26 +7,26 @@
 
 namespace wimble::platform {
 
-// --- Sanal bellek ---
+// --- Virtual memory ---
 
 inline constexpr usize page_size = 4096;
 inline constexpr usize reserve_granularity = 64 * kib;
 
-// Dönen adres reserve_granularity'ye hizalıdır.
+// The returned address is aligned to reserve_granularity.
 [[nodiscard]] void* vm_reserve(usize bytes);
-// Yeni commit edilen sayfalar sıfırdır.
+// Newly committed pages are zero.
 [[nodiscard]] bool vm_commit(void* address, usize bytes);
 void vm_decommit(void* address, usize bytes);
-// reserved_bytes, vm_reserve'e verilen boyuttur.
+// reserved_bytes is the size given to vm_reserve.
 void vm_release(void* base, usize reserved_bytes);
-// Süreç başından beri yapılan vm_commit çağrıları, başarısızlar dahil.
+// vm_commit calls since the process started, failed ones included.
 [[nodiscard]] u64 vm_commit_call_count();
 
 // --- Thread ---
 
 using ThreadFunction = void (*)(void* argument);
 
-// thread_create ile thread_join arasında adresi değişmemeli: yeni thread buradan okur.
+// Its address must not change between thread_create and thread_join: the new thread reads from here.
 struct Thread {
     Thread() = default;
     Thread(const Thread&) = delete;
@@ -40,37 +40,38 @@ struct Thread {
 [[nodiscard]] bool thread_create(Thread& thread, const char* name, usize stack_bytes, ThreadFunction function,
                                  void* argument);
 void thread_join(Thread& thread);
-// Çağıran thread'i bağlar, önceki maskeyi döndürür. Makinede olmayan işlemcilerin bitleri sessizce atılır.
-// Geriye bit kalmazsa ya da süreç maskesinin dışında var olan bir işlemci istenirse 0 döner, maske değişmez.
+// Pins the calling thread and returns the previous mask. Bits of processors the machine does not have are silently
+// dropped. If no bit remains, or an existing processor outside the process mask is requested, returns 0 and the mask
+// does not change.
 [[nodiscard]] u64 set_current_thread_affinity(u64 logical_mask);
 
-// --- Bekletme ve uyandırma ---
+// --- Waiting and waking ---
 
-// Değer expected iken uyur. Sebepsiz de dönebilir, çağıran koşulu döngüde denetler.
+// Sleeps while the value is expected. It can also return for no reason, the caller checks the condition in a loop.
 void wait_on_address(std::atomic<u32>& address, u32 expected);
-// Süre dolduysa false. Süre milisaniyeye yukarı yuvarlanır.
+// False if the time ran out. The time is rounded up to milliseconds.
 [[nodiscard]] bool wait_on_address_for(std::atomic<u32>& address, u32 expected, u64 timeout_ns);
 void wake_one(std::atomic<u32>& address);
 void wake_all(std::atomic<u32>& address);
-// Uyumadan dönerek bekleyen thread, çekirdeğini bekleyen başka bir thread varsa ona bırakır.
+// A thread that waits by spinning gives its core to another thread that is waiting for it, if there is one.
 void yield_thread();
 
-// --- Saat ---
+// --- Clock ---
 
 [[nodiscard]] u64 now_ns();
 
-// --- İşlemci topolojisi ---
+// --- Processor topology ---
 
 inline constexpr u32 max_logical_cores = 64;
 
 struct CacheGroup {
     u64 logical_mask;
-    u64 l3_bytes; // L3 bilgisi yoksa 0
-    u32 first_core; // CpuTopology::core_masks içinde
+    u64 l3_bytes; // 0 if there is no L3 information
+    u32 first_core; // in CpuTopology::core_masks
     u32 core_count;
 };
 
-// Her şey süreç maskesiyle kesiştirilmiştir. Çekirdekler grup sırasıyla dizilir.
+// Everything is intersected with the process mask. Cores are laid out in group order.
 struct CpuTopology {
     u64 process_mask;
     u32 logical_count;
@@ -87,18 +88,18 @@ struct CpuTopology {
 struct CpuFeatures {
     bool avx2;
     bool fma;
-    bool ymm_enabled; // işletim sistemi YMM yazmaçlarını thread değişiminde saklıyor
+    bool ymm_enabled; // the operating system saves the YMM registers on a thread switch
 };
 
 [[nodiscard]] CpuFeatures query_cpu_features();
 
 #endif
 
-// --- Süreç ---
+// --- Process ---
 
 [[nodiscard]] u64 process_private_bytes();
 [[nodiscard]] u64 process_cycles();
-// Çıkış işleyicilerini çalıştırmaz, tamponları boşaltmaz.
+// Does not run exit handlers and does not flush buffers.
 [[noreturn]] void terminate_process(u32 exit_code);
 
 } // namespace wimble::platform

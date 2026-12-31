@@ -9,15 +9,15 @@ namespace wimble {
 
 struct BlockPoolDesc {
     MemoryTag tag;
-    usize block_size; // 64'ün katına yuvarlanır
+    usize block_size; // rounded up to a multiple of 64
     u32 capacity;
-    // İkinin kuvveti, en az bir sayfa. Bütçe bu adımlarla harcanır: sığacak bir istek de null dönebilir,
-    // küçük bütçede adım küçültülür.
+    // A power of two, at least one page. The budget is spent in these steps: a request that would fit can return null
+    // too, so the step is made smaller for a small budget.
     usize commit_step = 64 * kib;
 };
 
-// Sabit boyutlu, 64 bayt hizalı bloklar. alloc ve free her thread'den çağrılabilir.
-// Bloklar gerektikçe commit edilir, bağ dizisi (blok başına 4 bayt) kurulumda.
+// Fixed-size blocks aligned to 64 bytes. alloc and free can be called from any thread.
+// Blocks are committed as needed, the link array (4 bytes per block) at setup.
 class BlockPool {
 public:
     BlockPool() = default;
@@ -26,10 +26,10 @@ public:
     BlockPool& operator=(const BlockPool&) = delete;
 
     [[nodiscard]] bool init(const BlockPoolDesc& desc);
-    // Verilmiş bloklar geçersiz olur.
+    // Blocks given out become invalid.
     void destroy();
 
-    // Bütün bloklar kullanımdaysa ya da bütçe yetmezse null. Bellek sıfırlanmış gelmez.
+    // Null if all blocks are in use or the budget is not enough. The memory does not come zeroed.
     [[nodiscard]] void* alloc();
     void free(void* block);
 
@@ -51,13 +51,13 @@ private:
     u32 capacity_ = 0;
     MemoryTag tag_ = MemoryTag::count;
 
-    // Alt 32 bit ilk boş blok, üst 32 bit her değişimde artan etiket (ABA'ya karşı).
+    // The low 32 bits are the first free block, the high 32 bits a tag that grows with every change (against ABA).
     alignas(64) std::atomic<u64> head_{none};
-    // Bundan küçük indeksler en az bir kez verildi.
+    // Indices smaller than this have been given out at least once.
     alignas(64) std::atomic<u32> fresh_{0};
     std::atomic<u32> committed_blocks_{0};
     std::atomic<u32> grow_lock_{0};
-    usize committed_bytes_ = 0; // grow_lock_ korur
+    usize committed_bytes_ = 0; // guarded by grow_lock_
 };
 
 } // namespace wimble

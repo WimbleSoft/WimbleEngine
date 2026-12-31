@@ -1,15 +1,16 @@
-﻿# run_physics.ps1'in ayar listesi, ayar seçimi ve özeti. Kendisi çalıştırılmaz, yalnızca fonksiyon tanımlar. Testi: Test-PhysicsReport.ps1
+﻿# The setting list, setting selection and summary of run_physics.ps1. Not run on its own, it only defines functions. Its
+# test: Test-PhysicsReport.ps1
 
-# Hakemin sınırları (bench/physics_judge/judge.h), yalnızca aşımı hesaplamak için.
+# The judge's limits (bench/physics_judge/judge.h), only for computing the excess.
 $limits = [ordered]@{ penetration_p99_mm = 10; penetration_max_mm = 30; drift_max_mm = 10; joint_gap_p99_mm = 5
     joint_gap_max_mm = 30; median_speed_m_s = 0.02 }
 
-function New-Case([string]$Scene, [string]$Motor, [int]$Level, [int]$Partition, [int]$Ccd, [bool]$Macd) {
-    $name = "$Scene-$Motor-$Level"
-    if ($Motor -eq 'chaos') { $name += "-$Partition" }
+function New-Case([string]$Scene, [string]$Engine, [int]$Level, [int]$Partition, [int]$Ccd, [bool]$Macd) {
+    $name = "$Scene-$Engine-$Level"
+    if ($Engine -eq 'chaos') { $name += "-$Partition" }
     if ($Ccd) { $name += "-ccd$Ccd" }
     if ($Macd) { $name += '-macd' }
-    [pscustomobject]@{ name = $name; scene = $Scene; engine = $Motor; level = $Level; partition = $Partition; ccd = $Ccd; macd = $Macd }
+    [pscustomobject]@{ name = $name; scene = $Scene; engine = $Engine; level = $Level; partition = $Partition; ccd = $Ccd; macd = $Macd }
 }
 
 function Get-Cases([bool]$Short) {
@@ -23,7 +24,8 @@ function Get-Cases([bool]$Short) {
         foreach ($partition in 0, 1, 2) {
             foreach ($iterations in 4, 8, 12, 16, 24) { New-Case $scene 'chaos' $iterations $partition 0 $false }
         }
-        # Chaos'un ince uzuvları arazinin altına geçebiliyor. Bunu yineleme değil, hareketi gözeten seçenekler düzeltebilir.
+        # Chaos's thin limbs can end up under the terrain. The options that take motion into account can fix this,
+        # iterations cannot.
         foreach ($partition in 0, 1) {
             foreach ($iterations in 8, 16) {
                 New-Case $scene 'chaos' $iterations $partition 2 $false
@@ -33,7 +35,8 @@ function Get-Cases([bool]$Short) {
     }
 }
 
-# Sınırların en çok aşılanının kaç katı. Düşen gövde ya da ölçülemeyen kayıt her sınırdan kötüdür.
+# How many times over the most exceeded limit is. A fallen body or a record that cannot be measured is worse than any
+# limit.
 function Get-Excess($Row) {
     if (-not $Row.finite -or $Row.contacts -eq 0) { return 1e18 }
     if ($Row.fallen_bodies) { return 1e9 * $Row.fallen_bodies }
@@ -44,9 +47,10 @@ function Get-Excess($Row) {
     return $worst
 }
 
-# Bir sahnede bir motorun taramasından iki ayar. best: geçenlerin en hızlısı; geçen yoksa aşımı en azına %10'dan yakın
-# olanların en hızlısı, çünkü aşımı tek turun en derin teması belirler ve o turdan tura oynar. cheapest: ölçülebilenlerin
-# en hızlısı, sınırı ne kadar aşarsa aşsın.
+# Two settings from one engine's sweep in one scene. best: the fastest of the passing ones; if none passes, the fastest
+# of those whose excess is within 10% of the smallest, because the excess is set by the single deepest contact of one
+# round and that varies from round to round. cheapest: the fastest of those that can be measured, no matter how far it
+# exceeds the limit.
 function Select-Settings($Rows) {
     $rated = @($Rows | ForEach-Object { [pscustomobject]@{ row = $_; excess = Get-Excess $_ } })
     $least = ($rated | Measure-Object excess -Minimum).Minimum
@@ -61,8 +65,8 @@ function Select-Settings($Rows) {
     }
 }
 
-# Son ölçümlerin satırlarından. role: best, cheapest ya da ikisi aynı ayarsa both. Chaos'un süresi bölü wimble'ınki,
-# 1'den büyükse wimble hızlı.
+# From the rows of the final measurements. role: best, cheapest, or both when the two are the same setting. Chaos's time
+# divided by wimble's, wimble is faster if it is above 1.
 function Get-Ratios($Finals) {
     foreach ($theirs in @($Finals | Where-Object { $_.engine -eq 'chaos' })) {
         $ours = @($Finals | Where-Object { $_.engine -eq 'wimble' -and $_.scene -eq $theirs.scene -and $_.phase -eq $theirs.phase })
@@ -73,7 +77,7 @@ function Get-Ratios($Finals) {
     }
 }
 
-# Evre başına geometrik ortalama. Eşit kararlılıkta ölçülmemiş oran girmez, hiçbiri kalmazsa ortalama boştur.
+# Geometric mean per phase. A ratio not measured at equal stability is left out, if none remains the mean is empty.
 function Get-Summary($Ratios) {
     foreach ($group in @($Ratios | Group-Object phase)) {
         $fair = @($group.Group | Where-Object { $_.both_passed -and $_.role -ne 'cheapest' })

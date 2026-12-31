@@ -1,5 +1,5 @@
-# Goruntuleyiciyi calistirir ve cikis kodunu tam olarak denetler, WILL_FAIL her hata kodunu kabul ederdi.
-# cmake -DVIEWER=<exe> -DOUTPUT=<klasor> -DCASE=draw|bad_arguments [-DAPI=dx12|vulkan] -P viewer_test.cmake
+# Runs the viewer and checks its exit code exactly, WILL_FAIL would accept any error code.
+# cmake -DVIEWER=<exe> -DOUTPUT=<folder> -DCASE=draw|bad_arguments [-DAPI=dx12|vulkan] -P viewer_test.cmake
 cmake_minimum_required(VERSION 3.28)
 
 function(require_exit expected result what)
@@ -23,12 +23,12 @@ if(CASE STREQUAL "draw")
     foreach(name IN ITEMS crowd physics)
         set(first "${OUTPUT}/${name}_first")
         set(second "${OUTPUT}/${name}_second")
-        # Onceki calistirmanin dosyalari bu calistirmanin sonucu sanilmasin.
+        # The files of a previous run must not be taken for the result of this one.
         file(REMOVE "${first}.png" "${first}.json" "${second}.png" "${second}.json")
         foreach(turn IN ITEMS "${first}" "${second}")
             run_viewer(0 ${${name}} --frames 70 --capture "${turn}.png" --stats "${turn}.json")
             file(READ "${turn}.json" stats)
-            # Ilk 60 kare yazilmaz.
+            # The first 60 frames are not written.
             foreach(series IN ITEMS frame_ns gpu_ns)
                 string(JSON count LENGTH "${stats}" ${series})
                 if(NOT count EQUAL 10)
@@ -41,7 +41,7 @@ if(CASE STREQUAL "draw")
         require_exit(0 "${result}" "the same ${name} command drew two different images")
     endforeach()
 
-    # stats son fizik calistirmasinin. 1980 kutu ve 60. adimda gelen dort kutu.
+    # stats is that of the last physics run. 1980 boxes and four boxes that arrive in step 60.
     string(JSON moving GET "${stats}" physics moving_bodies)
     if(NOT moving EQUAL 1984)
         message(FATAL_ERROR "the physics scene has ${moving} moving bodies, expected 1984")
@@ -53,7 +53,7 @@ if(CASE STREQUAL "draw")
         endif()
     endforeach()
 
-    # Goruntu yazilamasa da olcum kalir.
+    # The measurement stays even if the image cannot be written.
     file(REMOVE "${OUTPUT}/kept.json")
     run_viewer(1 ${crowd} --frames 1 --capture "${OUTPUT}/missing/image.png" --stats "${OUTPUT}/kept.json")
     if(NOT EXISTS "${OUTPUT}/kept.json")
@@ -66,12 +66,12 @@ elseif(CASE STREQUAL "bad_arguments")
     run_viewer(2 ${scene} --stats)
     run_viewer(2 ${scene} --width 12x)
     run_viewer(2 ${scene} --width +12)
-    # 32 bitte basa sarinca 1 olur.
+    # It is 1 when it wraps around in 32 bits.
     run_viewer(2 ${scene} --agents -4294967295)
     run_viewer(2 ${scene} --capture --headless)
     run_viewer(2 ${scene} --stats --headless)
     run_viewer(2 ${scene} --width 16384 --height 16384 --capture "${OUTPUT}/large.png")
-    # Bos deger fonksiyonun listesinde kaybolurdu.
+    # An empty value would be lost in the function's list.
     foreach(option IN ITEMS --capture --stats)
         execute_process(COMMAND "${VIEWER}" ${scene} ${option} "" RESULT_VARIABLE result)
         require_exit(2 "${result}" "wimble_viewer with an empty ${option}")

@@ -1,5 +1,5 @@
 extends Node3D
-# nodes_gd sürümünün ajanı. Konumu düğümün position'ıdır, başka yerde saklanmaz.
+# The agent of the nodes_gd version. Its position is the node's position and is stored nowhere else.
 
 const Crowd := preload("res://crowd.gd")
 const CrowdGrid := preload("res://crowd_grid.gd")
@@ -24,7 +24,7 @@ func setup(grid: CrowdGrid, agent: int, side: float) -> void:
 	position = Vector3(start.x, 0.0, start.y)
 
 
-# 2-7. adımlar.
+# Steps 2-7.
 func _physics_process(_delta: float) -> void:
 	var old: Vector3 = position
 	var ground: Vector2 = Vector2(old.x, old.z)
@@ -34,7 +34,7 @@ func _physics_process(_delta: float) -> void:
 	if distance > 0.0:
 		wanted = wanted / distance * _preferred_speed
 
-	# Komşular yalnızca adımın başındaki kopyadan okunur.
+	# Neighbors are read only from the copy made at the start of the step.
 	var starts: PackedInt32Array = _grid.cell_starts
 	var sorted: PackedVector2Array = _grid.sorted_positions
 	var row_cells: int = _grid.cells
@@ -49,7 +49,7 @@ func _physics_process(_delta: float) -> void:
 		for j: int in range(starts[row + first_x], starts[row + past_x]):
 			var offset: Vector2 = ground - sorted[j]
 			var r: float = offset.length()
-			# Ajanın kendisi de listededir, uzaklığı 0 olduğu için elenir.
+			# The agent itself is in the list too and is rejected because its distance is 0.
 			if r > 0.0 and r < Crowd.RADIUS:
 				push += offset / r * (1.0 - r / Crowd.RADIUS)
 

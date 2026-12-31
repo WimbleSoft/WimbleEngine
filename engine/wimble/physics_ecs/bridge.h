@@ -11,7 +11,7 @@
 
 namespace wimble::physics_ecs {
 
-// Entity'nin gövdesi. generation 0 ise henüz yok.
+// The entity's body. If generation is 0 there is none yet.
 struct BodyRef {
     u32 index = 0;
     u32 generation = 0;
@@ -19,10 +19,11 @@ struct BodyRef {
     [[nodiscard]] physics::BodyId id() const { return {index, generation}; }
 };
 
-// Yalnızca köprü ekler ve kaldırır: BodyRef'i boş duran entity, ölen birinin eksildiğini gizlemesin.
+// Only the bridge adds and removes it: an entity with an empty BodyRef must not hide that one is missing because it
+// died.
 struct HasBody {};
 
-// Kayıtlardaki user alanı. 0 (karo) geçersiz entity verir.
+// The user field in the events. 0 (a tile) gives an invalid entity.
 [[nodiscard]] inline u64 user_of(Entity entity) {
     return (static_cast<u64>(entity.generation) << 32) | entity.index;
 }
@@ -30,19 +31,21 @@ struct HasBody {};
     return {static_cast<u32>(user), static_cast<u32>(user >> 32)};
 }
 
-// Entity Pose, BodyRef ve physics::BodyDesc ile doğar. Köprü gövdeyi kurunca BodyRef'i doldurur, BodyDesc'i kaldırır;
-// fizik dünyasında yer yoksa BodyDesc kalır ve her adım yeniden denenir. BodyDesc'i yeniden eklemek gövdeyi baştan
-// kurar, BodyRef'i kaldırmak siler. BodyDesc'in gösterdiği şekiller gövde kurulana kadar yaşamalı.
+// An entity is created with Pose, BodyRef and physics::BodyDesc. When the bridge creates the body it fills BodyRef and
+// removes BodyDesc; if there is no space in the physics world BodyDesc stays and it is tried again every step. Adding
+// BodyDesc again creates the body anew, removing BodyRef removes it. The shapes BodyDesc points to must live until the
+// body is created.
 //
-// Köprünün dünyasında bütün gövdeler köprüden doğar ve silinir, gövdesi olan entity'nin Pose'unu yalnızca köprü yazar.
-// İki çağrı da sistemlerin dışında, adımın hemen öncesinde ve sonrasında yapılır.
+// In the bridge's world all bodies are created and removed by the bridge, and only the bridge writes the Pose of an
+// entity with a body. Both calls are made outside the systems, right before and right after the step.
 class Bridge {
 public:
-    // İki dünya da kurulmuş olmalı ve köprüden uzun yaşamalı.
+    // Both worlds must be initialized and must outlive the bridge.
     void init(World& entities, physics::World& bodies);
-    // Ölenler gövde numarası, doğanlar satır sırasıyla. İkisi de yoksa uyuyan cisim sayısından bağımsızdır.
+    // The dead are in body number order, the new ones in row order. If there are neither, the cost does not depend on
+    // the number of sleeping bodies.
     void before_step(JobSystem& jobs);
-    // Yalnızca konumu değişmiş olabilecek gövdelere dokunur.
+    // Touches only bodies whose position may have changed.
     void after_step(JobSystem& jobs);
 
 private:

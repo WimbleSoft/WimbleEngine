@@ -11,7 +11,7 @@ namespace wimble::physics {
 namespace {
 
 constexpr f32 max_speed = 400.0f;
-constexpr f32 max_substep_angle = 0.785398163f; // 45 derece
+constexpr f32 max_substep_angle = 0.785398163f; // 45 degrees
 
 static_assert(offsetof(BodyRecord, rotation) == 6 * sizeof(f32));
 static_assert(offsetof(BodyRecord, velocity) == 10 * sizeof(f32));
@@ -32,8 +32,9 @@ void limit_length(Vec3W<W>& v, f32 limit) {
     }
 }
 
-// w x Iw torku açık adımla enerji üretirdi. Denklem alt adımın sonundaki hızla yazılır, tek Newton turu çözülür.
-// Hesap, adımın başındaki eksenlerde: eylemsizlik orada sabittir. Eylemsizliği sıfır olan şerit değişmez.
+// The w x Iw torque would create energy with an explicit step. The equation is written with the velocity at the end of
+// the substep and solved with one Newton round. The math is in the axes at the start of the step: the inertia is
+// constant there. A lane with zero inertia does not change.
 template <class W>
 void apply_gyroscopic_torque(Vec3W<W>& angular_velocity, const QuatW<W>& delta_rotation, const WorldInertia& inertia,
                              const W& dt) {
@@ -45,7 +46,7 @@ void apply_gyroscopic_torque(Vec3W<W>& angular_velocity, const QuatW<W>& delta_r
     const Vec3W<W> spin{dot(turn.cx, angular_velocity), dot(turn.cy, angular_velocity), dot(turn.cz, angular_velocity)};
     const Vec3W<W> momentum = tensor * spin;
     const Vec3W<W> error = cross(spin, momentum) * dt;
-    // Sütun c için c + (spin x c - momentum x eksen) dt.
+    // For column c, c + (spin x c - momentum x axis) dt.
     const auto column = [&](const Vec3W<W>& c, const Vec3W<W>& momentum_x_axis) -> Vec3W<W> {
         return add_scaled(c, cross(spin, c) - momentum_x_axis, dt);
     };
@@ -177,13 +178,14 @@ void integrate_positions(const SolverBodies& bodies, u32 begin, u32 end) {
         const auto address = [&](u32 lane) { return as_floats(targets[lane]) + 8; };
         W delta[8];
         load_rows(delta, address);
-        // Kısıtlar hızı ilerletmedeki sınırın üstüne çıkarabilir: dağılan bir yığın adımda kilometrelerce giderdi.
+        // The constraints can push the velocity above the limit in the integration: a pile flying apart would go
+        // kilometers in a step.
         Vec3W<W> velocity{motion[0], motion[1], motion[2]};
         Vec3W<W> angular_velocity{motion[3], motion[4], motion[5]};
         limit_length(velocity, max_speed);
         limit_length(angular_velocity, max_substep_angle / bodies.dt);
 
-        // math/quat.h'deki integrate'in sekizlisi: q += (w * dt / 2) * q, sonra birim uzunluk.
+        // The 8-wide version of integrate in math/quat.h: q += (w * dt / 2) * q, then unit length.
         const W x = angular_velocity.x * half_dt;
         const W y = angular_velocity.y * half_dt;
         const W z = angular_velocity.z * half_dt;

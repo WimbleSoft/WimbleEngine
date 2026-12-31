@@ -1,22 +1,22 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-  .claude-runner\inbox klasörüne bırakılan işleri sırayla `claude -p` ile çalıştırır.
+  Runs the jobs dropped into the .claude-runner\inbox folder in order with `claude -p`.
 .DESCRIPTION
-  Install-Runner.ps1 kurulduysa oturum açılınca arka planda başlar. Elle başlatmak için
-  ANTHROPIC_API_KEY'in tanımlı olduğu bir PowerShell penceresi gerekir.
-  Yalnızca `claude -p` çalıştırır; iş dosyası komut ya da ek CLI seçeneği veremez.
-  İş biçimi README.md dosyasında. Durdurmak için Ctrl+C.
+  If Install-Runner.ps1 was used it starts in the background at logon. Starting it by hand
+  needs a PowerShell window in which ANTHROPIC_API_KEY is defined.
+  It only runs `claude -p`; a job file cannot give commands or extra CLI options.
+  The job format is in README.md. Ctrl+C to stop.
 #>
 [CmdletBinding()]
 param(
-    # Son 31 günde harcanabilecek toplam üst sınır. Yeniden başlatmak sıfırlamaz.
+    # The upper limit of the total that can be spent in the last 31 days. Restarting does not reset it.
     [ValidateRange(0.01, 200)][double]$TotalBudgetUsd = 200,
-    # Tek bir işin isteyebileceği en yüksek sınır.
+    # The highest limit a single job can ask for.
     [ValidateRange(0.01, 200)][double]$MaxJobBudgetUsd = 10,
     [string]$ClaudePath,
     [string]$QueueRoot,
-    # Kuyruk boşalınca çık (testler için).
+    # Exit when the queue is empty (for tests).
     [switch]$ExitWhenEmpty
 )
 
@@ -29,21 +29,21 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).ProviderPath
 if (-not $QueueRoot) { $QueueRoot = Join-Path $repo '.claude-runner' }
 
 if ([string]::IsNullOrWhiteSpace($env:ANTHROPIC_API_KEY)) {
-    throw 'Bu pencerede ANTHROPIC_API_KEY tanımlı değil. Anahtarı tanımladığın pencerede başlat.'
+    throw 'ANTHROPIC_API_KEY is not defined in this window. Start it in the window where you defined the key.'
 }
 if ($env:ANTHROPIC_AUTH_TOKEN) {
-    throw 'ANTHROPIC_AUTH_TOKEN tanımlı ve API anahtarının önüne geçer. Kaldırıp yeniden dene.'
+    throw 'ANTHROPIC_AUTH_TOKEN is defined and takes precedence over the API key. Remove it and try again.'
 }
 if (-not $ClaudePath) {
     $ClaudePath = (Get-Command claude.exe -CommandType Application | Select-Object -First 1).Source
 }
 
-# Anahtar tanımlı olsa da CLI başka bir oturumu kullanabilir (masaüstü uygulamasının içinde böyle oluyor).
+# Even if the key is defined the CLI can use another login (this happens inside the desktop app).
 $auth = $null
 try { $auth = ((& $ClaudePath auth status) -join "`n") | ConvertFrom-Json } catch { }
 $method = if ($auth -and $auth.PSObject.Properties['authMethod']) { $auth.authMethod } else { 'bilinmiyor' }
 if ($method -ne 'api_key') {
-    throw "Claude CLI API anahtarını kullanmıyor (authMethod: $method). İşler krediden düşmezdi. Ayrı bir PowerShell penceresinde başlat."
+    throw "The Claude CLI is not using the API key (authMethod: $method). The jobs would not be charged to the credit. Start it in a separate PowerShell window."
 }
 
 $inbox = Join-Path $QueueRoot 'inbox'
@@ -53,7 +53,7 @@ $results = Join-Path $QueueRoot 'results'
 $inbox, $running, $finished, $results | ForEach-Object { [void][IO.Directory]::CreateDirectory($_) }
 
 function Write-JsonFile([string]$Path, $Value) {
-    # Okuyan taraf yarım dosya görmesin.
+    # The reader must not see half a file.
     $text = $Value | ConvertTo-Json -Depth 20
     $tmp = "$Path.tmp"
     [IO.File]::WriteAllText($tmp, $text, $utf8)
@@ -74,8 +74,8 @@ function Get-Field($Object, [string]$Name) {
 
 function Get-Now { return [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
 
-# Harcama kaydı diskte durur ki sınır yeniden başlatınca sıfırlanmasın.
-# 31 günlük pencere, fatura dönemi hangi gün başlarsa başlasın tek dönemde sınırın aşılmasını önler.
+# The spending record is on disk so that the limit is not reset by a restart.
+# The 31-day window keeps the limit from being exceeded in one billing period, whatever day it starts on.
 function Read-Ledger {
     if (-not (Test-Path -LiteralPath $ledgerPath)) { return }
     $since = (Get-Now) - 31 * 86400
@@ -105,40 +105,40 @@ function Write-Status([string]$State, $JobId) {
 
 function Read-Job([string]$Path) {
     $job = [IO.File]::ReadAllText($Path, $utf8) | ConvertFrom-Json
-    if ($job -isnot [Management.Automation.PSCustomObject]) { throw 'İş tek bir JSON nesnesi olmalı.' }
+    if ($job -isnot [Management.Automation.PSCustomObject]) { throw 'A job must be a single JSON object.' }
     $allowed = 'prompt', 'maxBudgetUsd', 'mode', 'model', 'effort', 'ultracode', 'timeoutMinutes'
     foreach ($p in $job.PSObject.Properties) {
-        if ($allowed -cnotcontains $p.Name) { throw "Bilinmeyen alan: $($p.Name)" }
+        if ($allowed -cnotcontains $p.Name) { throw "Unknown field: $($p.Name)" }
     }
     $prompt = Get-Field $job 'prompt'
-    if ($prompt -isnot [string] -or [string]::IsNullOrWhiteSpace($prompt)) { throw 'prompt boş olamaz.' }
+    if ($prompt -isnot [string] -or [string]::IsNullOrWhiteSpace($prompt)) { throw 'prompt cannot be empty.' }
 
     $rawBudget = Get-Field $job 'maxBudgetUsd'
-    if ($null -eq $rawBudget -or $rawBudget -is [string] -or $rawBudget -is [bool]) { throw 'maxBudgetUsd sayı olmalı.' }
+    if ($null -eq $rawBudget -or $rawBudget -is [string] -or $rawBudget -is [bool]) { throw 'maxBudgetUsd must be a number.' }
     $budget = [double]$rawBudget
-    if (-not ($budget -ge 0.01 -and $budget -le $MaxJobBudgetUsd)) { throw "maxBudgetUsd 0.01 ile $MaxJobBudgetUsd arasında olmalı." }
+    if (-not ($budget -ge 0.01 -and $budget -le $MaxJobBudgetUsd)) { throw "maxBudgetUsd must be between 0.01 and $MaxJobBudgetUsd." }
 
     $mode = Get-Field $job 'mode'
     if ($null -eq $mode) { $mode = 'read' }
-    if ('read', 'edit' -cnotcontains $mode) { throw 'mode "read" ya da "edit" olmalı.' }
+    if ('read', 'edit' -cnotcontains $mode) { throw 'mode must be "read" or "edit".' }
 
     $model = Get-Field $job 'model'
-    if ($null -ne $model -and ($model -isnot [string] -or $model -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9.\-]*\z')) { throw 'model geçersiz.' }
+    if ($null -ne $model -and ($model -isnot [string] -or $model -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9.\-]*\z')) { throw 'model is invalid.' }
 
     $ultracode = Get-Field $job 'ultracode'
     if ($null -eq $ultracode) { $ultracode = $false }
-    if ($ultracode -isnot [bool]) { throw 'ultracode true ya da false olmalı.' }
+    if ($ultracode -isnot [bool]) { throw 'ultracode must be true or false.' }
 
     $effort = Get-Field $job 'effort'
     if ($null -eq $effort -and $ultracode) { $effort = 'max' }
     if ($null -ne $effort -and ($effort -isnot [string] -or 'low', 'medium', 'high', 'xhigh', 'max' -cnotcontains $effort)) {
-        throw 'effort low, medium, high, xhigh ya da max olmalı.'
+        throw 'effort must be low, medium, high, xhigh or max.'
     }
 
     $timeout = Get-Field $job 'timeoutMinutes'
     if ($null -eq $timeout) { $timeout = 60 }
     $timeout = [double]$timeout
-    if (-not ($timeout -gt 0 -and $timeout -le 480)) { throw 'timeoutMinutes 0 ile 480 arasında olmalı.' }
+    if (-not ($timeout -gt 0 -and $timeout -le 480)) { throw 'timeoutMinutes must be between 0 and 480.' }
 
     return [pscustomobject]@{
         prompt = $prompt; budget = $budget; mode = $mode; model = $model
@@ -147,7 +147,7 @@ function Read-Job([string]$Path) {
 }
 
 function Get-CliArguments($Job) {
-    # Kullanıcı ayarları, eklentiler ve MCP yüklenmez: hem izinler hem token kullanımı öngörülebilir kalır.
+    # User settings, plugins and MCP are not loaded: both the permissions and the token use stay predictable.
     $list = @('-p', '--output-format', 'json',
         '--max-budget-usd', $Job.budget.ToString('0.####', $inv),
         '--setting-sources', 'project', '--strict-mcp-config', '--no-chrome',
@@ -157,7 +157,7 @@ function Get-CliArguments($Job) {
     if ($Job.mode -eq 'edit') {
         $list += @('--permission-mode', 'acceptEdits')
         $tools += ',Edit,Write'
-        # İşler çalıştırıcıyı, kuyruğu ya da sonraki işlerin izinlerini belirleyen dosyaları değiştiremez.
+        # Jobs cannot change the files that define the runner, the queue or the permissions of later jobs.
         $root = '//' + $repo.Substring(0, 1).ToLowerInvariant() + $repo.Substring(2).Replace('\', '/')
         $denied += 'tools/claude-runner', '.claude-runner', '.claude' | ForEach-Object { "Edit($root/$_/**)" }
     } else {
@@ -165,10 +165,12 @@ function Get-CliArguments($Job) {
     }
     if ($Job.ultracode) {
         $tools += ',Agent,Workflow'
-        # Alt ajanlar da --tools ile sınırlı. Yasaklar ikinci engel: hiçbir ajan kabuk açamaz, read işinde dosya yazamaz.
+        # Subagents are limited by --tools too. The bans are a second barrier: no agent can open a shell, or write files
+        # in a read job.
         $denied += 'Bash', 'PowerShell', 'Monitor', 'Agent(isolation:*)'
         if ($Job.mode -eq 'read') { $denied += 'Edit', 'Write' }
-        # Workflow, -p altında izin kuralı ister. Worktree yasağı Workflow içindeki ajanlara işlemez, orada kanca durdurur.
+        # Under -p Workflow wants a permission rule. The worktree ban does not apply to agents inside Workflow, there
+        # the hook stops it.
         $list += @('--allowedTools', 'Workflow',
             '--settings', ('{"ultracode":true,"workflowSizeGuideline":"small",' +
                 '"hooks":{"WorktreeCreate":[{"hooks":[{"type":"command","command":"exit 1"}]}]}}'),
@@ -201,9 +203,10 @@ function Invoke-Job($Job, [string]$Id) {
     $psi.StandardOutputEncoding = $utf8
     $psi.StandardErrorEncoding = $utf8
     if ($Job.ultracode) {
-        # CLI arkadaki ajanları varsayılan olarak Claude'un son turundan 10 dakika sonra keser ve yaptıklarını atar.
+        # By default the CLI cuts background agents off 10 minutes after Claude's last turn and discards what they did.
         $psi.EnvironmentVariables['CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS'] = ([Math]::Ceiling($Job.timeout * 60000)).ToString($inv)
-        # Bütçe dolduğunda yolda olan her istek sınırı aşar: aynı anda en çok 3 ajan, iç içe ajan yok.
+        # When the budget runs out every request on its way exceeds the limit: at most 3 agents at the same time, no
+        # nested agents.
         $psi.EnvironmentVariables['CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS'] = '3'
         $psi.EnvironmentVariables['CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH'] = '1'
     }
@@ -217,7 +220,7 @@ function Invoke-Job($Job, [string]$Id) {
             $bytes = $utf8.GetBytes($Job.prompt)
             $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
             $process.StandardInput.Close()
-        } catch [IO.IOException] { } # CLI erken kapandı; hata çıktısı aşağıda okunur.
+        } catch [IO.IOException] { } # the CLI closed early; its error output is read below.
 
         $deadline = (Get-Date).AddMinutes($Job.timeout)
         while (-not $process.WaitForExit(5000)) {
@@ -231,7 +234,7 @@ function Invoke-Job($Job, [string]$Id) {
             stderr = $(if ($err.IsCompleted) { Hide-Key $err.Result } else { '' })
         }
     } finally {
-        # Ctrl+C de buradan geçer; arkada para harcayan süreç kalmasın.
+        # Ctrl+C passes through here too; no process that spends money may be left behind.
         Stop-Tree $process
         $process.Dispose()
     }
@@ -245,7 +248,7 @@ function ConvertFrom-CliOutput([string]$Text) {
 }
 
 function Complete-Job([string]$Path, [string]$Id, $Result) {
-    # Dosya adı geçersizse kimlik de güvenilmez; sonuç yine de okunabilsin diye temizlenir.
+    # If the file name is invalid the id cannot be trusted either; it is cleaned so that the result can still be read.
     $safe = $Id -replace '[^A-Za-z0-9\-]', '_'
     $target = Join-Path $results "$safe.json"
     if (Test-Path -LiteralPath $target) {
@@ -262,24 +265,24 @@ $script:lastStatus = [DateTime]::MinValue
 try {
     $lock = [IO.File]::Open((Join-Path $QueueRoot 'runner.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 } catch [IO.IOException] {
-    throw 'Çalıştırıcı zaten açık.'
+    throw 'The runner is already open.'
 }
 
 try {
-    # Kayıt okunamazsa sınır da bilinmez, o yüzden hata verip dur.
+    # If the record cannot be read the limit is unknown too, so fail and stop.
     $script:ledger = @(Read-Ledger)
 
-    # Yarım kalan iş yeniden denenmez: ne kadar harcadığı ve neyi değiştirdiği bilinmiyor.
+    # An interrupted job is not tried again: how much it spent and what it changed are unknown.
     foreach ($old in @(Get-ChildItem -LiteralPath $running -Filter '*.json' -File)) {
         Complete-Job $old.FullName $old.BaseName ([ordered]@{
-            id = $old.BaseName; state = 'failed'; error = 'Çalıştırıcı iş bitmeden kapandı.'; costUsd = $null })
+            id = $old.BaseName; state = 'failed'; error = 'The runner closed before the job was done.'; costUsd = $null })
     }
 
-    Write-Host "Hazır. İşler bekleniyor: $inbox"
-    Write-Host ('31 günlük sınır: {0} $. Durdurmak için Ctrl+C.' -f $TotalBudgetUsd.ToString($inv))
+    Write-Host "Ready. Waiting for jobs: $inbox"
+    Write-Host ('31-day limit: {0} $. Ctrl+C to stop.' -f $TotalBudgetUsd.ToString($inv))
 
     while ($true) {
-        # Henüz yazılmakta olan dosyayı alma.
+        # Do not take a file that is still being written.
         $next = Get-ChildItem -LiteralPath $inbox -Filter '*.json' -File |
             Where-Object { $_.Extension -eq '.json' -and $_.LastWriteTime -lt (Get-Date).AddSeconds(-2) } |
             Sort-Object Name | Select-Object -First 1
@@ -295,13 +298,13 @@ try {
         $path = $next.FullName
         $job = $null
         try {
-            if ($id -cnotmatch '\A[a-z0-9][a-z0-9\-]{0,63}\z') { throw 'Dosya adı yalnızca küçük harf, rakam ve tire içerebilir.' }
-            if (Test-Path -LiteralPath (Join-Path $results "$id.json")) { throw 'Bu kimlikle bir sonuç zaten var.' }
+            if ($id -cnotmatch '\A[a-z0-9][a-z0-9\-]{0,63}\z') { throw 'The file name can only contain lowercase letters, digits and hyphens.' }
+            if (Test-Path -LiteralPath (Join-Path $results "$id.json")) { throw 'There is already a result with this id.' }
             $job = Read-Job $path
             $left = $TotalBudgetUsd - (Get-Spent)
-            if ($job.budget -gt $left) { throw ('31 günlük sınırda {0:0.00} $ kaldı, iş {1:0.00} $ istiyor.' -f $left, $job.budget) }
+            if ($job.budget -gt $left) { throw ('{0:0.00} $ is left in the 31-day limit, the job asks for {1:0.00} $.' -f $left, $job.budget) }
         } catch {
-            Write-Host "[$id] reddedildi: $($_.Exception.Message)"
+            Write-Host "[$id] rejected: $($_.Exception.Message)"
             Complete-Job $path $id ([ordered]@{ id = $id; state = 'rejected'; error = $_.Exception.Message; costUsd = 0 })
             continue
         }
@@ -309,11 +312,12 @@ try {
         $active = Join-Path $running $next.Name
         Move-Item -LiteralPath $path -Destination $active
         $started = Get-Date
-        # Önce tam bütçeyi yaz: bilgisayar iş ortasında kapanırsa harcama eksik sayılmasın.
+        # Write the full budget first: if the computer shuts down in the middle of a job the spending must not be
+        # undercounted.
         $spendKey = '{0}@{1}' -f $id, $started.ToString('yyyyMMddHHmmss')
         Set-Spend $spendKey $job.budget
         Write-Status 'running' $id
-        Write-Host ('[{0}] başladı ({1}, en çok {2} $)' -f $id, $job.mode, $job.budget.ToString($inv))
+        Write-Host ('[{0}] started ({1}, at most {2} $)' -f $id, $job.mode, $job.budget.ToString($inv))
 
         $run = $null; $failure = $null
         try { $run = Invoke-Job $job $id } catch { $failure = Hide-Key $_.Exception.Message }
@@ -322,18 +326,20 @@ try {
         if ($run) { $cli = ConvertFrom-CliOutput $run.stdout }
         $cost = Get-Field $cli 'total_cost_usd'
         $subtype = Get-Field $cli 'subtype'
-        # Sınır dolunca CLI arkadaki ajanları durdurur. Sonuç yarımdır ama CLI yine de başarı bildirebilir.
+        # When the limit is reached the CLI stops the background agents. The result is partial but the CLI can still
+        # report success.
         $cut = $job.ultracode -and $run -and $run.stderr -match 'Budget limit reached|Background tasks still running'
         $ok = $run -and $cli -and -not $run.timedOut -and -not $cut -and $run.exitCode -eq 0 -and
             -not (Get-Field $cli 'is_error') -and $subtype -eq 'success'
         if (-not $ok -and -not $failure) {
-            if ($run.timedOut) { $failure = 'Süre doldu.' }
-            elseif (-not $cli) { $failure = 'CLI çıktısı okunamadı.' }
-            elseif ($cut) { $failure = 'Ajanlar işi bitirmeden durduruldu.' }
-            else { $failure = "CLI hatası: $subtype" }
+            if ($run.timedOut) { $failure = 'Time ran out.' }
+            elseif (-not $cli) { $failure = 'The CLI output could not be read.' }
+            elseif ($cut) { $failure = 'The agents were stopped before they finished the job.' }
+            else { $failure = "CLI error: $subtype" }
         }
 
-        # Maliyet bilinmiyorsa kayıt tam bütçede kalır. Çöken iş 0 bildirebilir, durdurulan ajanların harcaması eksik kalabilir.
+        # If the cost is unknown the record stays at the full budget. A crashed job can report 0, and the spending of
+        # stopped agents can be missing.
         if ($null -ne $cost) {
             $booked = [double]$cost
             if (-not $ok -and ($job.ultracode -or $subtype -eq 'error_during_execution')) { $booked = [Math]::Max($booked, $job.budget) }
@@ -357,7 +363,7 @@ try {
             stdout = $(if ($run -and -not $cli) { $run.stdout } else { $null })
             stderr = $(if ($run) { $run.stderr } else { $null })
         })
-        Write-Host ('[{0}] {1}. Son 31 gün: {2:0.0000} $' -f $id, $(if ($ok) { 'bitti' } else { "başarısız: $failure".TrimEnd('.') }), (Get-Spent))
+        Write-Host ('[{0}] {1}. Last 31 days: {2:0.0000} $' -f $id, $(if ($ok) { 'done' } else { "failed: $failure".TrimEnd('.') }), (Get-Spent))
     }
 } finally {
     try { Write-Status 'stopped' $null } catch { }

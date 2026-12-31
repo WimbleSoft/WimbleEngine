@@ -1,5 +1,5 @@
-// Süreci kapatması beklenen durumlar: yapısal kilit, sınırlar, kurulum sırası ve yanlış sahipten gelen tutamaçlar.
-// Bir modülün kendi testinde kısaca denenenler o dosyadadır.
+// Cases expected to end the process: the structural lock, the limits, the setup order and handles from the wrong owner.
+// What is tried briefly in a module's own test is in that file.
 #include "ecs/ecs_support.h"
 #include "support/job_scope.h"
 #include "support/test.h"
@@ -14,7 +14,7 @@ using test::Id;
 using test::Number;
 using test::Tag;
 
-// --- Yapısal kilit ---
+// --- Structural lock ---
 
 namespace {
 
@@ -48,7 +48,7 @@ CHILD_CASE(child_ecs_destroys_in_for_each_chunk) {
                          [&](const ChunkView&, const Number*) { world.destroy_entity(entity); });
 }
 
-// İçteki dolaşmanın bitmesi dıştakinin kilidini açmamalı.
+// The end of the inner iteration must not release the lock of the outer one.
 CHILD_CASE(child_ecs_destroys_after_an_inner_iteration) {
     test::register_components();
     World world;
@@ -91,7 +91,7 @@ TEST_CASE(ecs_every_structural_change_is_locked) {
     test::require_child_stops("child_ecs_updates_while_iterating", "schedule updated while systems run");
 }
 
-// --- Sınırlar ve kurulum sırası ---
+// --- Limits and setup order ---
 
 CHILD_CASE(child_ecs_system_added_after_build) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
@@ -155,11 +155,12 @@ TEST_CASE(ecs_limits_and_setup_order_are_checked) {
     test::require_child_stops("child_ecs_too_many_resources", "exceeds the limit of 64");
 }
 
-// --- Başka worker ---
+// --- Another worker ---
 
 namespace {
 
-// Sistemin gövdesi beklerken, sistemin parçası olmayan bir iş başka worker'da use(SystemContext&, Commands&) çağırır.
+// While the system's body waits, a job that is not part of the system calls use(SystemContext&, Commands&) on another
+// worker.
 template <class F>
 void run_in_a_foreign_job(const F& use) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 2});
@@ -179,7 +180,7 @@ void run_in_a_foreign_job(const F& use) {
             flag->store(true);
             (*function)(*target, *commands);
         });
-        // wait işi bu worker'da çalıştırabilirdi, önce öbürünün alması beklenir.
+        // wait could run the job on this worker, so first the other one is expected to take it.
         while (!started.load()) {
             std::this_thread::yield();
         }
@@ -210,7 +211,7 @@ TEST_CASE(ecs_commands_are_recorded_by_their_worker) {
     test::require_child_stops("child_ecs_records_from_another_worker", "commands recorded from another worker");
 }
 
-// --- Bağlamın çevresinden dolaşma ---
+// --- Going around the context ---
 
 CHILD_CASE(child_ecs_for_each_around_the_context) {
     test::register_components();
@@ -231,7 +232,7 @@ TEST_CASE(ecs_systems_iterate_through_their_context) {
     test::require_child_stops("child_ecs_for_each_chunk_around_the_context", "systems iterate through SystemContext");
 }
 
-// --- Başkasının PendingEntity'si ---
+// --- Someone else's PendingEntity ---
 
 CHILD_CASE(child_ecs_pending_entity_of_an_earlier_update) {
     test::register_components();
@@ -242,7 +243,7 @@ CHILD_CASE(child_ecs_pending_entity_of_an_earlier_update) {
     Schedule schedule;
     schedule.init(world, *jobs);
     schedule.add_system("suspect", SystemAccess(), [&kept](SystemContext& context) {
-        // Arena sıfırlandığı için ikinci turun akışı birincininkiyle aynı adrestedir.
+        // Since the arena is reset, the stream of the second round is at the same address as the first one's.
         const PendingEntity created = context.commands().create_entity(Id{1});
         if (kept) {
             context.commands().add<Number>(*kept, {7});
@@ -260,7 +261,7 @@ CHILD_CASE(child_ecs_pending_entity_of_another_schedule) {
     World world;
     world.init();
     std::optional<PendingEntity> kept;
-    // İki yazıcının da numarası 1, yalnızca bellekleri ayrı.
+    // Both writers have number 1, only their memory is separate.
     Schedule first;
     first.init(world, *jobs);
     first.add_system("first", SystemAccess(),
@@ -280,7 +281,7 @@ TEST_CASE(ecs_pending_entity_is_only_used_by_its_writer) {
     test::require_child_stops("child_ecs_pending_entity_of_another_schedule", "belongs to other commands");
 }
 
-// --- Başka dünyanın sorgusu ---
+// --- Query of another world ---
 
 CHILD_CASE(child_ecs_query_of_another_world) {
     test::register_components();
@@ -292,7 +293,7 @@ CHILD_CASE(child_ecs_query_of_another_world) {
     second.for_each(first.query<const Number>(), [](Entity, const Number&) {});
 }
 
-// Aynı nesne yeniden kurulsa da yeni bir dünyadır.
+// Even if the same object is initialized again it is a new world.
 CHILD_CASE(child_ecs_query_from_before_destroy) {
     test::register_components();
     World world;
@@ -337,7 +338,7 @@ TEST_CASE(ecs_query_is_only_used_in_its_world) {
     }
 }
 
-// --- Kayıtsız bileşen ---
+// --- Unregistered component ---
 
 namespace {
 

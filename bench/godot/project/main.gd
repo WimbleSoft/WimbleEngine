@@ -1,9 +1,10 @@
 extends Node
-# Bağımsız değişkenleri okur, sürümü kurar, adımları ölçer ve sonucu docs/godot-karsilastirma.md biçiminde yazar.
+# Reads the arguments, sets up the version, measures the steps and writes the result in the format of
+# docs/godot-comparison.md.
 #
-#   <exe> --headless --fixed-fps 60 -- --variant=<ad> --agents=<n> --threads=<n> --out=<json> --state=<bin>
+#   <exe> --headless --fixed-fps 60 -- --variant=<name> --agents=<n> --threads=<n> --out=<json> --state=<bin>
 #
-# Çıkış kodları: 0 sonuç yazıldı, 1 çalışma hatası, 2 yanlış kullanım.
+# Exit codes: 0 result written, 1 run error, 2 wrong usage.
 
 const NodesGd := preload("res://nodes_gd.gd")
 const ManagerGd := preload("res://manager_gd.gd")
@@ -15,7 +16,7 @@ const FIRST_PRIORITY: int = -1000
 const LAST_PRIORITY: int = 1000
 
 
-# Bütün düğümlerden önce çalışır. Bitişi, en yüksek öncelikli olan ana düğüm ölçer.
+# Runs before all other nodes. The main node, which has the highest priority number, measures the end.
 class StepStart:
 	extends Node
 
@@ -29,7 +30,7 @@ class StepStart:
 var _meter: CrowdMeter = CrowdMeter.new()
 var _step_start: StepStart = StepStart.new()
 var _write_state: Callable = Callable()
-var _servers: CrowdServers = null # yalnızca servers_cpp
+var _servers: CrowdServers = null # only servers_cpp
 
 var _variant: String = ""
 var _agents: int = 0
@@ -47,13 +48,13 @@ var _private_base: int = 0
 
 
 func _ready() -> void:
-	# Hata yollarında ölçüm başlamamış olur, adımlar yalnızca kurulum bitince sayılır.
+	# On the error paths the measurement has not started, steps count only once the setup is done.
 	set_physics_process(false)
 	if not _parse_arguments():
 		printerr("usage: --variant=<name> --agents=<n> --threads=<n> --out=<json> --state=<bin>")
 		get_tree().quit(2)
 		return
-	# Havuzun boyutu override.cfg'den gelir. Dosya okunmadıysa ölçüm yanlış thread sayısıyla yapılırdı.
+	# The pool size comes from override.cfg. If the file was not read, the measurement would use the wrong thread count.
 	var pool_threads: int = int(ProjectSettings.get_setting("threading/worker_pool/max_threads", -1))
 	if pool_threads != _threads:
 		_fail("worker pool has %d threads, expected %d" % [pool_threads, _threads])
@@ -142,7 +143,7 @@ func _create_crowd() -> bool:
 
 
 func _finish() -> void:
-	# Isınma süre sınırına takıldıysa ölçülen adım yoktur.
+	# If the warm-up hit the time limit there is no measured step.
 	var measured: bool = _steps_done > WARMUP_STEPS
 	var cycles_after: int = _meter.process_cycles()
 	var private_end: int = _meter.private_bytes()

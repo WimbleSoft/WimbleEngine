@@ -13,7 +13,7 @@
 
 namespace wimble::gpu {
 
-// Bir karenin zaman damgaları: 0 başlangıç, 1 bitiş, sonra bölge başına iki tane.
+// The timestamps of one frame: 0 start, 1 end, then two per zone.
 inline constexpr u32 max_queries = 2 + 2 * max_gpu_zones;
 
 constexpr u32 zone_begin_query(u32 zone) {
@@ -25,7 +25,7 @@ constexpr u32 zone_end_query(u32 zone) {
 
 struct BufferInfo {
     u64 bytes = 0;
-    void* mapped = nullptr; // gpu belleğinde null
+    void* mapped = nullptr; // null in gpu memory
     bool shader_visible = true;
 };
 
@@ -38,19 +38,19 @@ struct TextureInfo {
 
 enum class ResourceKind : u8 { buffer, texture, pipeline };
 
-// Kullanılmayan ama GPU'nun hâlâ kullanabileceği kaynak.
+// A resource no longer used but which the GPU may still be using.
 struct RetiredResource {
-    u64 frame; // onu kullanabilecek son kare
+    u64 frame; // the last frame that can use it
     ResourceKind kind;
     u32 index;
 };
 
-// İki arka ucun paylaştığı durum. Arka uç kaynağı kendi dizilerinde tutamacın indeksiyle saklar.
+// The state shared by the two backends. The backend keeps the resource in its own arrays at the index of the handle.
 //
-// Karenin sırası:
-//   begin_frame:  open_frame, döndürdüğü kare bitene kadar timed_wait, finish_frame, start_recording
-//   end_frame:    gönder, close_frame
-//   finish_frame: store_timings, sonra next_retired boşalana kadar kaynakları bırak
+// Order of a frame:
+//   begin_frame:  open_frame, timed_wait until the frame it returned finishes, finish_frame, start_recording
+//   end_frame:    submit, close_frame
+//   finish_frame: store_timings, then release the resources until next_retired is empty
 class DeviceBase : public Device {
 public:
     void destroy(BufferHandle buffer) final;
@@ -70,9 +70,9 @@ public:
         return validation_messages_.load(std::memory_order_relaxed);
     }
 
-    // --- Komut listesi için ---
+    // --- For the command list ---
 
-    // Eski tutamaç assert ile durur.
+    // An old handle stops with an assert.
     [[nodiscard]] u32 index_of(BufferHandle buffer) const { return buffers_.index_of(buffer); }
     [[nodiscard]] u32 index_of(TextureHandle texture) const { return textures_.index_of(texture); }
     [[nodiscard]] u32 index_of(PipelineHandle pipeline) const { return pipelines_.index_of(pipeline); }
@@ -82,24 +82,24 @@ public:
     }
     [[nodiscard]] u32 open_zone(const char* name);
     void close_zone(u32 zone);
-    // Açık karede kaydedilmiş zaman damgası sayısı.
+    // Number of timestamps recorded in the open frame.
     [[nodiscard]] u32 query_count() const { return 2 + 2 * recording_[slot()].zone_count; }
-    // Açık karenin yuvası, frames_in_flight'tan küçük.
+    // The slot of the open frame, less than frames_in_flight.
     [[nodiscard]] u32 slot() const { return static_cast<u32>(frame_ % frames_in_flight); }
 
 protected:
     DeviceBase() = default;
     ~DeviceBase() = default;
 
-    // Tablolar için bellek ayırır. Yetmezse log yazar.
+    // Allocates memory for the tables. Logs if it is not enough.
     [[nodiscard]] bool init_tables(Arena& storage);
 
-    // Tablo doluysa log yazar ve geçersiz tutamaç döner, kurulmuş kaynağı arka uç bırakır.
+    // If the table is full, logs and returns an invalid handle; the backend releases the resource it had created.
     [[nodiscard]] BufferHandle add_buffer(const BufferInfo& added);
     [[nodiscard]] TextureHandle add_texture(const TextureInfo& added);
     [[nodiscard]] PipelineHandle add_pipeline();
 
-    // Beklenecek kare, yoksa 0.
+    // The frame to wait for, 0 if there is none.
     [[nodiscard]] u64 open_frame();
     void start_recording();
     void close_frame();
@@ -112,14 +112,15 @@ protected:
         wait_ns_ += platform::now_ns() - start;
     }
 
-    // ticks karenin query_count() zaman damgası, yalnızca karede komut listesi alındıysa okunur.
+    // ticks is the query_count() timestamps of the frame, read only if a command list was taken in the frame.
     void store_timings(u64 finished, const u64* ticks, f64 ns_per_tick);
     void mark_commands_recorded() { recording_[slot()].has_commands = true; }
     void mark_presented() { ++presented_frames_; }
-    // completed bitmiş son kare. Sıradaki kaynağın yerini boşaltır, false ise bırakılacak bir şey kalmadı.
+    // completed is the last finished frame. Frees the place of the next resource; false means nothing is left to
+    // release.
     [[nodiscard]] bool next_retired(u64 completed, RetiredResource& resource);
 
-    // Her thread'den.
+    // From any thread.
     void report_validation_message(const char* text);
 
     AdapterInfo info_{};
@@ -145,7 +146,7 @@ private:
     BufferInfo* buffer_info_ = nullptr;
     TextureInfo* texture_info_ = nullptr;
 
-    // Halka. Her yer en çok bir kez girer, bu yüzden taşmaz.
+    // A ring. Each place enters at most once, so it cannot overflow.
     RetiredResource* retired_ = nullptr;
     u32 retired_first_ = 0;
     u32 retired_count_ = 0;

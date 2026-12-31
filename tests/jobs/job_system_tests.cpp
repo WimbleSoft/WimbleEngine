@@ -44,7 +44,7 @@ void spin_until(const std::atomic<u32>& value, u32 target) {
     }
 }
 
-// count çağıranın hepsi gelene kadar kimse dönmez.
+// Nobody returns until all count callers have arrived.
 void meet(std::atomic<u32>& arrived, u32 count) {
     arrived.fetch_add(1, std::memory_order_acq_rel);
     spin_until(arrived, count);
@@ -58,10 +58,10 @@ void relax(u32 count) {
 
 } // namespace
 
-// --- Gönderme ve bekleme ---
+// --- Submitting and waiting ---
 
 TEST_CASE(jobs_every_job_runs_once) {
-    constexpr u32 job_count = 10'000; // kuyruktan büyük
+    constexpr u32 job_count = 10'000; // larger than the queue
     for (const u32 workers : {1u, 2u, 7u, 32u}) {
         test::JobScope jobs(JobSystemDesc{.worker_count = workers, .queue_capacity = 1024});
         REQUIRE_EQ(jobs->worker_count(), workers);
@@ -77,7 +77,7 @@ TEST_CASE(jobs_every_job_runs_once) {
         jobs->wait(counter);
         require_all_once(hits);
         REQUIRE_EQ(jobs.total_stats().executed, job_count);
-        // Biten sayaç yeniden kullanılabilir.
+        // A finished counter can be used again.
         jobs->submit(&counter, [&hits](u32) { hits[0].fetch_add(1, std::memory_order_relaxed); });
         jobs->wait(counter);
         REQUIRE_EQ(hits[0].load(), 2);
@@ -138,7 +138,7 @@ TEST_CASE(jobs_two_systems_run_side_by_side) {
             jobs->parallel_for(hits.size(), 1, [&hits](usize begin, usize, u32) { hits[begin].fetch_add(1); });
             require_all_once(hits);
         }
-        // Her sistem yalnızca kendi işlerini çalıştırmış olmalı. İlk parçalar doğrudan çağrılır, iş değildir.
+        // Each system must have run only its own jobs. The first parts are called directly, they are not jobs.
         REQUIRE_EQ(jobs.total_stats().executed, 200 * 99);
     };
     std::thread other(use);
@@ -160,7 +160,7 @@ TEST_CASE(jobs_do_not_allocate) {
     }
     graph.build();
 
-    // Sayacın çalıştığı önce bilerek yapılan bir ayırmayla doğrulanır.
+    // That the counter works is first confirmed with a deliberate allocation.
     const u64 probe = test::heap_new_count();
     ::operator delete(::operator new(16));
     REQUIRE_EQ(test::heap_new_count() - probe, 1);
@@ -216,8 +216,8 @@ TEST_CASE(jobs_parallel_for_chunks_depend_only_on_count_and_grain) {
     }
 }
 
-// 4096 parça 12 kez bölünür ve yarıların hepsi ilk parçadan önce kuyruktadır. Parçalar tek tek gönderilseydi
-// 16'lık kuyruk taşardı.
+// 4096 parts are halved 12 times and all of the halves are in the queue before the first part. If the parts were
+// submitted one by one, the queue of 16 would overflow.
 TEST_CASE(jobs_parallel_for_halves_the_range) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 1, .queue_capacity = 16});
     i64 queued = 0;
@@ -251,13 +251,13 @@ TEST_CASE(jobs_nested_parallel_for) {
     }
 }
 
-// --- Rastgele karışım ---
+// --- Random mix ---
 
 namespace {
 
 void run_random_level(JobSystem& system, u64 seed, u32 depth);
 
-// Bir düzeyin çocukları parallel_for, tek tek işler ya da graf olarak çalışır, her çocuk bir alt düzey açar.
+// The children of a level run as parallel_for, single jobs or a graph, and each child opens one more level.
 struct RandomLevel {
     JobSystem& system;
     u64 seed;
@@ -269,7 +269,7 @@ struct RandomLevel {
             test::Random random{seed + index};
             run_random_level(system, random.next(), depth - 1);
         }
-        // En sonda: bekleme erken dönerse çağıran eksik görür.
+        // At the very end: if the wait returns early the caller sees some missing.
         hits[index].fetch_add(1, std::memory_order_relaxed);
     }
 
@@ -277,7 +277,7 @@ struct RandomLevel {
         struct Node {
             RandomLevel* level;
             u32 index;
-            u32 before; // kendisiyse öncülü yok
+            u32 before; // no predecessor if it is itself
         };
         const u32 count = static_cast<u32>(hits.size());
         std::vector<Node> nodes(count);
@@ -339,7 +339,7 @@ void run_random_level(JobSystem& system, u64 seed, u32 depth) {
 
 void run_random_mix(u32 workers) {
     constexpr u32 turns = 300 / test::slow_divisor;
-    // 0: her boşlukta uyunur, uyuma protokolü sürekli çalışır.
+    // 0: sleeps in every gap, the sleep protocol runs all the time.
     for (const u64 spin_ns : {u64{0}, u64{20'000}}) {
         test::JobScope jobs(JobSystemDesc{.worker_count = workers, .queue_capacity = 8, .spin_ns = spin_ns});
         for (u32 turn = 0; turn < turns; ++turn) {
@@ -370,11 +370,11 @@ TEST_CASE(jobs_random_mix_64_workers) {
     run_random_mix(64);
 }
 
-// --- Uyuma ve uyandırma ---
+// --- Sleeping and waking ---
 
 namespace {
 
-// Çağıran iş çalıştırmadan bekler: iş ancak uyandırılan worker'da çalışabilir, kayıp uyandırma kilitlenir.
+// The caller waits without running jobs: the job can only run on the woken worker, a lost wake-up deadlocks.
 void submit_to_sleepers(u32 workers, u32 turns) {
     test::JobScope jobs(JobSystemDesc{.worker_count = workers, .spin_ns = 0});
     test::Random random{workers};
@@ -382,7 +382,7 @@ void submit_to_sleepers(u32 workers, u32 turns) {
         if (turn % 2 == 0) {
             jobs.wait_until_others_sleep();
         } else {
-            // Uyumak üzere olana denk getirmek için.
+            // To hit one that is about to sleep.
             relax(random.below(200));
         }
         std::atomic<bool> ran{false};
@@ -420,10 +420,11 @@ TEST_CASE(jobs_finished_counter_wakes_only_its_sleeping_waiter) {
         JobCounter* const own = &counter;
         jobs->submit(&counter, [scope, flag, own, delay](u32) {
             flag->store(true, std::memory_order_release);
-            // Bu iş sayacın son işi değildir, bitişi uyuyan bekleyeni uyandırmamalı.
+            // This job is not the counter's last job, its end must not wake the sleeping waiter.
             scope->wait_until_others_sleep();
             (*scope)->submit(own, [](u32) {});
-            // Boştakiler de bekleyen de uyusun. Gecikme, bazen gerçekten uyumasına yetecek kadar uzundur.
+            // Both the idle ones and the waiter must sleep. The delay is sometimes long enough for it to really fall
+            // asleep.
             scope->wait_until_others_sleep();
             relax(delay);
         });
@@ -432,9 +433,9 @@ TEST_CASE(jobs_finished_counter_wakes_only_its_sleeping_waiter) {
         test::progress();
     }
     jobs.wait_until_others_sleep();
-    // Tur başına ikisi göndermeden, biri sayacın bitişinden. Boştakiler uyandırılsaydı daha çok olurdu.
+    // Per round two from submitting, one from the end of the counter. If the idle ones were woken there would be more.
     REQUIRE_EQ(jobs.total_stats().wakes, u64{turns} * 3);
-    // Tur başına bekleyen bir kez, uyandırılan iki worker birer kez uyur.
+    // Per round the waiter sleeps once, the two woken workers once each.
     REQUIRE_GE(jobs.total_stats().sleeps, u64{turns} * 3);
 }
 
@@ -443,8 +444,8 @@ namespace {
 struct HandOff {
     test::JobScope* jobs = nullptr;
     JobCounter all;
-    JobCounter waited; // 0. worker bekler
-    JobCounter blocked; // busy bekler
+    JobCounter waited; // worker 0 waits
+    JobCounter blocked; // busy waits
     std::atomic<bool> blocker_started{false};
     std::atomic<bool> release_blocker{false};
     std::atomic<bool> blocker_ended{false};
@@ -455,9 +456,10 @@ struct HandOff {
 
 } // namespace
 
-// Üç worker: 0 `waited` sayacını bekleyerek uyur, biri işi bittiği için boşta uyur, üçüncüsü bir iş gönderir (en küçük
-// numara olduğu için 0'ı uyandırır), hemen `waited`'ı bitirir ve kendi beklemesinden aramadan döner. 0 işi aramadan
-// dönerse uyandırmayı devretmek zorundadır, yoksa iş kuyrukta kalır.
+// Three workers: 0 sleeps waiting for the counter `waited`, one sleeps idle because its job is done, the third submits
+// a job (it wakes 0 because that is the lowest number), finishes `waited` at once and returns from its own wait without
+// looking for a job. If 0 returns without looking for the job it must pass the wake-up on, otherwise the job stays in
+// the queue.
 TEST_CASE(jobs_waiter_that_returns_passes_its_wake_on) {
     constexpr u32 turns = 4'000 / test::slow_divisor;
     test::JobScope jobs(JobSystemDesc{.worker_count = 3, .spin_ns = 0, .pin_workers = false});
@@ -472,7 +474,7 @@ TEST_CASE(jobs_waiter_that_returns_passes_its_wake_on) {
                 spin_until(s->release_blocker);
                 s->blocker_ended.store(true, std::memory_order_release);
             });
-            // Diğer worker doluyken gönderilen iş burada kalır, 0 ise henüz iş aramıyor.
+            // A job submitted while the other worker is busy stays here, and 0 is not looking for jobs yet.
             spin_until(s->blocker_started);
             (*s->jobs)->submit(&s->waited, [s, busy](u32 worker) {
                 REQUIRE_EQ(worker, busy);
@@ -493,12 +495,12 @@ TEST_CASE(jobs_waiter_that_returns_passes_its_wake_on) {
         woken += s->waiter_woken.load(std::memory_order_relaxed) ? 1 : 0;
         test::progress();
     }
-    // 0 hiç uyandırılmadıysa devir denenmemiştir.
+    // If 0 was never woken, passing on has not been tried.
     REQUIRE_GT(woken, turns / 10);
 }
 
-// Uyandırılan bekleyen ilk iş için yarışı kaybeder ve o sırada sayacı biter. İkinci işin uyandırmasını yine de
-// devretmek zorundadır: ilk iş ikincisini bekler, ikincisi kuyrukta kalırsa test kilitlenir.
+// A woken waiter loses the race for the first job and meanwhile its counter finishes. It must still pass on the wake-up
+// of the second job: the first job waits for the second, if the second stays in the queue the test deadlocks.
 TEST_CASE(jobs_waiter_that_lost_a_race_passes_its_wake_on) {
     constexpr u32 turns = 20'000 / test::slow_divisor;
     test::JobScope jobs(JobSystemDesc{.worker_count = 4, .spin_ns = 0, .pin_workers = false});
@@ -541,7 +543,7 @@ namespace {
 struct TwoSenders {
     test::JobScope* jobs = nullptr;
     JobCounter all;
-    JobCounter waited; // 0. worker bekler
+    JobCounter waited; // worker 0 waits
     JobCounter done;
     std::atomic<u32> placed{0};
     std::atomic<u32> armed{0};
@@ -551,7 +553,7 @@ struct TwoSenders {
     u32 delay_second = 0;
     u32 delay_end = 0;
 
-    // Gönderilen iki iş birbirini bekler: ikisi de bir worker bulmadan hiçbiri bitmez.
+    // The two submitted jobs wait for each other: neither finishes until both find a worker.
     void meet_other() {
         met.fetch_add(1, std::memory_order_acq_rel);
         await_meeting();
@@ -561,7 +563,8 @@ struct TwoSenders {
         return jobs->is_asleep(0) && jobs->is_asleep(2) && jobs->is_asleep(3);
     }
 
-    // spin_until'dan farkı yield etmemesi: yarış penceresi dar, gönderenler birbirine yakın kalmalı.
+    // It differs from spin_until in not yielding: the race window is narrow, the submitters must stay close to each
+    // other.
     static void pause_until(const std::atomic<u32>& value, u32 target) {
         while (value.load(std::memory_order_acquire) != target) {
             cpu_relax();
@@ -571,9 +574,10 @@ struct TwoSenders {
 
 } // namespace
 
-// İki gönderen (1 ve 4) aynı anda birer iş gönderir, ikisi de sonra iş aramaz. 0 sayacını bekleyerek, 2 ve 3 boşta uyur.
-// 4'ün işi için uyandırılan 0, aramasını bitirip dönebilir; 1'in işi için uyandırılan worker 4'ün işini alabilir. O zaman
-// 1'in işine kimse borçlu kalmaz ve son worker uyurken iş kuyrukta bekler, test kilitlenir.
+// Two submitters (1 and 4) submit one job each at the same time, and neither looks for jobs afterwards. 0 sleeps
+// waiting for its counter, 2 and 3 sleep idle. 0, woken for the job of 4, can finish its search and return; the worker
+// woken for the job of 1 can take the job of 4. Then nobody owes the job of 1, it waits in the queue while the last
+// worker sleeps, and the test deadlocks.
 TEST_CASE(jobs_woken_worker_that_takes_another_job_passes_its_wake_on) {
     constexpr u32 turns = 400'000 / test::slow_divisor;
     test::JobScope jobs(JobSystemDesc{.worker_count = 5, .queue_capacity = 64, .spin_ns = 0, .pin_workers = false});
@@ -587,7 +591,7 @@ TEST_CASE(jobs_woken_worker_that_takes_another_job_passes_its_wake_on) {
         s->delay_end = random.below(300);
         for (int i = 0; i < 4; ++i) {
             jobs->submit(&s->all, [s](u32 self) {
-                // Dördü dört worker'a dağılır, görev numaraya göre seçilir.
+                // The four spread over four workers, the task is chosen by number.
                 s->placed.fetch_add(1, std::memory_order_acq_rel);
                 TwoSenders::pause_until(s->placed, 4);
                 JobSystem& system = **s->jobs;
@@ -597,7 +601,8 @@ TEST_CASE(jobs_woken_worker_that_takes_another_job_passes_its_wake_on) {
                     system.submit(&s->all, [s](u32) { s->meet_other(); });
                     s->await_meeting();
                 } else if (self == 4) {
-                    // Sayacın son işi burada, bitmiş `done` beklenirken iç içe çalışır: dönüşte iş aranmaz.
+                    // The counter's last job runs here nested, while the finished `done` is being waited for: on return
+                    // no job is looked for.
                     system.submit(&s->done, [](u32) {});
                     system.submit(&s->waited, [s](u32 runner) {
                         if (runner == 4) {
@@ -626,7 +631,8 @@ TEST_CASE(jobs_woken_worker_that_takes_another_job_passes_its_wake_on) {
     }
 }
 
-// Arka arkaya gönderilen işler birbirini bekler, çağıran çalıştırmaz: her iş ayrı bir worker uyandırmalı.
+// The jobs submitted one after another wait for each other and the caller does not run them: each job must wake a
+// separate worker.
 TEST_CASE(jobs_burst_wakes_a_worker_for_every_job) {
     constexpr u32 workers = 7;
     constexpr u32 turns = 20'000 / test::slow_divisor;
@@ -651,7 +657,7 @@ TEST_CASE(jobs_burst_wakes_a_worker_for_every_job) {
     }
 }
 
-// Her parça hepsi başlayana kadar bekler, yani bütün worker'lar aynı anda gerekir: eksik kalan her uyandırma kilitlenir.
+// Each part waits until all have started, so all workers are needed at the same time: any missing wake-up deadlocks.
 TEST_CASE(jobs_parallel_for_wakes_a_worker_for_every_chunk) {
     for (const u32 workers : {2u, 3u, 7u, 32u}) {
         const u32 turns = (workers == 32 ? 300 : 3'000) / test::slow_divisor;
@@ -670,8 +676,8 @@ TEST_CASE(jobs_parallel_for_wakes_a_worker_for_every_chunk) {
     }
 }
 
-// İki worker aynı anda gönderir, iki worker uyur. İkisi de aynı uyuyanı seçerse biri diğerini uyandırmalı, yoksa
-// birbirini bekleyen iki işten biri kuyrukta kalır.
+// Two workers submit at the same time, two workers sleep. If both pick the same sleeper one of them must wake the
+// other, otherwise one of the two jobs that wait for each other stays in the queue.
 TEST_CASE(jobs_two_senders_wake_two_sleepers) {
     constexpr u32 turns = 4'000 / test::slow_divisor;
     test::JobScope jobs(JobSystemDesc{.worker_count = 4, .spin_ns = 0, .pin_workers = false});
@@ -697,7 +703,8 @@ TEST_CASE(jobs_two_senders_wake_two_sleepers) {
     }
 }
 
-// Bekleyenin kaydı wait dönünce silinmeli: aynı sayaçta sonra başka bir worker uyur ve uyandırılması gereken odur.
+// The waiter's registration must be cleared when wait returns: later another worker sleeps on the same counter, and
+// that is the one to wake.
 TEST_CASE(jobs_counter_is_reused_by_another_waiter) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 2, .spin_ns = 0});
     JobCounter shared;
@@ -726,7 +733,8 @@ TEST_CASE(jobs_counter_is_reused_by_another_waiter) {
     }
 }
 
-// Tek uyandırma da kilitlenmezdi: uyanan, kuyrukta iş görünce uyandırmayı devreder. Ama işler sırayla başlardı.
+// A single wake-up would not deadlock either: the one that wakes sees a job in the queue and passes the wake-up on. But
+// the jobs would start one after another.
 TEST_CASE(jobs_parallel_for_wakes_all_its_helpers_itself) {
     constexpr u32 turns = 200;
     test::JobScope jobs(JobSystemDesc{.worker_count = 8, .spin_ns = 0, .pin_workers = false});
@@ -736,15 +744,15 @@ TEST_CASE(jobs_parallel_for_wakes_all_its_helpers_itself) {
         jobs->parallel_for(4, 1, [&started](usize, usize, u32) { meet(started, 4); });
         test::progress();
     }
-    // Çağıran iki yarı gönderir, [2, 4) ve [1, 2), üçüncüyü ilkini alan gönderir.
+    // The caller submits two halves, [2, 4) and [1, 2), the third is submitted by whoever takes the first.
     REQUIRE_EQ(jobs->snapshot(0).stats.wakes, u64{turns} * 2);
 }
 
-// Boştakiler de bekleyen de dönme süresi dolmadığı için uyumaz, bu yüzden kimse uyandırma çağrısı yapmamalı.
+// Neither the idle ones nor the waiter sleep because their spin time is not over, so nobody may make a wake call.
 TEST_CASE(jobs_awake_workers_need_no_wake_call) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 4, .spin_ns = 60'000'000'000});
     for (int turn = 0; turn < 200; ++turn) {
-        // submit ile parallel_for'un gönderme yolları ayrı, ikisi de sınanır.
+        // submit and parallel_for submit in separate ways, both are tested.
         JobCounter counter;
         jobs->submit(&counter, [](u32) {});
         jobs->wait(counter);
@@ -754,7 +762,8 @@ TEST_CASE(jobs_awake_workers_need_no_wake_call) {
     REQUIRE_EQ(jobs.total_stats().wakes, 0);
 }
 
-// Zaman aşımlı uyku kayıp uyandırmayı gizlerdi. WaitOnAddress sebepsiz dönebilir, birkaç fazla uykuya izin verilir.
+// A sleep with a timeout would hide a lost wake-up. WaitOnAddress can return without a reason, a few extra sleeps are
+// allowed.
 TEST_CASE(jobs_sleep_has_no_timeout) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 4, .spin_ns = 0});
     jobs.wait_until_others_sleep();
@@ -763,11 +772,11 @@ TEST_CASE(jobs_sleep_has_no_timeout) {
     REQUIRE_LE(jobs.total_stats().sleeps, sleeps + 3);
 }
 
-// --- Çalma sırası ---
+// --- Steal order ---
 
-// Diğer worker'ların her biri kendi kuyruğunda bir iş bırakıp bekler, 0. worker hepsini kendisi çalar.
+// Each of the other workers leaves a job in its own queue and waits, worker 0 steals all of them itself.
 TEST_CASE(jobs_steal_from_the_same_group_first) {
-    // Tek gruba sığan worker'lar bölünmez, bu yüzden en kalabalık gruptan bir fazlası istenir.
+    // Workers that fit in a single group are not split, so one more than the largest group is asked for.
     const platform::CpuTopology topology = platform::query_cpu_topology();
     u32 others = 0;
     for (u32 i = 0; i < topology.group_count; ++i) {
@@ -788,7 +797,7 @@ TEST_CASE(jobs_steal_from_the_same_group_first) {
     Shared* const s = &shared;
     for (u32 i = 0; i < others; ++i) {
         jobs->submit(&s->blockers, [s, system, others](u32 owner) {
-            // Hepsi meşgul olmadan bırakılan işi boştaki bir worker çalardı.
+            // A job left before all are busy would be stolen by an idle worker.
             meet(s->busy, others);
             system->submit(&s->leftovers, [s, owner](u32) { s->order[s->taken++] = owner; });
             s->ready.fetch_add(1, std::memory_order_acq_rel);
@@ -799,7 +808,8 @@ TEST_CASE(jobs_steal_from_the_same_group_first) {
     jobs->wait(s->leftovers);
     s->release.store(true, std::memory_order_release);
     jobs->wait(s->blockers);
-    // Aynı gruptakilerin maskesi aynıdır. Başka gruptan bir kez çalındıysa aynı grupta iş kalmamış olmalı.
+    // Those in the same group have the same mask. Once something is stolen from another group, no job may be left in
+    // the same group.
     bool left_group = false;
     REQUIRE_EQ(s->taken, others);
     for (u32 i = 0; i < others; ++i) {
@@ -810,7 +820,7 @@ TEST_CASE(jobs_steal_from_the_same_group_first) {
     }
 }
 
-// --- Kurulum ve kapanış ---
+// --- Setup and shutdown ---
 
 namespace {
 
@@ -821,7 +831,7 @@ struct JobTree {
     void grow(u32 depth) {
         ran.fetch_add(1, std::memory_order_relaxed);
         if (depth == 0) {
-            // Kapanış sırasında bekleyen worker da çıkmamalı.
+            // A worker that waits during shutdown must not exit either.
             system->parallel_for(4, 1, [this](usize, usize, u32) { ran.fetch_add(1, std::memory_order_relaxed); });
             return;
         }
@@ -844,7 +854,7 @@ TEST_CASE(jobs_shutdown_finishes_jobs_that_submit_jobs) {
                 JobTree* const target = &tree;
                 tree.system = &*jobs;
                 jobs->submit(nullptr, [target](u32) { target->grow(depth); });
-                // Bazı turlarda ağaç başka worker'larda büyürken kapanış başlar.
+                // In some rounds the shutdown begins while the tree grows on other workers.
                 relax(static_cast<u32>(turn) * 100);
             }
             REQUIRE_EQ(tree.ran.load(), expected);
@@ -864,10 +874,12 @@ void open_and_close(u32 workers, u32 turns, bool pin) {
                                               .queue_capacity = 16,
                                               .spin_ns = pin ? 20'000u : 0u,
                                               .pin_workers = pin});
-            // Çift turlarda worker'lar daha başlarken kapatılır, teklerde sayacı beklenmeyen bir işten sonra.
+            // In even rounds it is shut down while the workers are still starting, in odd ones after a job whose
+            // counter is not waited for.
             if (turn % 2 == 1) {
                 jobs->submit(nullptr, [&ran](u32) { ran.fetch_add(1, std::memory_order_relaxed); });
-                // Bağlama kapalıyken kapanış, işi yeni bitirmiş ve uyumak üzere olan worker'a denk gelsin.
+                // With pinning off, the shutdown should hit a worker that has just finished its job and is about to
+                // sleep.
                 while (!pin && ran.load(std::memory_order_relaxed) != turn / 2 + 1) {
                     std::this_thread::yield();
                 }
@@ -901,7 +913,7 @@ TEST_CASE(jobs_pinning_can_be_switched_off) {
 
 TEST_CASE(jobs_workers_are_pinned_and_the_caller_is_restored) {
     const platform::CpuTopology topology = platform::query_cpu_topology();
-    // 0. worker ilk gruba bağlanır, bu yüzden eski maske olarak son çekirdek seçilir.
+    // Worker 0 is pinned to the first group, so the last core is chosen as the old mask.
     const u64 old_mask = topology.core_masks[topology.core_count - 1];
     std::thread([old_mask] {
         REQUIRE_NE(platform::set_current_thread_affinity(old_mask), 0);
@@ -911,7 +923,7 @@ TEST_CASE(jobs_workers_are_pinned_and_the_caller_is_restored) {
             JobCounter counter;
             for (int i = 0; i < 1000; ++i) {
                 jobs->submit(&counter, [system](u32 worker) {
-                    // Aynı maskeyi yeniden vermek bir şeyi değiştirmez, önceki maskeyi döndürür.
+                    // Setting the same mask again changes nothing, it returns the previous mask.
                     const u64 mask = system->worker_mask(worker);
                     REQUIRE_EQ(platform::set_current_thread_affinity(mask), mask);
                 });
@@ -928,7 +940,7 @@ TEST_CASE(jobs_default_worker_count_follows_the_process) {
     REQUIRE_EQ(jobs->worker_count(), platform::query_cpu_topology().logical_count);
 }
 
-// --- Yerleşim ---
+// --- Placement ---
 
 namespace {
 
@@ -937,7 +949,7 @@ struct GroupShape {
     u64 l3_bytes;
 };
 
-// Her çekirdeğin iki mantıksal çekirdeği var, bitleri yan yana.
+// Each core has two logical cores, their bits are side by side.
 platform::CpuTopology make_topology(std::initializer_list<GroupShape> shapes) {
     platform::CpuTopology topology{};
     for (const GroupShape& shape : shapes) {
@@ -981,7 +993,7 @@ TEST_CASE(jobs_placement_with_a_single_group) {
     const platform::CpuTopology topology = make_topology({{8, 32 * mib}});
     require_all_in(place(topology, 1), 0, 0x5555);
     require_all_in(place(topology, 8), 0, 0x5555);
-    // Fiziksel çekirdeklere sığmayınca grubun bütün mantıksal çekirdekleri açılır.
+    // When they do not fit on the physical cores all logical cores of the group are opened.
     require_all_in(place(topology, 9), 0, 0xFFFF);
 }
 
@@ -989,7 +1001,7 @@ TEST_CASE(jobs_placement_keeps_workers_in_the_first_of_two_equal_groups) {
     const platform::CpuTopology topology = make_topology({{8, 32 * mib}, {8, 32 * mib}});
     require_all_in(place(topology, 1), 0, 0x5555);
     require_all_in(place(topology, 8), 0, 0x5555);
-    // Bir fazlası iki gruba dağılır.
+    // One more is spread over two groups.
     const std::vector<WorkerPlacement> placements = place(topology, 9);
     for (u32 i = 0; i < 9; ++i) {
         REQUIRE_EQ(placements[i].group, i % 2);
@@ -1005,7 +1017,7 @@ TEST_CASE(jobs_placement_prefers_the_largest_l3) {
 }
 
 TEST_CASE(jobs_placement_uses_the_group_that_fits) {
-    // L3'ü büyük olan grup küçük: ona sığmayan ama ötekine sığan sayı bölünmez.
+    // The group with the larger L3 is small: a count that does not fit it but fits the other is not split.
     const platform::CpuTopology topology = make_topology({{4, 96 * mib}, {8, 32 * mib}});
     require_all_in(place(topology, 4), 0, 0x55);
     require_all_in(place(topology, 5), 1, 0x555500);
@@ -1020,7 +1032,7 @@ TEST_CASE(jobs_placement_uses_one_thread_per_core_until_the_group_is_full) {
         REQUIRE_EQ(placements[i].group, i % 2);
         REQUIRE_EQ(placements[i].mask, i % 2 == 0 ? 0x5555u : 0x55550000u);
     }
-    // 17. worker ilk grubu taşırır, ikincisi olduğu gibi kalır.
+    // Worker 17 overflows the first group, the second stays as it is.
     placements = place(topology, 17);
     REQUIRE_EQ(placements[0].mask, 0xFFFFu);
     REQUIRE_EQ(placements[1].mask, 0x55550000u);
@@ -1038,11 +1050,11 @@ TEST_CASE(jobs_placement_skips_full_groups_and_allows_more_workers_than_cores) {
     REQUIRE_EQ(count_in_group(place(topology, 16), 1), 12);
 }
 
-// --- Süreci kapatması beklenen durumlar ---
+// --- Cases expected to end the process ---
 
 namespace {
 
-// call'a, çağıran thread'in worker'ı olmadığı çalışan bir sistem verir.
+// Gives call a running system in which the calling thread has no worker.
 template <class Call>
 void call_from_outside(const Call& call) {
     JobSystem system;
@@ -1141,7 +1153,7 @@ CHILD_CASE(child_65_workers) {
     system.init(JobSystemDesc{.worker_count = 65, .queue_capacity = 16});
 }
 
-// Sayacın tek işi hiç bitmez, 0. worker ve başka bir iş ikisi de onu bekler.
+// The counter's only job never finishes, worker 0 and another job both wait for it.
 CHILD_CASE(child_two_workers_wait_on_one_counter) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 3, .spin_ns = 0});
     std::atomic<bool> blocked{false};
@@ -1172,7 +1184,7 @@ TEST_CASE(jobs_wrong_use_stops_the_process) {
 
 #if defined(WIMBLE_ASSERTS)
 
-// Tek worker: içteki iş, altında askıda duran dıştakini bekler.
+// Single worker: the inner job waits for the outer one suspended below it.
 CHILD_CASE(child_job_waits_for_a_job_below_it) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
     JobSystem* const system = &*jobs;
@@ -1186,7 +1198,7 @@ CHILD_CASE(child_job_waits_for_a_job_below_it) {
     jobs->wait(outer);
 }
 
-// Aynısı, kuyruk dolu olduğu için submit'in içinde çalışan işlerle.
+// The same with jobs that run inside submit because the queue is full.
 CHILD_CASE(child_inline_job_waits_for_a_job_below_it) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 1, .queue_capacity = 1});
     JobSystem* const system = &*jobs;

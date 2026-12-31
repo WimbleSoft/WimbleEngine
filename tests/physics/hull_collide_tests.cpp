@@ -19,7 +19,7 @@ struct Placed {
     Vec3 position;
 };
 
-// Dünyadaki iki gövdenin teması, normal dünya ekseninde.
+// The contact of two hulls in the world, the normal in world axes.
 HullContact collide(const Placed& a, const Placed& b, SatCache& cache) {
     const Quat to_a = conjugate(a.rotation);
     HullContact contact =
@@ -52,7 +52,7 @@ TEST_CASE(box_hull_is_consistent) {
             const Vec3 after = get_lane(box.vertices, box.half_edge_origin[box.half_edge_next[next]]);
             REQUIRE_EQ(dot(normal, start), box.offsets[face]);
             REQUIRE_GT(dot(normal, cross(end - start, after - end)), 0.0f);
-            // Kenarın öbür yarısı ters yöndedir.
+            // The other half of the edge has the opposite direction.
             REQUIRE_EQ(box.half_edge_origin[half_edge ^ 1u], box.half_edge_origin[next]);
             const Vec3 expected = (half_edge & 1) != 0 ? get_lane(box.edge_right, half_edge / 2)
                                                        : get_lane(box.edge_left, half_edge / 2);
@@ -76,7 +76,7 @@ TEST_CASE(box_box_faces) {
         REQUIRE_LE(std::abs(contact.normal.y - (swapped ? -1.0f : 1.0f)), 1e-6f);
         for (const HullContactPoint& point : contact.points) {
             REQUIRE_LE(std::abs(point.separation + 0.001f), 1e-5f);
-            // Küçük kutunun köşeleri: temas yüzeyi onun tabanıdır. Sınır, kırpma payını içerir.
+            // The corners of the small box: the contact surface is its base. The limit includes the clip margin.
             const Vec3 on_upper = swapped ? point.on_a : point.on_b;
             REQUIRE_LE(std::abs(std::abs(on_upper.x) - 0.4f), 0.001f);
             REQUIRE_LE(std::abs(std::abs(on_upper.z) - 0.3f), 0.001f);
@@ -90,7 +90,7 @@ TEST_CASE(box_box_faces) {
 }
 
 TEST_CASE(box_box_clips_to_the_shared_area) {
-    // Piramitteki gibi yarım kutu kaymış eş kutular: temas alanı x'te [0, 0.5].
+    // Equal boxes shifted by half a box as in the pyramid: the contact area is [0, 0.5] in x.
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
     const HullContact contact =
         collide({box, test::no_rotation, {0.0f, 0.0f, 0.0f}}, {box, test::no_rotation, {0.5f, 1.0f, 0.0f}});
@@ -113,7 +113,8 @@ TEST_CASE(box_box_keeps_four_of_eight_points) {
         collide({box, test::no_rotation, {0.0f, 0.0f, 0.0f}},
                 {box, test::rotation_about({0.0f, 1.0f, 0.0f}, eighth_turn), {0.0f, 0.999f, 0.0f}});
     REQUIRE_EQ(contact.point_count, 4u);
-    // Ortak alan bir sekizgen. Karşılıklı köşeleri 1,08 m arayla durur, dört nokta bir köşede toplanmamalı.
+    // The shared area is an octagon. Its opposite corners are 1.08 m apart, the four points must not gather at one
+    // corner.
     const Vec3 first = contact.points[0].on_a;
     f32 spread = 0.0f;
     for (const HullContactPoint& point : contact.points) {
@@ -127,7 +128,7 @@ TEST_CASE(box_box_edges) {
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
     const f32 eighth_turn = 0.785398163f;
     const f32 half_diagonal = 0.70710678f;
-    // Alttakinin üst kenarı x, üsttekinin alt kenarı z boyunca.
+    // The upper edge of the lower one runs along x, the lower edge of the upper one along z.
     const Placed lower{box, test::rotation_about({1.0f, 0.0f, 0.0f}, eighth_turn), {0.0f, 0.0f, 0.0f}};
     const Placed upper{box, test::rotation_about({0.0f, 0.0f, 1.0f}, eighth_turn),
                        {0.1f, 2.0f * half_diagonal - 0.001f, 0.2f}};
@@ -148,20 +149,20 @@ TEST_CASE(box_box_separated) {
     const HullContact far_contact = collide(lower, {box, test::no_rotation, {0.0f, 1.021f, 0.0f}}, cache);
     REQUIRE_EQ(far_contact.point_count, 0u);
     REQUIRE_LE(std::abs(far_contact.separation - 0.021f), 1e-5f);
-    // İkinci hesap saklanan eksenden döner, sonuç aynıdır.
+    // The second computation returns from the stored axis, the result is the same.
     REQUIRE(cache.axis == SatAxis::face_a);
     const HullContact again = collide(lower, {box, test::no_rotation, {0.0f, 1.021f, 0.0f}}, cache);
     REQUIRE_EQ(again.point_count, 0u);
     REQUIRE_LE(std::abs(again.separation - far_contact.separation), 1e-6f);
-    // Saklanan eksen artık ayırmıyorsa temas yine bulunur.
+    // If the stored axis no longer separates, the contact is still found.
     REQUIRE_EQ(collide(lower, {box, test::no_rotation, {0.0f, 1.019f, 0.0f}}, cache).point_count, 4u);
 }
 
-// --- Kaba kuvvetle karşılaştırma ---
+// --- Comparison with brute force ---
 
 namespace {
 
-// Bütün hesap 64 bitte, sekizli kodla ortak hiçbir parçası yok.
+// All the math is in 64 bits, it shares nothing with the 8-wide code.
 struct Exact {
     f64 x;
     f64 y;
@@ -224,9 +225,9 @@ f64 nearest(const ExactBox& box, const Exact& axis) {
     return -farthest(box, {-axis.x, -axis.y, -axis.z});
 }
 
-// Yüz normalleri ve iki kenarın da gövdesinin o yöndeki ucu olduğu kenar çiftleri. Uç olmayan çiftler Minkowski
-// farkının yüzü değildir: iç içe gövdelerde sonucu değiştirmezler, ayrık gövdelerde ise motorun aramadığı,
-// köşeden köşeye bakan bir eksen verebilirler.
+// The face normals and the edge pairs where both edges are the extreme of their body in that direction. Pairs that are
+// not extreme are not faces of the Minkowski difference: for overlapping bodies they do not change the result, but for
+// separated bodies they can give an axis facing corner to corner that the engine does not search.
 f64 brute_force_separation(const ExactBox& a, const ExactBox& b) {
     f64 best = -1e30;
     for (const Exact& normal : a.normals) {
@@ -284,7 +285,7 @@ TEST_CASE(sat_matches_brute_force) {
         overlapping += separation < 0.0f ? 1u : 0u;
         by_edge += found.edge.separation > by_faces ? 1u : 0u;
     }
-    // Rastgele çiftler iki durumu da gerçekten denedi.
+    // The random pairs really tried both cases.
     REQUIRE_GT(overlapping, count / 10);
     REQUIRE_LT(overlapping, count);
     REQUIRE_GT(by_edge, count / 100);
@@ -311,9 +312,9 @@ TEST_CASE(contact_points_lie_on_both_boxes) {
             const HullContactPoint& point = contact.points[j];
             const Vec3 between = rotate(rotation, point.on_b) + position - point.on_a;
             REQUIRE_LE(std::abs(dot(contact.normal, between) - point.separation), 1e-4f);
-            // Seçilen eksen en sığ olandır, hiçbir nokta ondan derin değildir.
+            // The chosen axis is the shallowest one, no point is deeper than it.
             REQUIRE_GE(point.separation, contact.separation - 1e-4f);
-            // Noktalar kutuların dışına kırpma payından çok taşmaz.
+            // The points do not stick out of the boxes by much more than the clip margin.
             for (u32 face = 0; face < 6; ++face) {
                 REQUIRE_LE(dot(get_lane(b.normals, face), point.on_b) - b.offsets[face], 0.001f);
                 REQUIRE_LE(dot(get_lane(a.normals, face), point.on_a) - a.offsets[face], 0.001f);

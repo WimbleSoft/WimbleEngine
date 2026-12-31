@@ -52,7 +52,7 @@ TEST_CASE(ecs_access_conflicts_only_when_one_side_writes) {
     }
 }
 
-// Yazdığını bildiren sistem aynı veriyi ayrıca bildirmeden okuyabilmeli.
+// A system that declares it writes must be able to read the same data without declaring it separately.
 TEST_CASE(ecs_declared_write_allows_reading) {
     test::register_components();
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
@@ -75,7 +75,7 @@ TEST_CASE(ecs_declared_write_allows_reading) {
     REQUIRE_EQ(sum, 17);
 }
 
-// Kaynak maskesinin bütün bitleri: 32'den sonrası kayarsa ayrı kaynaklar çakışır.
+// All bits of the resource mask: if those after 32 were shifted wrongly, separate resources would conflict.
 TEST_CASE(ecs_all_64_resources_are_distinct) {
     World world;
     world.init();
@@ -93,7 +93,7 @@ TEST_CASE(ecs_all_64_resources_are_distinct) {
     }
 }
 
-// İki adla kaydedilen nesneyi yazan sistemler aynı anda çalışmamalı.
+// Systems that write an object registered under two names must not run at the same time.
 TEST_CASE(ecs_one_object_is_one_resource) {
     World world;
     world.init();
@@ -109,7 +109,7 @@ TEST_CASE(ecs_one_object_is_one_resource) {
 
 namespace {
 
-// Bilerek atomik değil: sıra korunmazsa okuyanlar ara değer görür.
+// Not atomic on purpose: if the order is not kept, readers see an intermediate value.
 struct Shared {
     u64 value = 0;
 };
@@ -166,7 +166,7 @@ TEST_CASE(ecs_systems_sharing_a_resource_keep_their_order) {
     }
 }
 
-// Sistemler birbirini bekler: sıraya dizilselerdi gözcü testi kapatırdı.
+// The systems wait for each other: if they were put in order the watchdog would end the test.
 TEST_CASE(ecs_systems_without_conflicts_run_together) {
     test::register_components();
     test::JobScope jobs(JobSystemDesc{.worker_count = 2});
@@ -205,7 +205,7 @@ TEST_CASE(ecs_schedule_without_systems_updates) {
     schedule.update();
     REQUIRE(world.is_alive(entity));
     REQUIRE_EQ(schedule.skipped_commands(), 0);
-    // Dünya yeniden değiştirilebilir olmalı.
+    // The world must be changeable again.
     world.destroy_entity(entity);
     REQUIRE_EQ(world.entities().alive_count(), 0);
 }
@@ -224,7 +224,7 @@ TEST_CASE(ecs_parallel_iteration_matches_the_serial_order) {
                 world.create_entity(Id{i}, Number{0});
             }
         }
-        world.create_entity(Id{9999}); // sorguya girmez
+        world.create_entity(Id{9999}); // not in the query
         const usize total = counted.entity_count();
         REQUIRE_EQ(total, 6000);
         std::vector<Entity> expected;
@@ -248,7 +248,7 @@ TEST_CASE(ecs_parallel_iteration_matches_the_serial_order) {
                             by_chunk[chunk.first + row] = chunk.entities[row];
                         }
                     });
-                // Sorgudan bağımsız paralel çağrı, chunk'lara numarayla erişir.
+                // A parallel call independent of the query, reaches chunks by number.
                 context.parallel_for(counted.chunk_count(), 1, [&](usize begin, usize end, Commands&) {
                     REQUIRE_EQ(end, begin + 1);
                     context.visit_chunk(counted, begin, [&](const ChunkView& chunk, Number* numbers, const Id* ids) {
@@ -317,21 +317,21 @@ TEST_CASE(ecs_system_times_do_not_count_waiting) {
             });
         });
         schedule.build();
-        // İki kez: süreler son güncellemenindir, toplanmaz.
+        // Twice: the times are of the last update, they do not add up.
         schedule.update();
         schedule.update();
         const SystemTimes times = schedule.times(busy);
-        // Toplam iş 2 + 4 + 8, en uzun zincir 2 + 1 + 1.
+        // The total work is 2 + 4 + 8, the longest chain 2 + 1 + 1.
         REQUIRE_GE(times.work_ns, 14 * ms);
         REQUIRE_GE(times.wall_ns, 4 * ms);
         if (workers == 1) {
-            // Bekleyen parçanın süresi de sayılsaydı toplam duvar süresini aşardı.
+            // If the time of a waiting part counted too, the total would exceed the wall time.
             REQUIRE_LE(times.work_ns, times.wall_ns);
         }
     }
 }
 
-// --- Süreci kapatması beklenen durumlar ---
+// --- Cases expected to end the process ---
 
 CHILD_CASE(child_ecs_structure_changes_in_a_system) {
     test::register_components();
@@ -433,7 +433,7 @@ CHILD_CASE(child_ecs_get_around_the_context) {
 
 namespace {
 
-// Kaynağı declare ile bildiren ve use ile kullanan sistem.
+// A system that declares the resource with declare and uses it with use.
 template <class Declare, class Use>
 void run_with_resource(const Declare& declare, const Use& use) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});

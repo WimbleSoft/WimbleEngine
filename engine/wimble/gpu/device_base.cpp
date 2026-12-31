@@ -65,7 +65,7 @@ void DeviceBase::destroy(PipelineHandle pipeline) {
 
 void DeviceBase::retire(ResourceKind kind, u32 index) {
     WIMBLE_ASSERT(retired_count_ < retired_capacity);
-    // Kare açık değilse frame_ gönderilmiş son karedir, kaynağı en geç o kullanmıştır.
+    // If no frame is open, frame_ is the last submitted frame and is the latest that could have used the resource.
     retired_[(retired_first_ + retired_count_) % retired_capacity] = {frame_, kind, index};
     ++retired_count_;
 }
@@ -155,7 +155,7 @@ void DeviceBase::store_timings(u64 finished, const u64* ticks, f64 ns_per_tick) 
         return;
     }
     const auto elapsed = [ticks, ns_per_tick](u32 first, u32 last) {
-        // Saat kısa süreliğine geri giderse sayı taşmasın.
+        // The number must not overflow if the clock briefly goes backwards.
         return ticks[last] > ticks[first]
                    ? static_cast<u64>(static_cast<f64>(ticks[last] - ticks[first]) * ns_per_tick)
                    : 0;

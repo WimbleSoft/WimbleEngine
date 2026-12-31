@@ -19,7 +19,7 @@ double median_of(std::vector<double> values) {
 
 } // namespace
 
-// Adım başına süre. Sistemlerin duvar ve iş süreleri aynı adımların ortancasıdır.
+// Time per step. The wall and work times of the systems are the medians of the same steps.
 WIMBLE_BENCHMARK(crowd_step,
                  {.count = 1'000}, {.count = 1'000, .workers = 8},
                  {.count = 1'000, .workers = 16}, {.count = 1'000, .workers = 32},

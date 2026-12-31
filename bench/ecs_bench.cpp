@@ -26,7 +26,7 @@ struct Velocity {
 
 using Kernel = void (*)(Position* positions, const Velocity* velocities, usize count, float dt);
 
-// pos += vel * dt. Elle vektörlü: yavaş bir çekirdek dolaşmanın payını gizlerdi.
+// pos += vel * dt. Vectorized by hand: a slow kernel would hide the share of the iteration.
 void integrate(Position* positions, const Velocity* velocities, usize count, float dt) {
     using namespace wimble::bench;
     const Float4 step = splat4(dt);
@@ -45,12 +45,13 @@ void integrate(Position* positions, const Velocity* velocities, usize count, flo
     }
 }
 
-// Adres çalışırken okunur: derleyici çekirdeği iki yere ayrı ayrı açamaz, ikisi de aynı makine kodunu çağırır.
+// The address is read at run time: the compiler cannot inline the kernel in two places separately, both call the same
+// machine code.
 Kernel volatile g_kernel = integrate;
 
 template <class Body>
 double time_calls(u64 repeats, const Body& body) {
-    // Önbellekte diğer ölçümün verisi var, ilk geçiş sayılmaz.
+    // The cache holds the other measurement's data, the first pass does not count.
     body();
     const u64 start = platform::now_ns();
     for (u64 i = 0; i < repeats; ++i) {
@@ -66,15 +67,15 @@ double median_of(std::vector<double> values) {
 
 } // namespace
 
-// Entity başına süre. Temel, aynı veriyi bileşen başına tek parça dizide tutar ve çekirdeği bir kez çağırır.
-// İkisi aynı çalıştırmada dönüşümlü ölçülür.
+// Time per entity. The baseline keeps the same data in one contiguous array per component and calls the kernel once.
+// The two are measured alternately in the same run.
 WIMBLE_BENCHMARK(ecs_iterate, {.count = 10'000}, {.count = 100'000}, {.count = 1'000'000}) {
     constexpr float dt = 1.0f / 60.0f;
     constexpr usize warmup = 10;
     constexpr usize sample_count = 300;
     constexpr double sample_ns = 5e5;
 
-    // Yalnızca çağıran thread'i diğer ölçümlerle aynı kurala göre bağlar.
+    // Pins only the calling thread, by the same rule as the other measurements.
     JobSystem system;
     system.init({.worker_count = 1});
     const usize count = state.count();
@@ -141,7 +142,8 @@ WIMBLE_BENCHMARK(ecs_iterate, {.count = 10'000}, {.count = 100'000}, {.count = 1
     state.set_worker_masks({system.worker_mask(0)});
 }
 
-// Aynı döngü çok çekirdekte. Düz dizi, ECS'in parçalarıyla aynı büyüklükte parçalara bölünür, ikisi dönüşümlü ölçülür.
+// The same loop on many cores. The flat array is split into parts of the same size as the ECS's, and the two are
+// measured alternately.
 WIMBLE_BENCHMARK(ecs_iterate_parallel, {.count = 100'000, .workers = 8}, {.count = 100'000, .workers = 16},
                  {.count = 100'000, .workers = 32}, {.count = 1'000'000, .workers = 8},
                  {.count = 1'000'000, .workers = 16}, {.count = 1'000'000, .workers = 32}) {
@@ -172,7 +174,7 @@ WIMBLE_BENCHMARK(ecs_iterate_parallel, {.count = 100'000, .workers = 8}, {.count
     const usize capacity = world.archetypes()[0]->capacity;
     const usize grain = std::max<usize>(1, moving.chunk_count() / (usize{4} * state.workers()));
 
-    // Motorun kendi yolu: her geçiş sorgudan başlar. Zamanlayıcının güncelleme maliyeti geçişlere bölünür.
+    // The engine's own path: every pass starts from the query. The scheduler's update cost is divided among the passes.
     u64 passes = 1;
     Schedule schedule;
     schedule.init(world, system);

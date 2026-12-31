@@ -11,15 +11,15 @@
 
 namespace crowd_bench {
 
-// nodes_cpp sürümünün ajanı. Konumu düğümün position'ıdır, başka yerde saklanmaz.
+// The agent of the nodes_cpp version. Its position is the node's position and is stored nowhere else.
 class CrowdAgent : public godot::Node3D {
     GDCLASS(CrowdAgent, godot::Node3D)
 
 public:
-    // grid ajandan uzun yaşamalı.
+    // grid must outlive the agent.
     void setup(const Grid& grid, u32 agent, f32 side);
 
-    // 2-7. adımlar.
+    // Steps 2-7.
     void _physics_process(double delta) override;
 
     [[nodiscard]] Vec2 ground_position() const;
@@ -38,12 +38,12 @@ private:
     u32 goal_count_ = 0;
 };
 
-// Adımın başında bütün ajanlardan önce konumları kopyalar ve ızgarayı kurar.
+// At the start of the step, before all agents, copies the positions and builds the grid.
 class CrowdNodes : public godot::Node {
     GDCLASS(CrowdNodes, godot::Node)
 
 public:
-    // Bir kez, sahneye eklenmeden önce.
+    // Once, before it is added to the scene.
     void setup(int64_t agent_count);
     bool write_state(const godot::String& path) const;
 
@@ -54,7 +54,7 @@ protected:
 
 private:
     Grid grid_;
-    std::vector<CrowdAgent*> agents_; // sıra ajan numarasıdır, sahibi sahne ağacı
+    std::vector<CrowdAgent*> agents_; // the order is the agent number, owned by the scene tree
     std::vector<Vec2> positions_;
 };
 

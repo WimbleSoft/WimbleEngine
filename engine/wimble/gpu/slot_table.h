@@ -6,7 +6,8 @@
 
 namespace wimble::gpu {
 
-// Sabit kapasiteli tutamaç tablosu. Yalnızca yerleri ve nesilleri tutar, kaynağın kendisi arka ucun dizilerindedir.
+// A handle table with fixed capacity. It keeps only places and generations, the resource itself is in the backend's
+// arrays.
 template <class H>
 class SlotTable {
 public:
@@ -25,7 +26,7 @@ public:
         return true;
     }
 
-    // Tablo doluysa geçersiz tutamaç.
+    // An invalid handle if the table is full.
     [[nodiscard]] H take() {
         if (free_count_ == 0) {
             return {};
@@ -34,7 +35,8 @@ public:
         return {index, generations_[index]};
     }
 
-    // Tutamaç hemen geçersiz olur, yer release'e kadar yeniden verilmez: uçuştaki kare indeksi hâlâ kullanabilir.
+    // The handle becomes invalid at once, the place is not given out again until release: a frame in flight can still
+    // use the index.
     void retire(H handle) {
         ++generations_[index_of(handle)];
     }

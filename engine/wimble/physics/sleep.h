@@ -7,37 +7,38 @@
 
 namespace wimble::physics {
 
-// Gövdenin art arda durgun geçirdiği adımlar, 255'te durur.
+// The steps the body has been still in a row, stops at 255.
 struct RestTimer {
-    u8 strict; // 0,05 m/s'nin altında
-    u8 loose; // 0,3 m/s'nin altında, yalnızca kalabalıktaki moloz için
+    u8 strict; // below 0.05 m/s
+    u8 loose; // below 0.3 m/s, only for debris in a crowd
 };
 
-// Uyuyan grubun gövdeleri bir halkadır, herhangi birinden hepsine varılır.
+// The bodies of a sleeping group form a ring, all can be reached from any of them.
 struct IslandLink {
     u32 next;
     u32 previous;
-    u32 island; // grubun numarası
+    u32 island; // number of the group
 };
 
-// Uyuyan grup. Boyu ayrı durur: uyanmak için yer bekleyen grubun halkası her adım dolaşılmaz.
+// A sleeping group. Its size is kept separately: the ring of a group waiting for space to wake is not walked every
+// step.
 struct SleepingIsland {
     u32 size;
-    u32 waiting; // yer beklerken isteği tutulan üyesi ya da no_index
+    u32 waiting; // the member whose request is held while it waits for space, or no_index
 };
 
-// Uyanık gövdelerin birbirine değenlerinden oluşan grupları. Öğeler, gövdelerin uyanıklar listesindeki yerleridir.
-// Grubun kökü en küçük öğesidir: hangi worker neyi önce birleştirirse birleştirsin sonuç aynıdır.
+// The groups of awake bodies that touch each other. The items are the places of the bodies in the awake list. The root
+// of a group is its smallest item: whichever worker joins what first, the result is the same.
 class IslandForest {
 public:
     void init(Arena& arena, u32 capacity);
 
     void reset(u32 i) { parents_[i].store(i, std::memory_order_relaxed); }
-    // Her thread'den, aynı anda.
+    // From any thread, at the same time.
     void join(u32 a, u32 b);
-    // Birleştirmeler bittikten sonra.
+    // After the joins are done.
     [[nodiscard]] u32 find(u32 i) const;
-    // Yalnızca i'yi alan worker'dan: sonraki find(i) tek okumadır.
+    // Only from the worker that takes i: a later find(i) is a single read.
     void set_root(u32 i, u32 root) { parents_[i].store(root, std::memory_order_relaxed); }
 
 private:
@@ -45,7 +46,7 @@ private:
 
     [[nodiscard]] u32 find_and_shorten(u32 i);
 
-    std::atomic<u32>* parents_ = nullptr; // kendinden küçük bir öğe ya da kökse kendisi
+    std::atomic<u32>* parents_ = nullptr; // an item smaller than itself, or itself if it is a root
 };
 
 } // namespace wimble::physics

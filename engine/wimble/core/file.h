@@ -4,7 +4,7 @@
 
 namespace wimble {
 
-// Var olan dosyanın üstüne yazar. Açılamazsa ya da hepsi yazılamazsa false.
+// Overwrites an existing file. False if it cannot be opened or not everything could be written.
 [[nodiscard]] bool write_file(const char* path, const void* data, usize bytes);
 
 } // namespace wimble

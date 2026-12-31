@@ -1,5 +1,5 @@
-﻿# Kalabalık ve hafif döngünün Unreal Engine karşılaştırması. Ne ölçtüğü: docs/unreal-karsilastirma.md
-# Önce tools/build.ps1 -Preset release çalışmış olmalı. Hiçbir şey indirmez, motor klasörünü değiştirmez.
+﻿# The Unreal Engine comparison of the crowd and the light loop. What it measures: docs/unreal-comparison.md
+# tools/build.ps1 -Preset release must have run first. Downloads nothing and does not change the engine folder.
 param(
     [string]$Engine = 'D:\Epic Games\UE_5.9',
     [int]$Rounds = 5,
@@ -23,13 +23,13 @@ function Get-Median($Values) {
     return ($v[[Math]::Floor(($v.Count - 1) / 2)] + $v[[Math]::Floor($v.Count / 2)]) / 2
 }
 
-# 1 ve 8 thread tek L3 grubunda kalır. wimble verilen maskenin içinde kendisi yerleşir, maskesiz 8 worker'ı iki gruba böler.
-# Unreal tarafında aynı işi PlaceThreads yapar, süreç maskesi onun worker'larını tutmaz.
+# 1 and 8 threads stay in a single L3 group. wimble places itself inside the given mask, without a mask it splits 8
+# workers over two groups. On the Unreal side PlaceThreads does the same, the process mask does not hold its workers.
 function Set-WimbleMask([int]$Threads) {
     [Diagnostics.Process]::GetCurrentProcess().ProcessorAffinity = [IntPtr]$(if ($Threads -le 8) { 0xFFFF } else { $allCores })
 }
 
-# Bir ölçüm: ad, program ve parametreleri.
+# One measurement: name, program and its parameters.
 function New-Case([string]$Name, [string]$Variant, [int]$Agents, [int]$Threads, [string[]]$Extra = @()) {
     [pscustomobject]@{ name = "$Name-$Agents-$Threads"; variant = $Variant; agents = $Agents; threads = $Threads; extra = $Extra
         ms = @(); ratio = @(); json = $null }
@@ -48,7 +48,7 @@ function Invoke-Case($Case, [int]$Round) {
         $exe = $unreal
         $list = @("-bench=$($Case.variant.Split('_')[0])", "-variant=$($Case.variant.Split('_')[1])", "-agents=$($Case.agents)",
             "-threads=$($Case.threads)", "-out=$base.json", '-nullrhi', '-nosound', '-unattended', '-nosplash') + $Case.extra
-        # Durum dosyası karşılaştırma için, hafif döngüde yok.
+        # The state file is for the comparison, the light loop has none.
         if ($Case.variant -like 'crowd_*') { $list += "-state=$base.bin" }
     }
     if ($Case.variant -eq 'wimble') { Set-WimbleMask $Case.threads }
@@ -56,10 +56,10 @@ function Invoke-Case($Case, [int]$Round) {
         $p = Start-Process -FilePath $exe -ArgumentList $list -PassThru -NoNewWindow -RedirectStandardOutput "$base.out.txt" -RedirectStandardError "$base.err.txt"
     } finally { Set-WimbleMask 32 }
     $null = $p.Handle
-    if (-not $p.WaitForExit(180000)) { $p.Kill(); throw "Zaman aşımı: $base" }
-    if ($p.ExitCode) { throw "Çıkış kodu $($p.ExitCode): $base" }
+    if (-not $p.WaitForExit(180000)) { $p.Kill(); throw "Timeout: $base" }
+    if ($p.ExitCode) { throw "Exit code $($p.ExitCode): $base" }
     $json = [IO.File]::ReadAllText("$base.json") | ConvertFrom-Json
-    if ($Case.variant -ne 'wimble' -and -not $json.shipping) { throw 'Yayın derlemesi değil.' }
+    if ($Case.variant -ne 'wimble' -and -not $json.shipping) { throw 'Not a shipping build.' }
     $median = Get-Median $json.step_ns
     $Case.ms += $median / 1e6
     if ($json.baseline_ns) { $Case.ratio += $median / (Get-Median $json.baseline_ns) }
@@ -67,14 +67,14 @@ function Invoke-Case($Case, [int]$Round) {
     $Case.json = $json
 }
 
-# wimble'ın hafif döngüsü ayrı bir programdır, bütün boyutları tek çalıştırmada ölçer. İki maskeyle iki kez çalışır.
+# wimble's light loop is a separate program and measures all sizes in one run. It runs twice, with two masks.
 function Invoke-WimbleLight([int]$Round) {
     foreach ($threads in 8, 32) {
         $file = Join-Path $runs "light-wimble-$threads-$Round.json"
         Wait-QuietCpu
         Set-WimbleMask $threads
         try { & $wimble --filter ecs_iterate --json $file | Out-Null } finally { Set-WimbleMask 32 }
-        if ($LASTEXITCODE) { throw 'wimble hafif döngü ölçümü başarısız.' }
+        if ($LASTEXITCODE) { throw 'The wimble light loop measurement failed.' }
         foreach ($result in ([IO.File]::ReadAllText($file) | ConvertFrom-Json).results) {
             $name = "light-wimble-$($result.count)-$($result.workers)"
             if (($result.workers -le 8) -ne ($threads -eq 8) -or -not (Test-Selected $name)) { continue }
@@ -103,7 +103,7 @@ foreach ($agents in 1000, 10000, 100000) {
         $cases += New-Case 'crowd-mass_tuned' 'crowd_mass' $agents $threads $tuned
     }
 }
-# 60 fps temposu: her karede uyanan worker'lar.
+# 60 fps pace: workers that wake every frame.
 foreach ($agents in 10000, 100000) {
     $cases += New-Case 'paced-wimble' 'wimble' $agents 32 ('--pace', '60')
     $cases += New-Case 'paced-mass' 'crowd_mass' $agents 32 '-pace=60'
@@ -119,7 +119,7 @@ foreach ($agents in 100000, 1000000) {
 $cases += New-Case 'light-actors' 'light_actors' 100000 1
 $cases += New-Case 'light-actors_batched' 'light_actors' 100000 1 '-batchticks'
 $cases = @($cases | Where-Object { Test-Selected $_.name })
-# Denetimin karşılaştıracağı wimble durumları, seçimde olmasalar da baştan üretilir.
+# The wimble states the check compares against are produced up front, even when they are not in the selection.
 foreach ($agents in $cases | Where-Object { $_.variant -like 'crowd_*' } | ForEach-Object { $_.agents } | Sort-Object -Unique) {
     Invoke-Case (New-Case 'reference' 'wimble' $agents 1) 0
 }
@@ -129,22 +129,22 @@ $busy = 0
 $loads = @()
 for ($round = 1; $round -le $Rounds; ++$round) {
     $loads += Measure-CpuLoad
-    # Turlar ters sırayla: yavaşlayan makine hep aynı sürümü cezalandırmasın.
+    # The rounds run in alternating order: a machine that slows down must not always punish the same version.
     $order = @($cases)
     if ($round % 2 -eq 0) { [Array]::Reverse($order) }
     $lightSelected = Test-Selected 'light-wimble-100000-1'
     if ($lightSelected -and $round % 2 -eq 0) { Invoke-WimbleLight $round }
     foreach ($case in $order) { Invoke-Case $case $round }
     if ($lightSelected -and $round % 2) { Invoke-WimbleLight $round }
-    Write-Host "Tur $round bitti, başındaki CPU yükü %$($loads[-1])."
+    Write-Host "Round $round done, CPU load at its start $($loads[-1])%."
 }
 $cases += @($light.Values)
 
-# Aynı simülasyon mu: 60. adımdaki durumlar wimble'ınkiyle karşılaştırılır.
+# Is it the same simulation: the states at step 60 are compared with wimble's.
 foreach ($case in $cases | Where-Object { $_.variant -like 'crowd_*' }) {
     $reference = "$runs\reference-$($case.agents)-1-0.bin"
     $check = & $wimble --crowd-compare $reference "$runs\$($case.name)-1.bin" | Out-String | ConvertFrom-Json
-    if (-not $check.valid -or $check.deviating_agents) { throw "$($case.name) aynı simülasyonu yapmıyor: $($check | ConvertTo-Json -Compress)" }
+    if (-not $check.valid -or $check.deviating_agents) { throw "$($case.name) does not run the same simulation: $($check | ConvertTo-Json -Compress)" }
 }
 
 $out = foreach ($case in $cases | Sort-Object name) {
@@ -160,7 +160,7 @@ $out = foreach ($case in $cases | Sort-Object name) {
     }
 }
 $results = Join-Path $work 'results.json'
-# Kısmi çalıştırma yalnızca ölçtüğü satırları değiştirir.
+# A partial run changes only the rows it measured.
 $measured = @($out)
 if ((Test-Path $results) -and $Only -ne '*') {
     $names = $measured | ForEach-Object { $_.name }
@@ -169,7 +169,7 @@ if ((Test-Path $results) -and $Only -ne '*') {
 }
 [IO.File]::WriteAllText($results, (@{ loads = $loads; busy_cases = $busy; results = $out } | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding $false))
 $measured | ForEach-Object {
-    [string]::Format($inv, '{0,-38} ortanca {1,9:n4} ms  en az {2,9:n4}  en çok {3,9:n4}  {4}', $_.name, $_.median_ms, $_.min_ms, $_.max_ms,
-        $(if ($_.flat_ratio) { 'düz diziye oran ' + ([double]$_.flat_ratio).ToString('n2', $inv) }))
+    [string]::Format($inv, '{0,-38} median {1,9:n4} ms  min {2,9:n4}  max {3,9:n4}  {4}', $_.name, $_.median_ms, $_.min_ms, $_.max_ms,
+        $(if ($_.flat_ratio) { 'ratio to the flat array ' + ([double]$_.flat_ratio).ToString('n2', $inv) }))
 }
-Write-Host "Sonuç: $results"
+Write-Host "Result: $results"

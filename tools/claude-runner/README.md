@@ -1,38 +1,38 @@
-# Claude iş çalıştırıcısı
+# Claude job runner
 
-Claude `.claude-runner\inbox` klasörüne iş dosyası bırakır, bu betik işleri sırayla `claude -p` ile çalıştırır.
+Claude drops job files into the `.claude-runner\inbox` folder, this script runs them in order with `claude -p`.
 
-## Kurulum
+## Installation
 
-Fatih bir kez kendi PowerShell penceresinde çalıştırır. Çalıştırıcı hemen başlar, sonra da her Windows oturumu açılışında arka planda kendiliğinden başlar.
+Fatih runs it once in his own PowerShell window. The runner starts at once, and then by itself in the background at every Windows logon.
 
 ```powershell
 & "C:\Projects\WimbleEngine\tools\claude-runner\Install-Runner.ps1"
 ```
 
-Anahtar `%LOCALAPPDATA%\WimbleEngine\claude-runner.key` dosyasında Windows kullanıcı şifrelemesiyle (DPAPI) saklanır. Başka bir Windows kullanıcısı açamaz, aynı kullanıcıyla çalışan programlar açabilir. Anahtarı değiştirmek için kurulumu yeniden çalıştır, kaldırmak için sonuna `-Remove` ekle.
+The key is stored in `%LOCALAPPDATA%\WimbleEngine\claude-runner.key` with Windows user encryption (DPAPI). Another Windows user cannot open it, programs that run as the same user can. Run the installation again to change the key, add `-Remove` at the end to uninstall.
 
-Arka planda başlayamazsa nedeni `.claude-runner\background-error.txt` dosyasına yazılır.
+If it cannot start in the background the reason is written to `.claude-runner\background-error.txt`.
 
-## Elle başlatma
+## Starting by hand
 
-`ANTHROPIC_API_KEY`'in tanımlı olduğu bir PowerShell penceresinde:
+In a PowerShell window where `ANTHROPIC_API_KEY` is defined:
 
 ```powershell
 & "C:\Projects\WimbleEngine\tools\claude-runner\Start-Runner.ps1"
 ```
 
-Betik başlarken `claude auth status` ile CLI'ın API anahtarını kullandığını doğrular. Masaüstü uygulamasının içinden başlatılırsa CLI abonelik oturumunu kullanır, bu yüzden betik orada çalışmayı reddeder.
+At startup the script checks with `claude auth status` that the CLI uses the API key. If it is started from inside the desktop app the CLI uses the subscription login, so the script refuses to run there.
 
-Elle başlatılınca pencere açık kaldığı sürece çalışır, Ctrl+C ile durur. `-TotalBudgetUsd` son 31 günün toplam sınırını (varsayılan 200), `-MaxJobBudgetUsd` tek işin sınırını (varsayılan 10) değiştirir.
+When started by hand it runs as long as the window stays open, Ctrl+C stops it. `-TotalBudgetUsd` changes the total limit of the last 31 days (200 by default), `-MaxJobBudgetUsd` the limit of a single job (10 by default).
 
-## İş dosyası
+## Job file
 
-`.claude-runner\inbox\<kimlik>.json`, UTF-8. Kimlik küçük harf, rakam ve tireden oluşur, bir kez kullanılır. İşler ada göre sıralanır.
+`.claude-runner\inbox\<id>.json`, UTF-8. The id consists of lowercase letters, digits and hyphens and is used once. Jobs are ordered by name.
 
 ```json
 {
-  "prompt": "Yapılacak iş",
+  "prompt": "The work to do",
   "maxBudgetUsd": 1.5,
   "mode": "read",
   "model": "sonnet",
@@ -40,41 +40,41 @@ Elle başlatılınca pencere açık kaldığı sürece çalışır, Ctrl+C ile d
 }
 ```
 
-| Alan | Açıklama |
+| Field | Description |
 |---|---|
-| `prompt` | Zorunlu. |
-| `maxBudgetUsd` | Zorunlu. |
-| `mode` | `read` (varsayılan) yalnızca okur. `edit` depodaki dosyaları da değiştirir. İkisi de kabuk komutu çalıştıramaz. |
-| `model` | İsteğe bağlı. |
-| `effort` | İsteğe bağlı: `low`, `medium`, `high`, `xhigh`, `max`. Yazılmazsa modelin varsayılanı geçerli, bu modele göre değişir. |
-| `ultracode` | İsteğe bağlı, `true` ise iş alt ajan ve Workflow kullanır. `effort` yazılmazsa `max` olur. |
-| `timeoutMinutes` | İsteğe bağlı, varsayılan 60. |
+| `prompt` | Required. |
+| `maxBudgetUsd` | Required. |
+| `mode` | `read` (default) only reads. `edit` also changes files in the repository. Neither can run shell commands. |
+| `model` | Optional. |
+| `effort` | Optional: `low`, `medium`, `high`, `xhigh`, `max`. If it is left out the model's default applies, which differs by model. |
+| `ultracode` | Optional, if `true` the job uses subagents and Workflow. If `effort` is left out it becomes `max`. |
+| `timeoutMinutes` | Optional, 60 by default. |
 
-Başka alan içeren iş reddedilir.
+A job with any other field is rejected.
 
 ### UltraCode
 
-Fatih 27 Aralık 2026'da işlerin alt ajan açmasına, max efora ve UltraCode'a izin verdi.
+On 27 December 2026 Fatih allowed jobs to open subagents, max effort and UltraCode.
 
-- Alt ajanlar da işin sınırları içinde kalır: kabuk açamazlar, `read` işinde dosya değiştiremezler, harcamaları `maxBudgetUsd`'den düşer.
-- Bir Workflow'da aynı anda en çok 3 ajan çalışır. Tek tek açılan ajanlarda bu yalnızca talimat, CLI zorlamaz. Ajanlar kendi alt ajanlarını açamaz.
-- Worktree kapalı, bütün ajanlar aynı klasörde çalışır. Aynı anda düzenleyen ajanlara ayrı dosyalar ver.
-- Bütçe dolunca CLI çalışan ajanları durdurur. İş yarım kalır, o ana kadarki dosya değişiklikleri kalır. Yolda olan istekler yüzünden sınır birkaç dolar aşılabilir.
-- 1. aşamadaki 26 inceleme ajanı API fiyatıyla ajan başına ortalama 8 $ tuttu (1-18 $). Tek ajan bir işin 10 $'lık sınırını doldurabilir. Ajan sayısını ve her birinin kapsamını iş metninde sınırla.
-- Uzun sürer, `timeoutMinutes` değerini yüksek tut. Süre dolarsa sonuç kaybolur ve harcama tam bütçe sayılır.
+- Subagents stay within the limits of the job too: they cannot open a shell, cannot change files in a `read` job, and their spending is taken from `maxBudgetUsd`.
+- At most 3 agents run at the same time in a Workflow. For agents opened one by one this is only an instruction, the CLI does not enforce it. Agents cannot open their own subagents.
+- Worktrees are off, all agents work in the same folder. Give agents that edit at the same time separate files.
+- When the budget runs out the CLI stops the running agents. The job is left unfinished, and the file changes made until then stay. Because of requests on their way the limit can be exceeded by a few dollars.
+- The 26 review agents in stage 1 came to an average of 8 $ per agent at API prices (1-18 $). A single agent can fill a job's 10 $ limit. Limit the number of agents and the scope of each one in the job text.
+- It takes long, keep `timeoutMinutes` high. If the time runs out the result is lost and the spending counts as the full budget.
 
-## Sonuç
+## Result
 
-- `.claude-runner\results\<kimlik>.json`: `state` (`done`, `failed`, `rejected`), `result`, `costUsd`, `error`. UltraCode işinde `result` yalnızca son yanıttır, öncekiler `earlierResults` içinde.
-- `.claude-runner\status.json`: çalıştırıcının durumu. En geç 30 saniyede bir yenilenir; `updatedAt` eskiyse çalıştırıcı kapanmıştır.
+- `.claude-runner\results\<id>.json`: `state` (`done`, `failed`, `rejected`), `result`, `costUsd`, `error`. In an UltraCode job `result` is only the last answer, the earlier ones are in `earlierResults`.
+- `.claude-runner\status.json`: the state of the runner. It is renewed at least every 30 seconds; if `updatedAt` is old the runner has closed.
 
-`costUsd` CLI'ın tahminidir ve bütçe sınırı az miktarda aşılabilir. Gerçek harcama Console'da görünür. Maliyeti okunamayan ya da çöken iş ve yarım kalan UltraCode işi, toplam sınırdan en az tam bütçesiyle düşülür.
+`costUsd` is the CLI's estimate, and the budget limit can be exceeded by a small amount. The actual spending is shown in the Console. A job whose cost cannot be read, one that crashed and an unfinished UltraCode job are taken from the total limit with at least their full budget.
 
-31 günlük harcama `.claude-runner\spend.json` dosyasında tutulur. Anahtar kuyruğa, sonuçlara ya da depoya yazılmaz.
+The spending of 31 days is kept in `.claude-runner\spend.json`. The key is not written to the queue, the results or the repository.
 
 ## Test
 
-Sahte bir CLI kullanır, API'ye bağlanmaz:
+Uses a fake CLI, does not connect to the API:
 
 ```powershell
 & "C:\Projects\WimbleEngine\tools\claude-runner\Test-Runner.ps1"

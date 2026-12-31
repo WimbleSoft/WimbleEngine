@@ -16,7 +16,7 @@ using viewer::PhysicsScene;
 
 namespace {
 
-// Yavaş derlemelerde S1'in dokuzda biri: iki sütun, iki sıra. Örnekleri yine birden çok worker yazar.
+// In slow builds one ninth of S1: two columns, two rows. The instances are still written by more than one worker.
 constexpr u32 pyramids = test::slow_divisor == 1 ? PhysicsScene::pyramid_count : 4;
 constexpr u32 pyramid_boxes = pyramids * PhysicsScene::boxes_per_pyramid;
 
@@ -29,7 +29,7 @@ void record_scene(gpu::CommandList& list, PhysicsScene& scene, gpu::TextureHandl
     (void)scene.record(list, target);
 }
 
-// Sahneyi çizer ve ekran kartına giden örneklerden birini okur.
+// Draws the scene and reads one of the instances that go to the graphics card.
 BoxInstance draw_and_read(gpu::Device& device, PhysicsScene& scene, gpu::TextureHandle target, u32 box) {
     const gpu::BufferHandle readback =
         device.create_buffer({.bytes = sizeof(BoxInstance), .memory = gpu::BufferMemory::readback});
@@ -67,11 +67,12 @@ Image draw_physics(gpu::Api api, u32 adapter) {
 void require_same_on_both_apis(u32 adapter) {
     const Image dx12 = draw_physics(gpu::Api::dx12, adapter);
     const Image vulkan = draw_physics(gpu::Api::vulkan, adapter);
-    // Üstte gökyüzü, ortada piramitler, altta zemin: iki boş görüntü de aynı olurdu.
+    // Sky at the top, pyramids in the middle, ground at the bottom: two empty images would be the same too.
     constexpr gpu::Color sky = PhysicsScene::sky_color;
     REQUIRE(test::is_near(dx12.at(320, 0), test::srgb_byte(sky.r), test::srgb_byte(sky.g), test::srgb_byte(sky.b), 1));
     REQUIRE_GT(test::largest_difference(dx12.at(320, 0), dx12.at(320, 350)), 20);
-    // İki sütunlu sahnede görüntünün tam ortası piramitlerin arasına düşer, o zaman sağ öndekinin bir kutusuna bakılır.
+    // In the scene with two columns the exact middle of the image falls between the pyramids, then a box of the one at
+    // the front right is looked at.
     constexpr u32 box_x = test::slow_divisor == 1 ? 320 : 344;
     constexpr u32 box_y = test::slow_divisor == 1 ? 180 : 186;
     REQUIRE_GT(test::largest_difference(dx12.at(box_x, box_y), dx12.at(320, 350)), 20);
@@ -94,7 +95,7 @@ TEST_CASE(colliding_boxes_glow) {
         }
         return best;
     };
-    // Yavaş derlemelerde atılan kutular beklenmez, son piramidin tepesindeki kutu altındakilere vurur.
+    // In slow builds the thrown boxes are not waited for, the box at the top of the last pyramid hits the ones below.
     constexpr bool waits_for_throw = test::slow_divisor == 1;
     (void)scene.advance(waits_for_throw ? PhysicsScene::throw_step : 10, 1.0f);
     REQUIRE_EQ(draw_and_read(*device, scene, target, 0).color >> 24, 0u);
@@ -118,7 +119,7 @@ TEST_CASE(colliding_boxes_glow) {
 TEST_CASE(interpolation_takes_the_short_way) {
     const f32 half_angle = 0.4f;
     physics::BodyState from{{100'000.0, 2.0, 3.0}, {0.0f, 0.0f, 0.0f, 1.0f}, {}, {}};
-    // Z çevresinde 0,8 radyan, işareti ters quaternion ile.
+    // 0.8 radians around Z, with a quaternion of opposite sign.
     physics::BodyState to{{100'001.0, 4.0, 3.0}, {0.0f, 0.0f, -std::sin(half_angle), -std::cos(half_angle)}, {}, {}};
     const viewer::BodyPlace middle = viewer::interpolate(from, to, 0.5f);
     REQUIRE_EQ(middle.position.x, 100'000.5);
@@ -147,7 +148,7 @@ TEST_CASE(interpolation_is_between_steps) {
         REQUIRE(scene.init(*device));
         REQUIRE(scene.resize(size, size));
         (void)scene.advance(1, 1.0f);
-        // Tepedeki kutu yukarı fırlar ve döner, ona kimse değmez.
+        // The box at the top shoots up and turns, nobody touches it.
         scene.world().set_velocity(top, {6.0f, 6.0f, 0.0f}, {0.0f, 0.0f, 3.0f});
         (void)scene.advance(1, 0.25f);
         const physics::BodyState before = scene.world().previous_state(top);
@@ -156,7 +157,7 @@ TEST_CASE(interpolation_is_between_steps) {
 
         f32 last_turn = -1.0f;
         for (const f32 alpha : {0.0f, 0.25f, 0.75f, 1.0f}) {
-            // Adım atmadan yalnızca oran değişir.
+            // Only the ratio changes, without taking a step.
             (void)scene.advance(0, alpha);
             const BoxInstance drawn = draw_and_read(*device, scene, target, top_box);
             const viewer::Camera camera = scene.camera();
@@ -165,7 +166,7 @@ TEST_CASE(interpolation_is_between_steps) {
             const f64 part = static_cast<f64>(alpha);
             REQUIRE_LE(std::abs(x - (before.position.x + (after.position.x - before.position.x) * part)), 1e-4);
             REQUIRE_LE(std::abs(y - (before.position.y + (after.position.y - before.position.y) * part)), 1e-4);
-            // Dönüşün sinüsü de sırayla büyür.
+            // The sine of the rotation grows in order too.
             REQUIRE_GT(drawn.rows[1][0], last_turn);
             last_turn = drawn.rows[1][0];
             REQUIRE_EQ(drawn.half_size[0], 0.5f);
@@ -188,7 +189,7 @@ TEST_CASE(physics_scene_is_drawn_by_the_second_adapter) {
 
 TEST_CASE(physics_scene_frames_do_not_touch_the_heap) {
     constexpr u32 size = 64;
-    // Hızlı derlemede ölçülen kareler, yandan gelen kutuların doğduğu adımı da içerir.
+    // In a fast build the measured frames include the step in which the boxes coming from the side are created.
     constexpr u32 warmup_frames = test::slow_divisor == 1 ? PhysicsScene::throw_step - 10 : 10;
     constexpr u32 measured_frames = test::slow_divisor == 1 ? 20 : 10;
     for (const gpu::Api api : test::gpu_apis) {
@@ -215,7 +216,7 @@ TEST_CASE(physics_scene_frames_do_not_touch_the_heap) {
 }
 
 TEST_CASE(physics_camera_sees_every_pyramid) {
-    // S1'in kapladığı kutu: altı sütun 12 m, altı sıra 3 m arayla.
+    // The box S1 covers: six columns 12 m apart, six rows 3 m apart.
     for (const f32 aspect : {21.0f / 9.0f, 16.0f / 9.0f, 4.0f / 3.0f, 1.0f, 0.5f}) {
         for (f64 time = 0.0; time < 14'400.0; time += 450.0) {
             const viewer::Camera camera = viewer::physics_camera(time, aspect);

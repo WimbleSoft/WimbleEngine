@@ -1,6 +1,6 @@
 #include "process_mask.h"
 
-// Ayrı dosyada, çünkü windows.h makroları godot-cpp başlıklarıyla çakışıyor.
+// In its own file, because the windows.h macros clash with the godot-cpp headers.
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif

@@ -6,9 +6,9 @@ namespace wimble::physics {
 
 namespace {
 
-constexpr f32 own_cosine = 0.9961947f; // 5 derece
+constexpr f32 own_cosine = 0.9961947f; // 5 degrees
 constexpr f32 folded_cosine = -0.999f;
-constexpr f32 beyond_sine = 0.05f; // yaklaşık 3 derece
+constexpr f32 beyond_sine = 0.05f; // about 3 degrees
 
 } // namespace
 
@@ -40,8 +40,9 @@ NormalUse check_normal(const TriangleView& triangle, const Vec3& normal) {
     if (cosine > own_cosine) {
         return NormalUse::own;
     }
-    // Normal yönündeki uç köşe ve orada buluşan iki kenar. Normalin düzlemdeki payı iki kenarın dışarı bakan
-    // yönlerine ayrılır, payı büyük olan kenar temasın kenarıdır.
+    // The extreme corner in the direction of the normal and the two edges that meet there. The normal's part in the
+    // plane is split into the outward directions of the two edges, the edge with the larger share is the edge of the
+    // contact.
     u32 corner = 0;
     f32 farthest = 0.0f;
     for (u32 k = 1; k < 3; ++k) {

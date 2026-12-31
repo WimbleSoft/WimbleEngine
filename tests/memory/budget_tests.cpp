@@ -52,7 +52,7 @@ TEST_CASE(budget_is_returned_when_the_system_refuses) {
     const usize bytes = platform::reserve_granularity;
     u8* const base = static_cast<u8*>(platform::vm_reserve(bytes));
     REQUIRE(base != nullptr);
-    // Ayrılmış aralığın sonunu aşan commit'i Windows reddeder.
+    // Windows rejects a commit past the end of the reserved range.
     const u64 calls = platform::vm_commit_call_count();
     REQUIRE(!memory_commit(MemoryTag::tests, base + bytes - page, 2 * page));
     REQUIRE_EQ(platform::vm_commit_call_count() - calls, 1);
@@ -71,7 +71,7 @@ TEST_CASE(budget_gives_memory_back_to_the_system) {
     REQUIRE(memory_commit(MemoryTag::tests, base, page));
     REQUIRE_EQ(base[0], 0);
     memory_release(MemoryTag::tests, base, page, page);
-    // Bırakılmış aralık commit edilemez.
+    // A released range cannot be committed.
     REQUIRE(!platform::vm_commit(base, page));
 }
 
@@ -82,9 +82,9 @@ TEST_CASE(budget_limit_holds_across_threads) {
     u8* const base = static_cast<u8*>(platform::vm_reserve(thread_count * page));
     REQUIRE(base != nullptr);
 
-    // Her turda 8 thread 7 sayfa için yarışır: tam biri reddedilmeli.
+    // In each round 8 threads race for 7 pages: exactly one must be refused.
     bool taken[thread_count] = {};
-    std::barrier gate(thread_count); // dönerek beklemek yüklü makinede saniyeler sürüyor
+    std::barrier gate(thread_count); // waiting by spinning takes seconds on a loaded machine
     std::vector<std::thread> threads;
     for (u32 t = 0; t < thread_count; ++t) {
         threads.emplace_back([&, t] {
@@ -100,7 +100,7 @@ TEST_CASE(budget_limit_holds_across_threads) {
                             memory_decommit(MemoryTag::tests, base + i * page, page);
                         }
                     }
-                    set_memory_budget(MemoryTag::tests, limit); // en yüksek değeri sıfırlar
+                    set_memory_budget(MemoryTag::tests, limit); // resets the peak value
                     test::progress();
                 }
             }

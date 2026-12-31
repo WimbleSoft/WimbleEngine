@@ -52,7 +52,7 @@ void require_near(const Mat3& a, const Mat3& b, f32 tolerance) {
     require_near(a.cz, b.cz, tolerance);
 }
 
-// Ölçümün kendisi yuvarlama eklemesin diye 64 bitte.
+// In 64 bits so that the measurement itself adds no rounding.
 f64 exact_dot(const Vec3& a, const Vec3& b) {
     return static_cast<f64>(a.x) * b.x + static_cast<f64>(a.y) * b.y + static_cast<f64>(a.z) * b.z;
 }
@@ -61,7 +61,7 @@ constexpr Mat3 identity{{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0
 
 } // namespace
 
-// --- Vektör ---
+// --- Vector ---
 
 TEST_CASE(vec3_basic_operations) {
     const Vec3 a{1.0f, 2.0f, 3.0f};
@@ -85,7 +85,7 @@ TEST_CASE(dvec3_keeps_small_offsets_far_away) {
 
 namespace {
 
-// Küçük tamsayılarda FMA'lı ve FMA'sız sonuç aynıdır.
+// With small integers the results with and without FMA are the same.
 template <class W>
 void require_wide_matches_scalar() {
     std::mt19937 random(2);
@@ -135,7 +135,7 @@ TEST_CASE(vec3_wide_matches_scalar) {
     require_wide_matches_scalar<f32x8_ref>();
 }
 
-// --- Trigonometri ---
+// --- Trigonometry ---
 
 TEST_CASE(sin_cos_accuracy) {
     constexpr i32 steps = 100'000;
@@ -176,7 +176,7 @@ TEST_CASE(atan2_approx_accuracy) {
 // --- Quaternion ---
 
 TEST_CASE(quat_rotates_and_composes) {
-    // z çevresinde 90 derece: x, y olur.
+    // 90 degrees around z: x becomes y.
     const Quat quarter_z{0.0f, 0.0f, half_sqrt2, half_sqrt2};
     require_near(rotate(quarter_z, {1.0f, 0.0f, 0.0f}), {0.0f, 1.0f, 0.0f}, 1e-6f);
 
@@ -195,14 +195,14 @@ TEST_CASE(quat_integrate_stays_unit) {
     std::mt19937 random(4);
     Quat q{0.0f, 0.0f, 0.0f, 1.0f};
     for (int i = 0; i < 10'000; ++i) {
-        // Adım başına 45 dereceye kadar.
+        // Up to 45 degrees per step.
         q = integrate(q, random_vec3(random) * 100.0f, 1.0f / 240.0f);
         REQUIRE_LE(std::abs(length(q) - 1.0f), 1e-5f);
     }
 }
 
 TEST_CASE(quat_integrate_turns_about_world_axes) {
-    // Önce x çevresinde 90 derece dönmüş cisim, bir saniyede dünyanın y ekseni çevresinde 90 derece döner.
+    // A body first turned 90 degrees around x turns 90 degrees around the world's y axis in one second.
     const Quat start{half_sqrt2, 0.0f, 0.0f, half_sqrt2};
     const Quat quarter_y{0.0f, half_sqrt2, 0.0f, half_sqrt2};
     Quat q = start;
@@ -213,7 +213,7 @@ TEST_CASE(quat_integrate_turns_about_world_axes) {
     require_near(rotate(q, v), rotate(quarter_y, rotate(start, v)), 1e-4f);
 }
 
-// --- Matris ---
+// --- Matrix ---
 
 TEST_CASE(mat3_multiplies_and_transposes) {
     const Mat3 a{{1.0f, 2.0f, 3.0f}, {4.0f, 5.0f, 6.0f}, {7.0f, 8.0f, 10.0f}};
@@ -235,7 +235,7 @@ TEST_CASE(mat3_from_quat_is_orthonormal) {
         REQUIRE_LE(std::abs(exact_dot(m.cx, m.cy)), 1e-6);
         REQUIRE_LE(std::abs(exact_dot(m.cy, m.cz)), 1e-6);
         REQUIRE_LE(std::abs(exact_dot(m.cz, m.cx)), 1e-6);
-        // Sağ elli ve quaternion ile aynı yöne döner.
+        // Right-handed, and turns in the same direction as the quaternion.
         require_near(cross(m.cx, m.cy), m.cz, 2e-6f);
         const Vec3 v = random_vec3(random);
         require_near(m * v, rotate(q, v), 2e-6f);
@@ -246,13 +246,13 @@ TEST_CASE(mat3_inverse_symmetric_inverts) {
     const Mat3 m{{4.0f, 1.0f, -2.0f}, {1.0f, 5.0f, 0.5f}, {-2.0f, 0.5f, 6.0f}};
     require_near(inverse_symmetric(m) * m, identity, 1e-6f);
 
-    // Dönmüş ince çubuk: asal eylemsizlikler 1 ve 0,001.
+    // A rotated thin rod: the principal inertias are 1 and 0.001.
     std::mt19937 random(6);
     for (int i = 0; i < 1000; ++i) {
         const Mat3 turn = mat3_from_quat(random_rotation(random));
         const Mat3 diagonal{{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 0.001f}};
         const Mat3 rod = turn * diagonal * transpose(turn);
-        // 32 bitlik girdi ve sonucun yuvarlaması 1000 kat büyür.
+        // The rounding of the 32-bit input and result grows 1000 times.
         require_near(inverse_symmetric(rod) * rod, identity, 2e-3f);
     }
 }

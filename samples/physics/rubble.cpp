@@ -14,7 +14,7 @@ namespace samples::physics {
 
 namespace {
 
-// xorshift: aynı sahne her derleyicide aynı sayılarla kurulsun.
+// xorshift: the same scene must be built with the same numbers on every compiler.
 class Random {
 public:
     explicit Random(u32 seed) : state_(seed) {}
@@ -56,7 +56,7 @@ const Hull* cook_stone(Arena& arena, Random& random, u32 vertex_count, const Vec
         const ArenaMark mark = arena.mark();
         const Hull* hull = cook_hull(arena, points, vertex_count);
         WIMBLE_CHECK(hull != nullptr || arena.used() == mark.offset, "failed cook left memory behind");
-        // Noktalar bir yana toplanınca taş yassı çıkar.
+        // When the points gather on one side the stone comes out flat.
         if (hull != nullptr && hull->vertex_count >= 8 && hull->inner_radius > min_roundness * hull->radius) {
             Vec3* const kept = arena.alloc_array<Vec3>(vertex_count);
             WIMBLE_CHECK(kept != nullptr, "no room for the rubble");
@@ -73,7 +73,7 @@ const Hull* cook_stone(Arena& arena, Random& random, u32 vertex_count, const Vec
 } // namespace
 
 RubbleGeometry cook_rubble(Arena& arena) {
-    // Dolu arenada taş aramak bitmezdi.
+    // In a full arena the search for stones would never end.
     const ArenaMark start = arena.mark();
     WIMBLE_CHECK(arena.alloc(stone_kinds * (sizeof(Hull) + 20 * sizeof(Vec3) + 64) + 4096) != nullptr, "no room for the rubble");
     arena.rewind(start);
@@ -127,7 +127,7 @@ void build_rubble(World& world, const RubbleGeometry& geometry, u32 count, const
 }
 
 void drop_stones(const BodySink& world, const RubbleGeometry& geometry, u32 count, bool on_valley) {
-    const f64 lowest = on_valley ? 0.8 : 0.5; // çanağın kenarı katın köşesinde 0,2 m yüksek
+    const f64 lowest = on_valley ? 0.8 : 0.5; // the edge of the bowl is 0.2 m high at the corner of the layer
 
     ShapeDesc shape;
     shape.density = 2000.0f;
@@ -136,7 +136,7 @@ void drop_stones(const BodySink& world, const RubbleGeometry& geometry, u32 coun
     body.shape_count = 1;
     body.debris = true;
     Random random(4);
-    constexpr f64 spacing = 0.72; // en büyük iki taş birbirine değmez
+    constexpr f64 spacing = 0.72; // the two largest stones do not touch each other
     for (u32 i = 0; i < count; ++i) {
         shape.hull = geometry.stones[i % stone_kinds];
         const Vec3 axis = random_direction(random);
@@ -153,8 +153,8 @@ WorldDesc rubble_world() {
     desc.max_bodies = 2048;
     desc.max_awake = 2048;
     desc.max_shapes = 2048;
-    desc.max_pairs = 65536; // küre elemesi yokken en çok 55.600 çift ölçüldü
-    desc.max_manifolds = 16384; // durulunca 5.900 yüzey değiyor, çözücü de en çok bu kadarını alır
+    desc.max_pairs = 65536; // at most 55,600 pairs were measured without the sphere test
+    desc.max_manifolds = 16384; // once settled 5,900 surfaces touch, and the solver takes at most this many
     desc.max_joints = 8;
     desc.allow_sleep = false;
     return desc;

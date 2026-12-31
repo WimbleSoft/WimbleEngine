@@ -10,7 +10,7 @@
 
 namespace wimble::physics {
 
-// Uygulanmayı bekleyenlerin üst sınırı, aşılması WIMBLE_CHECK.
+// The upper limit of those waiting to be applied, exceeding it is a WIMBLE_CHECK.
 inline constexpr u32 max_requests = 16384;
 
 enum class RequestKind : u8 { force, impulse_at, set_velocity, wake, move };
@@ -26,8 +26,8 @@ struct alignas(64) RequestSlot {
 };
 static_assert(sizeof(RequestSlot) == 64);
 
-// Yazarlar aynı anda çalışabilir; collect ve release adımındır. Yarım parça adıma hiç görünmez: parça, yazarı bitince
-// tek seferde yayımlanır.
+// Writers can run at the same time; collect and release belong to the step. The step never sees half a part: a part is
+// published in one go when its writer is done.
 class RequestQueue {
 public:
     static constexpr u32 none = 0xFFFF;
@@ -37,8 +37,8 @@ public:
     [[nodiscard]] u32 take();
     void publish(u32 first, u32 last);
 
-    // Yayımlanmış parçaları alır, (stream, key) sırasıyla dizer ve sayısını döner. Aynı anahtarlılar yayımlanma
-    // sırasında kalır.
+    // Takes the published parts, lays them out in (stream, key) order and returns their count. Those with the same key
+    // stay in the order they were published.
     [[nodiscard]] u32 collect();
     template <class F>
     void for_each(u32 part, const F& visit) const {
@@ -48,7 +48,7 @@ public:
             index = slots_[index].next.load(std::memory_order_relaxed);
         } while (index != none && !slots_[index].starts_part);
     }
-    // collect'in aldıklarını boşa çıkarır.
+    // Frees what collect took.
     void release();
 
     [[nodiscard]] RequestSlot& slot(u32 index) { return slots_[index]; }
@@ -57,31 +57,31 @@ private:
     [[nodiscard]] bool goes_before(u32 a, u32 b) const;
 
     RequestSlot* slots_ = nullptr;
-    u16* parts_ = nullptr; // ilk yuvaları
+    u16* parts_ = nullptr; // their first slots
     u16* scratch_ = nullptr;
     u32 first_taken_ = none;
     u32 last_taken_ = none;
-    // Alt 32 bit ilk boş yuva, üst 32 bit her değişimde artan etiket (ABA'ya karşı).
+    // The low 32 bits are the first empty slot, the high 32 bits a tag that grows with every change (against ABA).
     alignas(64) std::atomic<u64> free_{none};
     alignas(64) std::atomic<u32> published_{none};
 };
 
-// World::requests verir, istekler nesne yok olunca kuyruğa girer. Tek thread'indir. Uygulandığı anda gövdesi ölmüş olan
-// istek atlanır.
+// Given by World::requests, the requests enter the queue when the object is destroyed. It belongs to one thread. A
+// request whose body is dead when it is applied is skipped.
 class RequestWriter {
 public:
     ~RequestWriter();
     RequestWriter(const RequestWriter&) = delete;
     RequestWriter& operator=(const RequestWriter&) = delete;
 
-    // Ağırlık merkezine, bir adım boyunca, N. Yalnızca hareketli gövdeyi etkiler; o adımda askıdaysa ya da uyanmaya yer
-    // yoksa kaybolur. Aynı adımın set_velocity'sinden sonra eklenir.
+    // On the center of mass, for one step, N. Affects only a moving body; lost if it is suspended in that step or there
+    // is no space to wake it. Added after the set_velocity of the same step.
     void force(BodyId body, Vec3 value);
-    // N s, point dünyada. Yalnızca hareketli gövdeyi etkiler.
+    // N s, point is in the world. Affects only a moving body.
     void impulse_at(BodyId body, Vec3 impulse, DVec3 point);
     void set_velocity(BodyId body, Vec3 linear, Vec3 angular);
     void wake(BodyId body);
-    // Kökü oraya koyar, hızı kalır. Çizim eski yeriyle arasını tamamlamaz.
+    // Puts the origin there, the velocity stays. Drawing does not interpolate from its old place.
     void move(BodyId body, DVec3 position, Quat rotation);
 
 private:

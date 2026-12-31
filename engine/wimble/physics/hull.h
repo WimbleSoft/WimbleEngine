@@ -6,44 +6,45 @@
 
 namespace wimble::physics {
 
-// Dışbükey gövdenin çalışma biçimi. En çok 32 köşe, buna göre en çok 60 yüz ve 90 kenar.
+// The working form of a convex hull. At most 32 corners, and so at most 60 faces and 90 edges.
 //
-// Dizilerin sonu sekizliye doldurulur: boş köşe yuvası var olan bir köşenin kopyası, boş yüzün normali sıfır ve
-// uzaklığı çok büyük, boş kenarın her değeri sıfırdır. Böylece sekizli döngüler boş yuvayı ayrıca elemez.
+// The ends of the arrays are filled up to a multiple of eight: an empty corner slot is a copy of an existing corner,
+// the normal of an empty face is zero and its distance very large, every value of an empty edge is zero. So the 8-wide
+// loops do not have to reject empty slots separately.
 //
-// k. kenar, 2k ve 2k + 1 yarım kenarlarıdır. Yüzlerin yarım kenarları dışarıdan bakınca saatin tersine dizilir.
+// Edge k is the half-edges 2k and 2k + 1. The half-edges of a face go counterclockwise when seen from outside.
 struct alignas(64) Hull {
     static constexpr u32 vertex_capacity = 32;
     static constexpr u32 face_capacity = 64;
     static constexpr u32 edge_capacity = 96;
 
     Vec3 bounds_center;
-    f32 radius; // gövde kökünden en uzak köşeye
+    f32 radius; // from the body's origin to the farthest corner
     Vec3 bounds_extent;
-    f32 inner_radius; // ağırlık merkezinden en yakın yüze
+    f32 inner_radius; // from the center of mass to the nearest face
     u32 vertex_count;
     u32 face_count;
     u32 edge_count;
     f32 volume;
-    Vec3 center; // ağırlık merkezi
-    Mat3 inertia; // birim yoğunlukla, ağırlık merkezine göre
-    f32 bounds_radius; // bounds_center'dan en uzak köşeye
+    Vec3 center; // center of mass
+    Mat3 inertia; // with unit density, relative to the center of mass
+    f32 bounds_radius; // from bounds_center to the farthest corner
 
     alignas(64) f32 vertices[3][vertex_capacity];
     f32 normals[3][face_capacity];
-    f32 offsets[face_capacity]; // yüzün içindeki nokta için dot(normal, nokta) == offset
+    f32 offsets[face_capacity]; // dot(normal, point) == offset for a point on the face
     f32 edge_points[3][edge_capacity];
-    f32 edge_directions[3][edge_capacity]; // birim, 2k yarım kenarının yönünde
-    f32 edge_left[3][edge_capacity]; // 2k'nın yüzünün normali
-    f32 edge_right[3][edge_capacity]; // 2k + 1'in yüzünün normali
+    f32 edge_directions[3][edge_capacity]; // unit, in the direction of half-edge 2k
+    f32 edge_left[3][edge_capacity]; // the normal of the face of 2k
+    f32 edge_right[3][edge_capacity]; // the normal of the face of 2k + 1
     f32 edge_lengths[edge_capacity];
 
     u8 half_edge_origin[2 * edge_capacity];
     u8 half_edge_next[2 * edge_capacity];
-    u8 face_edge[face_capacity]; // yüzün bir yarım kenarı
+    u8 face_edge[face_capacity]; // one half-edge of the face
 };
 
-// Boş yüz yuvasının uzaklığı.
+// The distance of an empty face slot.
 inline constexpr f32 unused_face_offset = 1e30f;
 
 template <usize N>
@@ -56,7 +57,7 @@ void set_lane(f32 (&values)[3][N], u32 index, const Vec3& value) {
     values[1][index] = value.y;
     values[2][index] = value.z;
 }
-// first sekizin katı olmalı.
+// first must be a multiple of eight.
 template <usize N>
 [[nodiscard]] Vec3W<f32x8> load_lanes(const f32 (&values)[3][N], u32 first) {
     return {load_aligned<f32x8>(values[0] + first), load_aligned<f32x8>(values[1] + first),
@@ -69,21 +70,23 @@ void store_lanes(f32 (&values)[3][N], u32 first, const Vec3W<f32x8>& value) {
     store(values[2] + first, value.z);
 }
 
-// Köşeleri yazılmış gövdeye yüzleri sırayla ekler ve kenarları onlardan kurar. Boş yuvaları doldurmaz.
+// Adds the faces in order to a hull whose corners are written, and builds the edges from them. Does not fill the empty
+// slots.
 class HullFaceBuilder {
 public:
     explicit HullFaceBuilder(Hull& hull);
-    // loop, dışarıdan bakınca saatin tersine köşe numaraları. Her kenar iki yüzde, ters yönlerde geçmeli.
+    // loop is corner numbers, counterclockwise when seen from outside. Every edge must appear in two faces, in opposite
+    // directions.
     void add(const u8* loop, u32 count, const Vec3& normal, f32 offset);
 
 private:
     static constexpr u8 no_edge = 0xFF;
 
     Hull& hull_;
-    u8 edge_between_[Hull::vertex_capacity][Hull::vertex_capacity]; // iki köşe arasındaki yarım kenar
+    u8 edge_between_[Hull::vertex_capacity][Hull::vertex_capacity]; // the half-edge between two corners
 };
 
-// Boyutları burada denetlemez, bozuk gövdeyi World::create_body durdurur.
+// Does not check the sizes here, World::create_body stops a broken hull.
 [[nodiscard]] Hull make_box(Vec3 half_extents);
 
 } // namespace wimble::physics

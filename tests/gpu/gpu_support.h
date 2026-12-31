@@ -8,10 +8,10 @@
 
 namespace wimble::test {
 
-// Bütün GPU testleri bu listede döner.
+// All GPU tests loop over this list.
 inline constexpr gpu::Api gpu_apis[] = {gpu::Api::dx12, gpu::Api::vulkan};
 
-// Test boyunca açık bir aygıt. Çıkışta doğrulama katmanının sustuğunu da denetler.
+// A device open for the whole test. On exit it also checks that the validation layer stayed silent.
 class GpuScope {
 public:
     explicit GpuScope(const gpu::DeviceDesc& desc) {
@@ -38,7 +38,8 @@ private:
     gpu::DeviceOwner owner_;
 };
 
-// Makinede ikinci kart varsa iki API'nin de onu açtığını adından denetler. Yoksa testin atlandığını yazar.
+// If the machine has a second card, checks by its name that both APIs open it. If not, prints that the test was
+// skipped.
 [[nodiscard]] bool has_second_adapter();
 
 struct Pixel {
@@ -51,12 +52,12 @@ struct Pixel {
 struct Image {
     u32 width;
     u32 height;
-    std::vector<Pixel> pixels; // üst satır önce
+    std::vector<Pixel> pixels; // top row first
 
     [[nodiscard]] Pixel at(u32 x, u32 y) const { return pixels[usize{y} * width + x]; }
 };
 
-// test_pulled.vs.hlsl'in köşesi.
+// The vertex of test_pulled.vs.hlsl.
 struct TestVertex {
     f32 position[3];
     f32 color[3];
@@ -64,14 +65,14 @@ struct TestVertex {
 
 [[nodiscard]] gpu::TextureHandle create_color_target(gpu::Device& device, u32 width, u32 height,
                                                      gpu::Color clear_color = {});
-// Kendi karesinde GPU belleğine kopyalar ve shader_read kullanımında bırakır.
+// Copies to GPU memory in its own frame and leaves it in shader_read use.
 [[nodiscard]] gpu::BufferHandle create_filled_buffer(gpu::Device& device, const void* data, usize bytes);
 
-// copy_source kullanımındaki hedefi boş bir buffer'a kopyalar. Kare bitince read_image ile okunur.
+// Copies a target in copy_source use to an empty buffer. When the frame is done it is read with read_image.
 void copy_image(gpu::CommandList& list, gpu::BufferHandle readback, gpu::TextureHandle target);
 [[nodiscard]] Image read_image(gpu::Device& device, gpu::BufferHandle readback, u32 width, u32 height);
 
-// record hedefi color_target kullanımında bırakır, dönüşte hedef copy_source'tadır.
+// record leaves the target in color_target use, on return the target is in copy_source.
 template <class Record>
 [[nodiscard]] Image capture(gpu::Device& device, gpu::TextureHandle target, u32 width, u32 height,
                             const Record& record) {
@@ -91,12 +92,12 @@ template <class Record>
     return image;
 }
 
-// Doğrusal değerin sRGB baytı.
+// The sRGB byte of a linear value.
 [[nodiscard]] int srgb_byte(f64 linear);
 [[nodiscard]] bool is_near(Pixel pixel, int r, int g, int b, int tolerance);
-// Kanal farklarının en büyüğü.
+// The largest of the channel differences.
 [[nodiscard]] int largest_difference(Pixel a, Pixel b);
-// Sözleşme: piksellerin en az %99,9'unda kanal farkı en çok 2.
+// The contract: in at least 99.9% of the pixels the channel difference is at most 2.
 void require_similar(const Image& a, const Image& b);
 
 } // namespace wimble::test

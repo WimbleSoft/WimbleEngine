@@ -20,7 +20,7 @@ namespace wimble {
 class Schedule;
 class SystemContext;
 
-// Bir sistemin dokunduğu her şey. Yazma okumayı da kapsar.
+// Everything a system touches. Write includes read.
 class SystemAccess {
 public:
     template <class... Ts>
@@ -51,7 +51,7 @@ public:
     }
     [[nodiscard]] bool can_write_resource(u32 index) const { return ((resource_writes_ >> index) & 1) != 0; }
 
-    // İkisi de okuyorsa çakışma yoktur.
+    // There is no conflict if both read.
     [[nodiscard]] bool conflicts_with(const SystemAccess& other) const {
         return writes_.intersects(other.writes_) || writes_.intersects(other.reads_) ||
                reads_.intersects(other.writes_) ||
@@ -71,8 +71,8 @@ struct SystemId {
 };
 
 struct SystemTimes {
-    u64 wall_ns; // baştan sona, beklerken çalıştırılan başka sistemlerin işleri dahil
-    u64 work_ns; // gövdenin ve parçaların toplamı, beklemeler hariç
+    u64 wall_ns; // from start to end, including the jobs of other systems run while waiting
+    u64 work_ns; // total of the body and the parts, waits excluded
 };
 
 namespace detail {
@@ -92,14 +92,14 @@ struct alignas(64) SystemRecord {
 
 } // namespace detail
 
-// Sistem gövdesinin dünyaya tek kapısı, yalnızca gövde çalışırken geçerlidir. Denetimli derlemede bildirilmemiş
-// erişimi yakalar. Dolaşma ve okuma çağrıları parçaların içinden de yapılabilir.
+// The system body's only door to the world, valid only while the body runs. A checked build catches undeclared access.
+// Iteration and read calls can also be made from inside the parts.
 class SystemContext {
 public:
     SystemContext(const SystemContext&) = delete;
     SystemContext& operator=(const SystemContext&) = delete;
 
-    // --- Çağıran thread'de dolaşma ---
+    // --- Iterating on the calling thread ---
 
     // function(const ChunkView&, Ts*...)
     template <class... Terms, class F>
@@ -113,7 +113,7 @@ public:
         check_access(query);
         detail::visit_rows(typename Query<Terms...>::Data{}, *query.state_, 0, detail::all_chunks, function);
     }
-    // Sorgunun index. chunk'ı, for_each_chunk ile aynı imza. index < query.chunk_count().
+    // Chunk index of the query, the same signature as for_each_chunk. index < query.chunk_count().
     template <class... Terms, class F>
     void visit_chunk(const Query<Terms...>& query, usize index, const F& function) const {
         check_access(query);
@@ -121,11 +121,11 @@ public:
         detail::visit_chunks(typename Query<Terms...>::Data{}, *query.state_, index, index + 1, function);
     }
 
-    // --- Paralel ---
+    // --- Parallel ---
 
-    // Parçalar [k * grain, min((k + 1) * grain, count)) aralıklarıdır ve hepsi bitince dönülür.
-    // function(usize begin, usize end, Commands&). Bir parçanın içinden de çağrılabilir, o zaman verilen yazıcı
-    // kapalıdır. Sistemin içinde JobSystem::parallel_for yerine bu kullanılır, yoksa süreler eksik kalır.
+    // The parts are the ranges [k * grain, min((k + 1) * grain, count)), and it returns when all are done.
+    // function(usize begin, usize end, Commands&). It can also be called from inside a part, then the given writer is
+    // closed. Inside a system this is used instead of JobSystem::parallel_for, otherwise the times come out short.
     template <class F>
     void parallel_for(usize count, usize grain, const F& function) {
         run_parts(
@@ -135,7 +135,7 @@ public:
             },
             &function);
     }
-    // function(const ChunkView&, Ts*..., Commands&). grain chunk sayısıdır.
+    // function(const ChunkView&, Ts*..., Commands&). grain is a chunk count.
     template <class... Terms, class F>
     void parallel_for_each_chunk(const Query<Terms...>& query, usize grain, const F& function) {
         check_access(query);
@@ -147,7 +147,7 @@ public:
                                  });
         });
     }
-    // function(Entity, Ts&..., Commands&). grain yine chunk sayısıdır.
+    // function(Entity, Ts&..., Commands&). grain is a chunk count again.
     template <class... Terms, class F>
     void parallel_for_each(const Query<Terms...>& query, usize grain, const F& function) {
         check_access(query);
@@ -160,9 +160,9 @@ public:
         });
     }
 
-    // --- Tek erişim ---
+    // --- Single access ---
 
-    // get<const T> okuma, get<T> yazma sayılır.
+    // get<const T> counts as a read, get<T> as a write.
     template <class T>
     [[nodiscard]] T& get(Entity entity) const {
         check_component<T>();
@@ -183,8 +183,8 @@ public:
         return *resource.object;
     }
 
-    // Gövdenin kendi yazıcısı. Komutları, önceki paralel çağrınınkilerden sonra ve sonrakininkilerden önce uygulanır.
-    // Parçaların içinde kapalıdır.
+    // The body's own writer. Its commands are applied after those of the previous parallel call and before those of the
+    // next. Closed inside the parts.
     [[nodiscard]] Commands& commands();
 
 private:
@@ -197,7 +197,7 @@ private:
 
     void run_parts(usize count, usize grain, PartFunction function, const void* body);
 
-    // Her dolaşma buradan geçer: sorgu bu dünyanın mı, bileşenleri bildirilmiş mi.
+    // Every iteration goes through here: does the query belong to this world, are its components declared.
     template <class... Terms>
     void check_access(const Query<Terms...>& query) const {
         world_->check_query(query);
@@ -230,13 +230,13 @@ private:
 
 struct ScheduleDesc {
     u32 max_systems = 256;
-    // Worker başına baştan commit edilir. Hangi worker'ın kaç komut kaydedeceği kareden kareye değişir, bir karenin
-    // bütün komutları buraya sığarsa çalışırken hiç commit yapılmaz.
+    // Committed up front per worker. Which worker records how many commands changes from frame to frame; if all
+    // commands of a frame fit here, nothing is ever committed while running.
     usize command_commit = 64 * kib;
 };
 
-// Bir kez kurulur: init, add_system çağrıları, build, sonra istenen sayıda update. Çakışan sistemler eklenme
-// sırasını korur, çakışmayanlar aynı anda çalışabilir. Dünya ve iş sistemi bundan uzun yaşamalı.
+// Set up once: init, add_system calls, build, then any number of updates. Conflicting systems keep the order they were
+// added in, the others can run at the same time. The world and the job system must outlive it.
 class Schedule {
 public:
     Schedule() = default;
@@ -246,7 +246,7 @@ public:
 
     void init(World& world, JobSystem& jobs, const ScheduleDesc& desc = {});
 
-    // body(SystemContext&). Kopyalanarak saklanır, yıkıcısı çağrılmaz. name geçerli kalmalı.
+    // body(SystemContext&). Stored by copy, its destructor is not called. name must stay valid.
     template <class F>
     SystemId add_system(const char* name, const SystemAccess& access, const F& body) {
         static_assert(std::is_trivially_destructible_v<F>, "system bodies are never destroyed");
@@ -259,10 +259,10 @@ public:
 
     void build();
 
-    // İş sisteminin bir worker'ından. Bütün sistemleri çalıştırır, sonra kaydedilen komutları sırayla uygular.
+    // From a worker of the job system. Runs all systems, then applies the recorded commands in order.
     void update();
 
-    // Aşağıdakiler son update'e aittir.
+    // The ones below are about the last update.
     [[nodiscard]] SystemTimes times(SystemId system) const;
     [[nodiscard]] u64 skipped_commands() const { return skipped_commands_; }
 
@@ -280,7 +280,7 @@ private:
     TaskGraph graph_;
     detail::SystemRecord* systems_ = nullptr;
     detail::WorkerCommands* workers_ = nullptr;
-    usize command_commit_ = 0; // worker başına başlangıç boyu
+    usize command_commit_ = 0; // starting size per worker
     u32 worker_count_ = 0;
     u32 system_count_ = 0;
     u32 max_systems_ = 0;

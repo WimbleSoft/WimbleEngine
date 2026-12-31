@@ -11,8 +11,8 @@ namespace wimble::physics {
 
 namespace {
 
-constexpr f64 touch_distance = 1e-6; // süpürme bu kadar kala durur
-constexpr f64 seam_slack = 1e-6; // karonun kenarı ve hücre aralıkları
+constexpr f64 touch_distance = 1e-6; // a sweep stops this far before
+constexpr f64 seam_slack = 1e-6; // the tile's border and the cell ranges
 
 struct Frame {
     DVec3 origin;
@@ -63,7 +63,7 @@ void set_bounds(Caster& caster) {
     caster.upper = upper + around;
 }
 
-// Şeklin eksenlerinde aynı cisim. Kullanılmayan noktalar kopyalanmaz.
+// The same body in the axes of the shape. Unused points are not copied.
 void move_into(const Frame& frame, const Caster& caster, Caster& local) {
     local.start = turn_in(frame, caster.start - frame.origin);
     local.direction = turn_in(frame, caster.direction);
@@ -82,7 +82,7 @@ bool is_ray(const Caster& caster) {
     return caster.point_count == 1 && caster.radius == 0.0;
 }
 
-// --- İki nokta kümesinin uzaklığı ---
+// --- Distance of two point sets ---
 
 struct Points {
     const DVec3* points;
@@ -103,7 +103,7 @@ u32 farthest(const DVec3* points, u32 count, const DVec3& direction) {
 }
 
 struct SimplexCorner {
-    DVec3 between; // hedefin noktasından cisminkine
+    DVec3 between; // from the target's point to the body's
     DVec3 on_target;
     u32 from_caster;
     u32 from_target;
@@ -113,7 +113,7 @@ DVec3 blend(const DVec3 (&corners)[3], const f64 (&weights)[3]) {
     return corners[0] * weights[0] + corners[1] * weights[1] + corners[2] * weights[2];
 }
 
-// Üçgenin köke en yakın noktasının ağırlıkları.
+// The weights of the triangle's point closest to the origin.
 void nearest_weights(const DVec3 (&p)[3], f64 (&weights)[3]) {
     const auto put = [&weights](f64 a, f64 b, f64 c) {
         weights[0] = a;
@@ -165,13 +165,14 @@ struct Simplex {
     u32 count;
 };
 
-// Köke en yakın noktayı verir ve ona katılmayan köşeleri atar. Kök içerideyse sıfır döner.
+// Gives the point closest to the origin and drops the corners that have no part in it. Returns zero if the origin is
+// inside.
 DVec3 reduce(Simplex& simplex) {
     if (simplex.count == 1) {
         simplex.weights[0] = 1.0;
         return simplex.corners[0].between;
     }
-    // İki köşede üçüncüsü ilkinin kopyasıdır, ağırlığı ona eklenir.
+    // With two corners the third is a copy of the first, its weight is added to it.
     static constexpr u32 faces[4][4] = {{0, 1, 2, 3}, {0, 1, 3, 2}, {0, 2, 3, 1}, {1, 2, 3, 0}};
     const u32 face_count = simplex.count == 4 ? 4u : 1u;
     DVec3 best{};
@@ -188,7 +189,8 @@ DVec3 reduce(Simplex& simplex) {
             const DVec3 across = simplex.corners[f[3]].between - p[0];
             const f64 inside = dot(normal, across);
             const f64 origin = -dot(normal, p[0]);
-            // Yassı dörtyüzlünün içi yoktur, bütün yüzlerine bakılır: içi varmış gibi görünse uzaktaki cisim değerdi.
+            // A flat tetrahedron has no inside, all of its faces are checked: if it seemed to have one, a distant body
+            // would hit.
             const bool is_flat = inside * inside <= 1e-20 * dot(normal, normal) * dot(across, across);
             if (!is_flat && inside * origin > 0.0) {
                 continue;
@@ -226,12 +228,12 @@ DVec3 reduce(Simplex& simplex) {
 }
 
 struct Separation {
-    f64 distance; // gerçek uzaklığı aşmaz, değiyorsa 0
-    DVec3 normal; // hedeften cisme
+    f64 distance; // does not exceed the true distance, 0 if touching
+    DVec3 normal; // from the target to the body
     DVec3 on_target;
 };
 
-// GJK. shift, cismin noktalarının kaydığı yer.
+// GJK. shift is where the body's points have moved to.
 Separation separate(const Caster& caster, const DVec3& shift, const Points& target) {
     Simplex simplex{};
     const auto corner = [&](u32 from_caster, u32 from_target) -> SimplexCorner {
@@ -269,7 +271,7 @@ Separation separate(const Caster& caster, const DVec3& shift, const Points& targ
         }
         simplex.corners[simplex.count++] = next;
         between = reduce(simplex);
-        // Yuvarlama yüzünden artık yaklaşmıyor.
+        // It no longer gets closer because of rounding.
         if (dot(between, between) >= square) {
             return result;
         }
@@ -277,8 +279,8 @@ Separation separate(const Caster& caster, const DVec3& shift, const Points& targ
     return result;
 }
 
-// Ayıran düzlem yol boyunca geçerlidir: cisim ona varana kadar değemez, sonra yeniden bakılır. Gerçek değmeyi hiç
-// geçmez. Her şey hedefin eksenlerinde.
+// The separating plane is valid along the path: the body cannot touch before it reaches the plane, then it is checked
+// again. It never goes past the true touch. Everything is in the target's axes.
 bool cast_points(const Caster& caster, const Points& target, f64 target_radius, f64 limit, SurfaceHit& hit) {
     f64 radius = caster.radius + target_radius;
     f64 distance = 0.0;
@@ -295,7 +297,7 @@ bool cast_points(const Caster& caster, const Points& target, f64 target_radius, 
             }
             const f64 left = apart.distance - target_radius;
             if (left <= touch_distance) {
-                return false; // merkez zaten içeride, temas çözücüsünün işi
+                return false; // the center is already inside, a job for the contact solver
             }
             radius = target_radius + 0.5 * left;
             gap = 0.5 * left;
@@ -307,7 +309,7 @@ bool cast_points(const Caster& caster, const Points& target, f64 target_radius, 
         if (gap <= touch_distance) {
             break;
         }
-        // Tam değme noktasına gidilse normal bulunamazdı.
+        // If it went to the exact point of touching the normal could not be found.
         distance += (gap - 0.5 * touch_distance) / closing;
         if (distance > limit) {
             return false;
@@ -319,9 +321,9 @@ bool cast_points(const Caster& caster, const Points& target, f64 target_radius, 
     return true;
 }
 
-// --- Işın ---
+// --- Ray ---
 
-// İçeride başlayan ışın.
+// A ray that starts inside.
 bool hit_at_start(const Caster& ray, SurfaceHit& hit) {
     hit.distance = 0.0;
     hit.position = ray.start;
@@ -331,7 +333,8 @@ bool hit_at_start(const Caster& ray, SurfaceHit& hit) {
 
 bool ray_sphere(const Caster& ray, const DVec3& center, f64 radius, f64 limit, SurfaceHit& hit) {
     const DVec3 from = ray.start - center;
-    // Merkeze en yakın yerden ölçülür: uzaktan gelen ışında kareler farkı milimetreyi yutardı.
+    // Measured from the place closest to the center: for a ray from far away the difference of squares would swallow
+    // the millimeter.
     const f64 closest = -dot(from, ray.direction);
     const DVec3 past = from + ray.direction * closest;
     const f64 inside = radius * radius - dot(past, past);
@@ -422,9 +425,10 @@ bool ray_hull(const Caster& ray, const Hull& hull, f64 limit, SurfaceHit& hit) {
     return true;
 }
 
-// --- Üçgen ---
+// --- Triangle ---
 
-// Kenar değerleri iki komşu üçgende birbirinin tam tersidir: ortak kenara gelen ışın aradan geçemez.
+// The edge values are the exact opposites of each other in two neighboring triangles: a ray that hits the shared edge
+// cannot slip between them.
 bool ray_triangle(const Caster& ray, const DVec3 (&corners)[3], const DVec3& normal, f64 speed, f64 limit,
                   SurfaceHit& hit) {
     const DVec3 p[3] = {corners[0] - ray.start, corners[1] - ray.start, corners[2] - ray.start};
@@ -459,7 +463,8 @@ bool cast_triangle(const Caster& caster, const Vec3 (&source)[3], f64 limit, Sur
     return cast_points(caster, {corners, 3}, 0.0, limit, hit);
 }
 
-// Aynı uzaklıkta küçük numaralı üçgen kalır: ağacın gezilme sırası ışınların gruplanmasına bağlı olabilir.
+// At the same distance the triangle with the smaller number stays: the order the tree is walked in can depend on how
+// the rays are grouped.
 void keep_nearer(const SurfaceHit& found, u32 triangle, bool& any, SurfaceHit& hit) {
     if (!any || found.distance < hit.distance || (found.distance == hit.distance && triangle < hit.triangle)) {
         hit = found;
@@ -483,9 +488,9 @@ bool cast_mesh(const Caster& caster, const TriangleMesh& mesh, f64 limit, Surfac
     return any;
 }
 
-// --- Arazi ---
+// --- Terrain ---
 
-// [begin, end]'i, start + direction * t'nin lower ile upper arasında kaldığı kısma indirir. Kalmıyorsa false.
+// Reduces [begin, end] to the part where start + direction * t stays between lower and upper. False if nothing is left.
 bool clip(f64 start, f64 direction, f64 lower, f64 upper, f64& begin, f64& end) {
     if (std::abs(direction) < 1e-12) {
         return start >= lower && start <= upper && begin <= end;
@@ -503,7 +508,7 @@ struct Span {
     f64 lower;
     f64 upper;
 };
-// begin ile end arasında cismin bir eksende kapladığı yer.
+// The space the body takes on one axis between begin and end.
 Span span_between(f64 start, f64 direction, f64 lower, f64 upper, f64 begin, f64 end) {
     const f64 a = start + direction * begin;
     const f64 b = start + direction * end;
@@ -524,12 +529,14 @@ void cell_corners(const Terrain& terrain, i32 x, i32 z, bool second, Vec3 (&corn
     corners[2] = second ? corner(x + 1, z) : corner(x + 1, z + 1);
 }
 
-// Karonun kenarındaki yüzey: komşunun hücreleri de denenir, iki karonun arasında yuvarlama kadar aralık kalmasın.
+// The surface at the tile's border: the neighbor's cells are tried too, so no gap the size of the rounding is left
+// between two tiles.
 bool is_on_tile(const DVec3& p) {
     return p.x >= -seam_slack && p.x <= tile_size + seam_slack && p.z >= -seam_slack && p.z <= tile_size + seam_slack;
 }
 
-// Yolun uzun olduğu eksende sütun sütun. Bir sütunda yalnızca o sıradaki yüksekliğe uyan hücrelere bakılır.
+// Column by column on the axis where the path is long. In a column only the cells that match the height at that moment
+// are looked at.
 bool cast_terrain(const Caster& caster, const Terrain& terrain, f64 limit, SurfaceHit& hit) {
     const DVec3& o = caster.start;
     const DVec3& d = caster.direction;

@@ -20,7 +20,7 @@ u64 mask_for(const platform::CpuTopology& topology, const platform::CacheGroup& 
     return mask;
 }
 
-// Worker'ların hepsinin sığdığı en büyük L3'lü grup, yoksa group_count.
+// The group with the largest L3 that all workers fit in, group_count if there is none.
 u32 find_single_group(const platform::CpuTopology& topology, u32 worker_count) {
     u32 best = topology.group_count;
     for (u32 i = 0; i < topology.group_count; ++i) {
@@ -62,7 +62,7 @@ void place_workers(const platform::CpuTopology& topology, u32 worker_count, Work
         ++members[group];
         placements[i].group = group;
     }
-    // Maske gruptaki son sayıya bağlı, bu yüzden dağıtım bitince hesaplanır.
+    // The mask depends on the final count in the group, so it is computed after the distribution is done.
     for (u32 i = 0; i < worker_count; ++i) {
         const u32 group = placements[i].group;
         placements[i].mask = mask_for(topology, topology.groups[group], members[group]);

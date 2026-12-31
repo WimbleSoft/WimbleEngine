@@ -24,7 +24,7 @@ bool same_bits(f32 a, f32 b) {
     return std::bit_cast<u32>(a) == std::bit_cast<u32>(b);
 }
 
-// Bütün ajanlar, matrisler de dahil.
+// All agents, including the matrices.
 void require_same(crowd::Simulation& simulation, const ReferenceCrowd& reference, u32 step) {
     World& world = simulation.world();
     const auto agents = world.query<const crowd::AgentId, const crowd::Position, const crowd::Velocity,
@@ -76,13 +76,14 @@ TEST_CASE(crowd_matches_the_reference) {
             goals += agent.goal_count;
         }
     }
-    // Karşılaştırma hedefe varmayı da kapsamalı.
+    // The comparison must also cover reaching a goal.
     REQUIRE_GT(goals, 0);
 }
 
-// Başlangıç konumlarında görülmeyen yerler: alanın kenarı, hücre sınırları, üst üste ajanlar, tek hücreye yığılma.
+// Places not seen in the starting positions: the edge of the area, cell borders, agents on top of each other, everyone
+// in a single cell.
 TEST_CASE(crowd_matches_the_reference_from_extreme_positions) {
-    constexpr u32 count = 800; // kenar 40 m, 20 hücre
+    constexpr u32 count = 800; // the side is 40 m, 20 cells
     const auto spread = [](u32 agent, f32 side) -> crowd::Position {
         const f32 a = static_cast<f32>(agent % 21) * 2.0f;
         const f32 b = static_cast<f32>(agent % 13) * 2.0f;
@@ -127,8 +128,8 @@ TEST_CASE(crowd_matches_the_reference_from_extreme_positions) {
     }
 }
 
-// Ajan hedefinin üstünde durur: istenen hız, itme ve hız sıfırdır. İlk durakta matris başlangıçtakidir, ikincisinde
-// iki sürüm de öncekini korumalı.
+// The agent stands on its goal: the desired velocity, the push and the velocity are zero. At the first stop the matrix
+// is the initial one, at the second both versions must keep the previous one.
 TEST_CASE(crowd_matches_the_reference_at_rest) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 2});
     crowd::Simulation simulation;
@@ -156,7 +157,8 @@ TEST_CASE(crowd_matches_the_reference_at_rest) {
     }
 }
 
-// Hızı eşiğin hemen altında ve üstünde: dönme yalnızca üstünde değişir. İlk adım hızı 13/15'ine indirir.
+// With its speed just below and just above the threshold: the rotation changes only above. The first step brings the
+// speed down to 13/15.
 TEST_CASE(crowd_matches_the_reference_around_the_turning_speed) {
     for (const f32 speed : {5e-7f, 1.1e-6f, 1.2e-6f, 5e-6f}) {
         test::JobScope jobs(JobSystemDesc{.worker_count = 1});
@@ -181,7 +183,7 @@ TEST_CASE(crowd_matches_the_reference_around_the_turning_speed) {
     }
 }
 
-// Izgaranın şerit sayısı 32.768 ajanın, parça sayısı yaklaşık 46.000 ajanın üstünde sınırına varır.
+// The number of bands of the grid reaches its limit above 32,768 agents, the number of parts above about 46,000.
 TEST_CASE(crowd_matches_the_reference_with_100000_agents) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 6});
     crowd::Simulation simulation;
@@ -196,8 +198,8 @@ TEST_CASE(crowd_matches_the_reference_with_100000_agents) {
     }
 }
 
-// Referans da aynı bayraklarla derlenir: derleyici a * b + c'yi birleştirirse ikisinde birden birleştirir ve
-// karşılaştırma bunu görmez. Değer MSVC'nin ve birleştirmesi kapatılmış Clang'ın verdiği.
+// The reference is compiled with the same flags: if the compiler fuses a * b + c it fuses it in both and the comparison
+// does not see it. The value is what MSVC and Clang with fusing turned off give.
 TEST_CASE(crowd_digest_is_the_same_on_every_compiler) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 3});
     crowd::Simulation simulation;
@@ -229,7 +231,7 @@ TEST_CASE(crowd_digest_does_not_depend_on_the_worker_count) {
             }
             if (workers == 1) {
                 expected = digests;
-                // Sabit bir özet her worker sayısında aynı çıkardı.
+                // A constant hash would come out the same at every worker count.
                 REQUIRE_NE(digests.front(), digests.back());
             }
             REQUIRE(digests == expected);
@@ -239,7 +241,8 @@ TEST_CASE(crowd_digest_does_not_depend_on_the_worker_count) {
 
 namespace {
 
-// change, verilen ajanın bileşenini değiştirir. Özet değişmeli ve değer geri konunca eskisine dönmeli.
+// change alters a component of the given agent. The hash must change, and return to the old one when the value is put
+// back.
 template <class T, class F>
 void require_digest_covers(crowd::Simulation& simulation, u32 agent, const F& change) {
     World& world = simulation.world();
@@ -265,7 +268,7 @@ TEST_CASE(crowd_digest_covers_every_field) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
     crowd::Simulation simulation;
     simulation.init(*jobs);
-    simulation.spawn(300); // birden çok chunk
+    simulation.spawn(300); // more than one chunk
     for (const u32 agent : {0u, 299u}) {
         require_digest_covers<crowd::Position>(simulation, agent, [](crowd::Position& it) { it.x += 1.0f; });
         require_digest_covers<crowd::Position>(simulation, agent, [](crowd::Position& it) { it.z += 1.0f; });
@@ -287,7 +290,7 @@ TEST_CASE(crowd_steps_do_not_allocate) {
     }
     test::progress();
 
-    // Sayacın çalıştığı önce bilerek yapılan bir ayırmayla doğrulanır.
+    // That the counter works is first confirmed with a deliberate allocation.
     const u64 probe = test::heap_new_count();
     ::operator delete(::operator new(16));
     REQUIRE_EQ(test::heap_new_count() - probe, 1);
@@ -305,7 +308,8 @@ TEST_CASE(crowd_steps_do_not_allocate) {
     REQUIRE_EQ(mallocs_after, mallocs);
 }
 
-// Sistemler aynı veriye dokunduğu için sırayla çalışır: süreleri örtüşmez ve toplamı adımı aşmaz.
+// The systems touch the same data, so they run in order: their times do not overlap and the sum does not exceed the
+// step.
 TEST_CASE(crowd_system_times_add_up_to_the_step) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 4});
     crowd::Simulation simulation;
@@ -327,16 +331,16 @@ TEST_CASE(crowd_system_times_add_up_to_the_step) {
         }
         REQUIRE_LE(total, elapsed);
     }
-    // Yönelme diğerlerinden çok daha pahalıdır: süreler kendi adlarına yazılmalı.
+    // Steering costs much more than the others: the times must be written under their own names.
     REQUIRE(std::string_view(crowd::Simulation::system_names[1]) == "steer");
     REQUIRE_GT(least[1], least[0]);
     REQUIRE_GT(least[1], least[2]);
 }
 
-// --- Durum dosyası ---
+// --- State file ---
 
 TEST_CASE(crowd_state_file_holds_twenty_bytes_per_agent) {
-    constexpr u32 count = 300; // birden çok chunk
+    constexpr u32 count = 300; // more than one chunk
     test::JobScope jobs(JobSystemDesc{.worker_count = 2});
     crowd::Simulation simulation;
     simulation.init(*jobs);
@@ -361,8 +365,8 @@ TEST_CASE(crowd_state_file_holds_twenty_bytes_per_agent) {
     char path[L_tmpnam];
     REQUIRE(std::tmpnam(path) != nullptr);
     REQUIRE(simulation.write_state(path));
-    REQUIRE(simulation.write_state(path)); // var olan dosyanın yerine geçer
-    std::string written(expected.size() + 1, '\0'); // fazladan yazılan bayt da görülsün
+    REQUIRE(simulation.write_state(path)); // replaces the existing file
+    std::string written(expected.size() + 1, '\0'); // so that an extra byte written shows up too
     std::FILE* const file = std::fopen(path, "rb");
     REQUIRE(file != nullptr);
     written.resize(std::fread(written.data(), 1, written.size(), file));
@@ -371,7 +375,7 @@ TEST_CASE(crowd_state_file_holds_twenty_bytes_per_agent) {
     REQUIRE_EQ(written.size(), usize{count} * 20);
     REQUIRE(written == expected);
 
-    // Olmayan bir klasörün içi.
+    // Inside a folder that does not exist.
     REQUIRE(!simulation.write_state((std::string(path) + "/state.bin").c_str()));
 }
 
@@ -390,7 +394,7 @@ std::vector<crowd::StateRecord> make_states(usize count) {
 TEST_CASE(crowd_state_comparison_allows_one_percent_to_deviate) {
     const std::vector<crowd::StateRecord> expected = make_states(200);
     std::vector<crowd::StateRecord> actual = expected;
-    actual[0].x += 0.0005f; // 1 mm'nin altında
+    actual[0].x += 0.0005f; // below 1 mm
     crowd::StateComparison result = crowd::compare_states(expected.data(), actual.data(), 200);
     REQUIRE_EQ(result.deviating, 0);
     REQUIRE(result.valid);
@@ -441,11 +445,11 @@ TEST_CASE(crowd_state_comparison_counts_nan_as_a_deviation) {
     }
 }
 
-// --- Süreci kapatması beklenen durumlar ---
+// --- Cases expected to end the process ---
 
 namespace {
 
-// 0 numaralı ajan silinmiş, satırına son ajan taşınmış: ızgara ile özetin dayandığı sıra bozuktur.
+// Agent 0 was removed and the last agent moved to its row: the order the grid and the hash rely on is broken.
 template <class F>
 void run_without_agent_zero(const F& use) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});

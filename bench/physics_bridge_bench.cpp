@@ -15,7 +15,7 @@ namespace {
 
 constexpr u32 sleeping_count = 20'000;
 constexpr u32 moving_count = 2'000;
-constexpr u32 batch_count = 2'000; // hareketli sınırı hepsini birden almaz
+constexpr u32 batch_count = 2'000; // the limit on moving bodies does not take them all at once
 
 double median_of(std::vector<double> values) {
     std::nth_element(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(values.size() / 2), values.end());
@@ -24,7 +24,7 @@ double median_of(std::vector<double> values) {
 
 } // namespace
 
-// Zeminde ayrı ayrı uyuyan 20.000 kutu ve üstlerinde dönen 2.000 kinematik gövde.
+// 20,000 boxes sleeping separately on the ground and 2,000 kinematic bodies turning above them.
 WIMBLE_BENCHMARK(physics_bridge, {.count = moving_count}, {.count = moving_count, .workers = 7}) {
     static const physics::Hull box = physics::make_box({0.25f, 0.25f, 0.25f});
     static const physics::Hull ground = physics::make_box({100.0f, 0.5f, 100.0f});
@@ -101,7 +101,7 @@ WIMBLE_BENCHMARK(physics_bridge, {.count = moving_count}, {.count = moving_count
     state.set_field("sleeping_bodies", bodies.stats().sleeping_bodies);
     std::vector<double> samples = both;
 
-    // Adımda bir ölüm: gövde bütün numaralar arasında aranır. En kötüsü, en son doğan uyuyan.
+    // One death per step: the body is searched among all numbers. The worst case is the sleeper born last.
     before.clear();
     for (u32 i = 0; i < 100; ++i) {
         entities.destroy_entity(sleepers[sleepers.size() - 1 - i]);

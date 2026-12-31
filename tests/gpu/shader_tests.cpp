@@ -15,8 +15,9 @@ namespace {
 void require_dxil(const unsigned char* bytes, usize size) {
     REQUIRE_GT(size, 32);
     REQUIRE(std::memcmp(bytes, "DXBC", 4) == 0);
-    // İmzasız kapsayıcının özeti sıfırdır, sürücü onu reddeder.
-    // memcmp değil: MSVC 14.52, /arch:AVX2 ile sıfır dizisine karşı memcmp'te hizasız adresi vmovaps ile okuyor.
+    // The hash of an unsigned container is zero, the driver rejects it.
+    // Not memcmp: MSVC 14.52 with /arch:AVX2 reads an unaligned address with vmovaps in a memcmp against an array of
+    // zeros.
     REQUIRE(std::any_of(bytes + 4, bytes + 20, [](unsigned char byte) { return byte != 0; }));
 }
 

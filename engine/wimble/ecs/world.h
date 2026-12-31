@@ -16,7 +16,7 @@
 
 namespace wimble {
 
-// Üst sınırlar yalnızca adres ayırır; commit, kullanıldıkça ecs bütçesinden yapılır.
+// The upper limits only reserve addresses; the commit is made from the ecs budget as it is used.
 struct WorldDesc {
     u32 max_entities = 1u << 24;
     u32 max_chunks = 1u << 16;
@@ -25,18 +25,18 @@ struct WorldDesc {
 
 struct ComponentValue {
     u32 component;
-    const void* data; // null ise sıfır
+    const void* data; // zero if null
 };
 
-// Dünya dışında duran paylaşılan veri. Nesnenin sahibi çağırandır, World::add_resource döndürür.
+// Shared data that lives outside the world. The caller owns the object, returned by World::add_resource.
 template <class T>
 struct Resource {
     T* object;
     u32 index;
 };
 
-// Yapısal değişiklikler tek thread'den ve sistemler çalışmazken yapılır, yoksa WIMBLE_CHECK. Bileşen adresleri bir
-// sonraki yapısal değişikliğe kadar geçerlidir. Bellek yetmezse WIMBLE_CHECK.
+// Structural changes are made from one thread and while no systems run, otherwise WIMBLE_CHECK. Component addresses are
+// valid until the next structural change. WIMBLE_CHECK if memory runs out.
 class World {
 public:
     static constexpr u32 max_resources = 64;
@@ -49,7 +49,7 @@ public:
     void init(const WorldDesc& desc = {});
     void destroy();
 
-    // --- Yapısal değişiklik ---
+    // --- Structural change ---
 
     template <class... Ts>
     Entity create_entity(const Ts&... components) {
@@ -59,23 +59,23 @@ public:
     }
     void destroy_entity(Entity entity);
 
-    // Bileşen zaten varsa yalnızca değeri değişir.
+    // If the component is already there only its value changes.
     template <class T>
     void add(Entity entity, const T& value) {
         add_component(entity, component_index<T>(), &value);
     }
-    // Sıfırlanmış olarak.
+    // Zeroed.
     template <class T>
     void add(Entity entity) {
         add_component(entity, component_index<T>(), nullptr);
     }
-    // Bileşen yoksa etkisizdir.
+    // Has no effect if the component is not there.
     template <class T>
     void remove(Entity entity) {
         remove_component(entity, component_index<T>());
     }
 
-    // --- Okuma ---
+    // --- Reading ---
 
     [[nodiscard]] bool is_alive(Entity entity) const { return entities_.find(entity) != nullptr; }
 
@@ -84,16 +84,16 @@ public:
         return archetype_of(entity).mask.test(component_index<T>());
     }
 
-    // Sistemlerin içinde SystemContext::get kullanılır.
+    // Inside systems use SystemContext::get.
     template <class T>
     [[nodiscard]] T& get(Entity entity) {
         WIMBLE_ASSERT(!running_, "systems reach components through SystemContext::get");
         return component<T>(entity);
     }
 
-    // --- Sorgu ---
+    // --- Query ---
 
-    // Aynı bileşen kümesini isteyen sorgular tek kaydı paylaşır.
+    // Queries for the same set of components share a single record.
     template <class... Terms>
     [[nodiscard]] Query<Terms...> query() {
         ComponentMask required;
@@ -102,8 +102,8 @@ public:
         return Query<Terms...>(find_or_create_query(required, excluded), id_);
     }
 
-    // Sistemlerin dışında dolaşma. function(const ChunkView&, Ts*...), sırayla sorgunun With ve Without dışındaki
-    // terimleri. Dolaşırken yapısal değişiklik WIMBLE_CHECK. Yalnızca okuyan işler aynı anda dolaşabilir.
+    // Iteration outside systems. function(const ChunkView&, Ts*...), in order the query's terms other than With and
+    // Without. A structural change while iterating is a WIMBLE_CHECK. Jobs that only read can iterate at the same time.
     template <class... Terms, class F>
     void for_each_chunk(const Query<Terms...>& query, const F& function) {
         WIMBLE_ASSERT(!running_, "systems iterate through SystemContext");
@@ -122,17 +122,18 @@ public:
         iterating_.fetch_sub(1, std::memory_order_relaxed);
     }
 
-    // --- Kaynaklar ---
+    // --- Resources ---
 
-    // name ve object dünya yaşadıkça geçerli kalmalı. Aynı nesne başka adla da gelse aynı kaynaktır: ilk kaydın
-    // indeksi döner ve ilk ad kalır. Yoksa onu yazan iki sistem çakışmıyor görünürdü.
+    // name and object must stay valid as long as the world lives. The same object is the same resource even under
+    // another name: the index of the first registration is returned and the first name stays. Otherwise two systems
+    // writing it would seem not to conflict.
     template <class T>
     [[nodiscard]] Resource<T> add_resource(const char* name, T& object) {
         return {&object, find_or_add_resource(name, &object)};
     }
     [[nodiscard]] const char* resource_name(u32 index) const { return resource_names_[index]; }
 
-    // --- İnceleme ---
+    // --- Inspection ---
 
     [[nodiscard]] const VirtualArray<Archetype*>& archetypes() const { return archetypes_; }
     [[nodiscard]] const EntityTable& entities() const { return entities_; }
@@ -181,11 +182,11 @@ private:
         return reinterpret_cast<T*>(archetype.chunks[record.chunk] + archetype.offsets[index])[record.row];
     }
 
-    Arena storage_; // archetype'lar, sorgular ve aşağıdaki tablo
+    Arena storage_; // archetypes, queries and the table below
     BlockPool chunk_pool_;
     EntityTable entities_;
     VirtualArray<Archetype*> archetypes_;
-    u32* archetype_table_ = nullptr; // maskeden archetype'a, açık adresleme
+    u32* archetype_table_ = nullptr; // from mask to archetype, open addressing
     u32 table_mask_ = 0;
     u32 max_archetypes_ = 0;
     u32 max_chunks_ = 0;
@@ -195,9 +196,9 @@ private:
     const void* resource_objects_[max_resources] = {};
     u32 resource_count_ = 0;
 
-    u64 id_ = 0; // her init'te yeni, süreçte tek; kurulu değilken 0
-    std::atomic<u32> iterating_{0}; // süren dolaşmalar, birden çok işten gelebilir
-    bool running_ = false; // Schedule::update sistemleri çalıştırırken
+    u64 id_ = 0; // new at every init, unique in the process; 0 while not set up
+    std::atomic<u32> iterating_{0}; // iterations in progress, can come from several jobs
+    bool running_ = false; // while Schedule::update runs the systems
 };
 
 } // namespace wimble

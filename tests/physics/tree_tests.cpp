@@ -25,7 +25,7 @@ TEST_CASE(sort_keys_matches_std_sort) {
         sort_keys(keys.data(), scratch.data(), count, 0);
         REQUIRE(keys == expected);
 
-        // Yalnızca üst yarı karşılaştırılınca alt yarı eski sırasını korur.
+        // When only the upper half is compared the lower half keeps its old order.
         for (u32 i = 0; i < count; ++i) {
             keys[i] = ((random() & 0xFF) << 40) | i;
         }
@@ -38,7 +38,7 @@ TEST_CASE(sort_keys_matches_std_sort) {
 
 namespace {
 
-// Aşamaları eklenir eklenmez çalıştırır.
+// Runs the stages as soon as they are added.
 struct Stages {
     explicit Stages(u32 worker_count) : jobs(JobSystemDesc{.worker_count = worker_count}) {
         REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 1 * mib}));
@@ -62,7 +62,8 @@ TEST_CASE(key_sort_matches_std_sort) {
     std::mt19937_64 random(24);
     for (const u32 worker_count : {1u, 7u}) {
         Stages stages(worker_count);
-        // Birleştirme turu çift ve tek, son parçası yarım ve eşsiz kalan boylar.
+        // Sizes with an even and odd number of merge rounds, with a half full last part and with one left without a
+        // partner.
         for (const u32 count : {0u, 1u, 1000u, 1024u, 1025u, 2048u, 3000u, 5000u, 9217u}) {
             std::vector<u64> keys(count);
             std::vector<u64> scratch(count);
@@ -107,7 +108,8 @@ TEST_CASE(tree_matches_brute_force) {
     }
     u32 used = count;
     for (u32 step = 0; step < 100 / test::slow_divisor; ++step) {
-        // Dizi boyu sekizin katı olan ve olmayan ağaçlar, yeniden kurulan ve yalnızca değişen dalları yenilenenler.
+        // Trees whose array size is and is not a multiple of eight, ones that are rebuilt and ones where only the
+        // changed branches are refreshed.
         const bool build = step % 4 == 0;
         for (u32 wanted = count - step / 4 % 9; build && used != wanted;) {
             if (used > wanted) {
@@ -116,7 +118,7 @@ TEST_CASE(tree_matches_brute_force) {
                 tree.insert(used++);
             }
         }
-        // Kimi adımda hepsi, kimi adımda birkaçı oynar.
+        // In some steps all of them move, in some a few.
         const u32 stride = step % 4 == 2 ? 97 : 1;
         for (u32 i = step % stride; i < count; i += stride) {
             centers[i] = centers[i] + test::random_vec3(random) * 0.5f;
@@ -132,7 +134,7 @@ TEST_CASE(tree_matches_brute_force) {
                 tree.add_refit_stages(runner, boxes.data());
             }
         });
-        const Aabb* const all = boxes.data(); // debug'da vector'ün sınır denetimi döngüyü yavaşlatır
+        const Aabb* const all = boxes.data(); // in debug the bounds check of vector slows the loop down
         for (u32 i = 0; i < used; ++i) {
             found.clear();
             tree.query(all[i], [&](u32 other) { found.push_back(other); });
@@ -152,7 +154,8 @@ TEST_CASE(tree_matches_brute_force) {
 }
 
 TEST_CASE(tree_follows_inserts_and_removes) {
-    // Yeniden kurulmadan büyüyüp küçülen ağaç. Boyu 8, 64 ve 512'yi iki yönde de geçer: düzey eklenir ve kalkar.
+    // A tree that grows and shrinks without being rebuilt. Its size passes 8, 64 and 512 in both directions: levels are
+    // added and removed.
     constexpr u32 capacity = 600;
     std::mt19937 random(25);
     Arena arena;
@@ -176,7 +179,7 @@ TEST_CASE(tree_follows_inserts_and_removes) {
         const bool grows = step % 40 < 20;
         for (u32 edit = random() % 250; edit > 0; --edit) {
             const u32 id = random() % capacity;
-            // Arada ters yönde değişiklik de olur.
+            // There are changes in the opposite direction in between too.
             if (inside[id] == grows && edit % 32 != 0) {
                 continue;
             }
@@ -222,7 +225,7 @@ TEST_CASE(tree_follows_inserts_and_removes) {
 }
 
 TEST_CASE(tree_refit_keeps_every_box) {
-    // Bir kez kurulup hep yenilenen ağaç yavaşlar ama hiçbir kutuyu kaçırmaz.
+    // A tree built once and always refreshed gets slower but misses no box.
     constexpr u32 count = 100;
     std::mt19937 random(23);
     Arena arena;

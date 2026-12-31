@@ -12,14 +12,14 @@
 
 namespace wimble::physics {
 
-// Şeklin kökünden en uzak noktasına.
+// From the shape's origin to its farthest point.
 [[nodiscard]] inline f32 outer_radius(const Shape& shape) {
     if (shape.type == ShapeType::mesh) {
         return shape.mesh->radius;
     }
     return shape.type == ShapeType::hull ? shape.hull->radius : shape.round.radius + shape.round.half_height;
 }
-// Şekli saran, ortası kutusununkinde olan küre.
+// The sphere around the shape, centered where its box is.
 [[nodiscard]] inline f32 bounds_radius(const Shape& shape) {
     if (shape.type == ShapeType::mesh) {
         return length(shape.mesh->bounds_extent);
@@ -28,7 +28,7 @@ namespace wimble::physics {
 }
 [[nodiscard]] inline f32 inner_radius(const Shape& shape) {
     if (is_made_of_triangles(shape)) {
-        return 1e30f; // içi yok, sınırı öbür şekil belirler
+        return 1e30f; // it has no inside, the other shape sets the limit
     }
     return shape.type == ShapeType::hull ? shape.hull->inner_radius : shape.round.radius;
 }
@@ -37,7 +37,8 @@ struct RelativeBounds {
     Vec3 center;
     Vec3 extent;
 };
-// Gövdenin kaydına göre dar kutu, dünya eksenlerinde. rotation gövdenin dönüşü. Arazinin kutusu karonunkidir.
+// A tight box relative to the body's record, in world axes. rotation is the body's rotation. The box of a terrain is
+// its tile's.
 [[nodiscard]] inline RelativeBounds relative_bounds(const Shape& shape, const Quat& rotation) {
     const Vec3 center = rotate(rotation, shape.offset);
     if (shape.type == ShapeType::hull || shape.type == ShapeType::mesh) {
@@ -54,8 +55,9 @@ struct RelativeBounds {
     return {center, {std::abs(core.x) + r, std::abs(core.y) + r, std::abs(core.z) + r}};
 }
 
-// En az biri küre ya da kapsül olan çift. rotation ve position, B şeklinin A şekline göre duruşudur; gövdelerdeki
-// yerlerine bakılmaz. contact_margin'e kadar temas kurar, uzaktaysa dönen separation gerçek uzaklığı aşmaz.
+// A pair where at least one is a sphere or a capsule. rotation and position are the pose of shape B relative to shape
+// A; their places in the bodies are not considered. Makes contacts up to contact_margin, beyond that the returned
+// separation does not exceed the true distance.
 [[nodiscard]] HullContact collide_round_shapes(const Shape& a, const Shape& b, const Quat& rotation,
                                                const Vec3& position);
 

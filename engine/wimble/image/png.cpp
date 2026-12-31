@@ -14,7 +14,7 @@ constexpr usize max_block_bytes = 65535;
 constexpr usize block_header_bytes = 5;
 constexpr usize zlib_header_bytes = 2;
 constexpr usize adler_bytes = 4;
-constexpr usize chunk_overhead = 12; // uzunluk, tür, CRC
+constexpr usize chunk_overhead = 12; // length, type, CRC
 constexpr usize ihdr_bytes = 13;
 constexpr usize max_chunk_bytes = 0x7FFFFFFF;
 constexpr u8 signature[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
@@ -51,7 +51,7 @@ struct Adler32 {
 
     void add(const u8* data, usize bytes) {
         while (bytes != 0) {
-            // Mod alınmadan 32 bite sığan en uzun parça.
+            // The longest piece that fits in 32 bits without taking the modulus.
             const usize part = bytes < 5552 ? bytes : 5552;
             for (usize i = 0; i < part; ++i) {
                 a += data[i];
@@ -75,19 +75,19 @@ u8* put_u32(u8* out, u32 value) {
     return out + 4;
 }
 
-// Dönen adres parçanın verisidir.
+// The returned address is the chunk's data.
 u8* begin_chunk(u8* out, const char* type, usize bytes) {
     out = put_u32(out, static_cast<u32>(bytes));
     std::memcpy(out, type, 4);
     return out + 4;
 }
 
-// CRC tür alanını da kapsar.
+// The CRC covers the type field too.
 u8* end_chunk(u8* data, usize bytes) {
     return put_u32(data + bytes, crc32(data - 4, bytes + 4));
 }
 
-// Baytları sıkıştırılmamış deflate bloklarına böler. Toplam uzunluk baştan bilinir.
+// Splits the bytes into uncompressed deflate blocks. The total length is known up front.
 struct StoredWriter {
     u8* out;
     usize total_left;
@@ -113,7 +113,7 @@ struct StoredWriter {
     void begin_block() {
         block_left = total_left < max_block_bytes ? total_left : max_block_bytes;
         const u32 length = static_cast<u32>(block_left);
-        out[0] = static_cast<u8>(block_left == total_left ? 1 : 0); // son blok
+        out[0] = static_cast<u8>(block_left == total_left ? 1 : 0); // last block
         out[1] = static_cast<u8>(length);
         out[2] = static_cast<u8>(length >> 8);
         out[3] = static_cast<u8>(~length);
@@ -126,7 +126,7 @@ usize pixel_bytes(PngFormat format) {
     return format == PngFormat::rgba8 ? 4 : 3;
 }
 
-// Filtre baytlarıyla birlikte pikseller.
+// The pixels together with the filter bytes.
 usize raw_size(u32 width, u32 height, PngFormat format) {
     return (1 + usize{width} * pixel_bytes(format)) * height;
 }
@@ -171,11 +171,11 @@ bool write_png(const char* path, const PngImage& image, Arena& scratch) {
     u8* const ihdr = begin_chunk(file + sizeof(signature), "IHDR", ihdr_bytes);
     put_u32(ihdr, image.width);
     put_u32(ihdr + 4, image.height);
-    ihdr[8] = 8;                                 // kanal başına bit
-    ihdr[9] = static_cast<u8>(has_alpha ? 6 : 2); // renk türü
+    ihdr[8] = 8;                                 // bits per channel
+    ihdr[9] = static_cast<u8>(has_alpha ? 6 : 2); // color type
     ihdr[10] = 0;                                // deflate
-    ihdr[11] = 0;                                // satır başına filtre
-    ihdr[12] = 0;                                // taramalı değil
+    ihdr[11] = 0;                                // filter per row
+    ihdr[12] = 0;                                // not interlaced
 
     u8* const idat = begin_chunk(end_chunk(ihdr, ihdr_bytes), "IDAT", idat_bytes);
     idat[0] = 0x78;

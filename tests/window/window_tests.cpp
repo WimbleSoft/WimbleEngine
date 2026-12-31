@@ -15,7 +15,7 @@ using namespace wimble;
 
 namespace {
 
-// Pencere gösterilmez.
+// The window is not shown.
 void open_hidden(Window& window, WindowSize size) {
     enable_dpi_awareness();
     REQUIRE(window.open({.title = "wimble test", .size = size, .visible = false}));
@@ -36,13 +36,13 @@ void require_size(WindowSize actual, u32 width, u32 height) {
     REQUIRE_EQ(actual.height, height);
 }
 
-// Pencere yordamının yutmayıp Windows'a bıraktığı sistem komutları.
+// The system commands that the window procedure does not swallow and leaves to Windows.
 std::vector<WPARAM> g_system_commands;
 
 LRESULT CALLBACK record_system_command(int code, WPARAM wparam, LPARAM lparam) {
     if (code == HCBT_SYSCOMMAND) {
         g_system_commands.push_back(wparam & 0xFFF0);
-        return 1; // komut çalışmaz, yoksa menü testi bekletirdi
+        return 1; // the command does not run, otherwise the menu test would block
     }
     return CallNextHookEx(nullptr, code, wparam, lparam);
 }
@@ -50,7 +50,7 @@ LRESULT CALLBACK record_system_command(int code, WPARAM wparam, LPARAM lparam) {
 } // namespace
 
 TEST_CASE(window_client_area_has_the_requested_size) {
-    // İkincisi çoğu ekrandan büyük, Windows'un varsayılan sınırı onu kırpardı.
+    // The second is larger than most screens, Windows' default limit would cut it.
     for (const WindowSize size : {WindowSize{640, 360}, WindowSize{5000, 3000}}) {
         Window window;
         open_hidden(window, size);
@@ -74,7 +74,7 @@ TEST_CASE(window_reports_close_once_and_stays_open) {
     REQUIRE(!window.poll_events().close_requested);
     REQUIRE(IsWindow(handle) != 0);
 
-    // SendMessage kuyruğa girmez, poll_events dışında işlenir.
+    // SendMessage does not enter the queue, it is handled outside poll_events.
     SendMessageW(handle, WM_CLOSE, 0, 0);
     REQUIRE(window.poll_events().close_requested);
 
@@ -93,7 +93,8 @@ TEST_CASE(window_reports_escape_only) {
     REQUIRE(!window.poll_events().escape_pressed);
 }
 
-// Tuşların kendisi gönderilmez: Windows Alt+F4'ü bu pencereye değil, o an öndeki pencereye yollardı.
+// The keys themselves are not sent: Windows would send Alt+F4 not to this window but to the one in front at that
+// moment.
 TEST_CASE(window_ignores_the_menu_keys) {
     Window window;
     open_hidden(window, {320, 200});
@@ -101,10 +102,10 @@ TEST_CASE(window_ignores_the_menu_keys) {
     g_system_commands.clear();
     const HHOOK hook = SetWindowsHookExW(WH_CBT, record_system_command, nullptr, GetCurrentThreadId());
     REQUIRE(hook != nullptr);
-    SendMessageW(handle, WM_SYSCOMMAND, SC_KEYMENU, 0); // Alt ya da F10
+    SendMessageW(handle, WM_SYSCOMMAND, SC_KEYMENU, 0); // Alt or F10
     SendMessageW(handle, WM_SYSCOMMAND, SC_KEYMENU, 'f');
     REQUIRE_EQ(g_system_commands.size(), 0);
-    SendMessageW(handle, WM_SYSCOMMAND, SC_KEYMENU, ' '); // Alt+Boşluk
+    SendMessageW(handle, WM_SYSCOMMAND, SC_KEYMENU, ' '); // Alt+Space
     SendMessageW(handle, WM_SYSCOMMAND, SC_CLOSE, 0);     // Alt+F4
     REQUIRE(UnhookWindowsHookEx(hook) != 0);
     REQUIRE_EQ(g_system_commands.size(), 2);
@@ -129,7 +130,7 @@ TEST_CASE(window_reports_size_changes) {
     require_size(window.size(), large.width, large.height);
     REQUIRE(!window.poll_events().resized);
 
-    // En küçük pencerede bile çizilecek alan kalır.
+    // There is an area to draw even in the smallest window.
     REQUIRE(SetWindowPos(handle, nullptr, 0, 0, 1, 1, flags) != 0);
     REQUIRE(window.poll_events().resized);
     REQUIRE_GT(window.size().width, 0);
@@ -158,7 +159,8 @@ TEST_CASE(window_wait_sleeps_until_a_message_arrives) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         REQUIRE(PostMessageW(handle, WM_CLOSE, 0, 0) != 0);
     });
-    // Windows araya kendi mesajlarını koyabilir, ama bekleme uyumasaydı tur sayısı çok büyürdü.
+    // Windows can put its own messages in between, but if the wait did not sleep the number of rounds would be very
+    // large.
     u32 turns = 0;
     do {
         window.wait_events();

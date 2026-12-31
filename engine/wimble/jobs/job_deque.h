@@ -15,57 +15,57 @@ namespace wimble {
 enum class StealResult : u8 {
     taken,
     empty,
-    lost, // öğe vardı, başkası aldı; yeniden denenebilir
+    lost, // there was an item and someone else took it; can be retried
 };
 
-// Sabit kapasiteli Chase-Lev kuyruğu. Sahibi alttan ekler ve alır, diğer thread'ler üstten çalar.
-// Bellek sıraları: Lê ve diğerleri, 2013. İndeksler hiç azalmayan sayılardır, yuva indeksi maskeyle bulunur.
+// A Chase-Lev queue with fixed capacity. The owner adds and takes at the bottom, other threads steal from the top.
+// Memory orders: Lê et al., 2013. The indices are numbers that never decrease, the slot index is found with a mask.
 class JobDeque {
 public:
     static constexpr usize words_per_slot = sizeof(Job) / sizeof(u64);
 
-    // Kelimelere yalnızca load_relaxed ve store_relaxed ile erişilir: sarılan yuva, geride kalmış bir hırsız okurken yazılabilir.
-    // Düz u64 olduğu için kurulumda dokunulması gerekmez, kullanılmayan sayfalar boş kalır.
+    // Words are accessed only with load_relaxed and store_relaxed: a slot that wrapped around can be written while a
+    // lagging thief reads it. Since it is plain u64 it does not have to be touched at setup, unused pages stay empty.
     struct alignas(64) Slot {
         u64 words[words_per_slot];
     };
 
-    // Diğer thread'ler kuyruğu görmeden önce çağrılır.
+    // Called before other threads see the queue.
     void init(Slot* slots, u32 capacity) {
         WIMBLE_ASSERT(std::has_single_bit(capacity));
         slots_ = slots;
         capacity_ = capacity;
     }
 
-    // Yalnızca sahibi. Hırsızlar yer açabilir ama dolduramaz, bu yüzden true sonraki push'a kadar geçerlidir.
+    // Owner only. Thieves can make room but cannot fill it, so true stays valid until the next push.
     [[nodiscard]] bool has_room() const {
-        // Acquire, çalanın CAS'iyle eşleşir: onun yuvayı okuması, bizim yuvayı yeniden yazmamızdan önce biter.
+        // Acquire pairs with the thief's CAS: its read of the slot ends before our rewrite of the slot.
         return bottom_.load(std::memory_order_relaxed) - top_.load(std::memory_order_acquire) < capacity_;
     }
 
-    // Yalnızca sahibi, has_room() true iken.
+    // Owner only, while has_room() is true.
     void push(const Job& job) {
         WIMBLE_ASSERT(has_room());
         const i64 bottom = bottom_.load(std::memory_order_relaxed);
         write_slot(bottom, job);
         WIMBLE_RACE_POINT();
-        // Çit, release store ile değiştirilemez: pop da bottom'a relaxed yazar ve hırsız o değeri
-        // okuduğunda da yuvaları görmelidir. Çit, kendisinden sonraki bütün yazmaları kapsar.
+        // The fence cannot be replaced by a release store: pop also writes bottom with relaxed, and a thief must see
+        // the slots when it reads that value too. A fence covers all writes after it.
         std::atomic_thread_fence(std::memory_order_release);
         bottom_.store(bottom + 1, std::memory_order_relaxed);
     }
 
-    // Yalnızca sahibi. En son ekleneni alır.
+    // Owner only. Takes the one added last.
     [[nodiscard]] bool pop(Job& job) {
         const i64 old_bottom = bottom_.load(std::memory_order_relaxed);
-        // top geri gitmez: burada boş görünen kuyruk gerçekten boştur, çite gerek kalmaz.
+        // top never goes back: a queue that looks empty here really is empty, no fence is needed.
         if (top_.load(std::memory_order_relaxed) >= old_bottom) {
             return false;
         }
         const i64 index = old_bottom - 1;
         bottom_.store(index, std::memory_order_relaxed);
         WIMBLE_RACE_POINT();
-        // steal'deki çitle eşleşir: ya hırsız azalan bottom'ı görür ya da biz onun gördüğü top'ı.
+        // Pairs with the fence in steal: either the thief sees the reduced bottom or we see the top it saw.
         std::atomic_thread_fence(std::memory_order_seq_cst);
         i64 top = top_.load(std::memory_order_relaxed);
         if (top < index) {
@@ -74,7 +74,7 @@ public:
         }
         bool taken = false;
         if (top == index) {
-            // Son öğe: hırsızlarla aynı CAS'te yarışılır.
+            // The last item: races with the thieves on the same CAS.
             read_slot(index, job);
             WIMBLE_RACE_POINT();
             taken = top_.compare_exchange_strong(top, top + 1, std::memory_order_seq_cst, std::memory_order_relaxed);
@@ -84,22 +84,22 @@ public:
         return taken;
     }
 
-    // Her thread. En eski öğeyi alır. job yalnızca taken ise anlamlıdır.
+    // Any thread. Takes the oldest item. job is meaningful only if taken.
     [[nodiscard]] StealResult steal(Job& job) {
-        // Boş kuyruklar çoğunlukta, çitten önce ucuz bir bakış.
+        // Most queues are empty, a cheap look before the fence.
         if (size() == 0) {
             return StealResult::empty;
         }
         i64 top = top_.load(std::memory_order_acquire);
         WIMBLE_RACE_POINT();
         std::atomic_thread_fence(std::memory_order_seq_cst);
-        // Acquire, push'taki release çitiyle eşleşir.
+        // Acquire pairs with the release fence in push.
         const i64 bottom = bottom_.load(std::memory_order_acquire);
         if (top >= bottom) {
             return StealResult::empty;
         }
-        // Yuva bu sırada sarılıp yeniden yazılıyorsa kopya karışık olabilir. Sahibi yeniden yazmak için
-        // top'ın ilerlediğini görmüştür, o zaman CAS düşer ve kopya atılır.
+        // If the slot wraps around and is rewritten meanwhile, the copy can be mixed. To rewrite it the owner has seen
+        // top move forward, so the CAS fails and the copy is thrown away.
         read_slot(top, job);
         WIMBLE_RACE_POINT();
         if (!top_.compare_exchange_strong(top, top + 1, std::memory_order_seq_cst, std::memory_order_relaxed)) {
@@ -108,7 +108,7 @@ public:
         return StealResult::taken;
     }
 
-    // Her thread. Yalnızca o anki tahmin.
+    // Any thread. Only a guess at that moment.
     [[nodiscard]] i64 size() const {
         const i64 top = top_.load(std::memory_order_relaxed);
         const i64 bottom = bottom_.load(std::memory_order_relaxed);
@@ -139,7 +139,7 @@ private:
     static_assert(std::atomic<i64>::is_always_lock_free);
     static_assert(std::atomic<u64>::is_always_lock_free);
 
-    // Hırsızların yazdığı, sahibinin yazdığı ve hiç yazılmayan alanlar ayrı satırlarda.
+    // The fields written by thieves, written by the owner and never written are on separate lines.
     alignas(64) std::atomic<i64> top_{0};
     alignas(64) std::atomic<i64> bottom_{0};
     alignas(64) Slot* slots_ = nullptr;

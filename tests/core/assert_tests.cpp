@@ -9,7 +9,7 @@ using namespace wimble;
 CHILD_CASE(child_check_fails) {
     const volatile int source = 7;
     const int value = source;
-    // Tamponda kalan çıktı fflush olmadan kaybolurdu.
+    // Output left in the buffer would be lost without fflush.
     std::printf("buffered output");
     WIMBLE_CHECK(value == 8, "value was %d", value);
 }

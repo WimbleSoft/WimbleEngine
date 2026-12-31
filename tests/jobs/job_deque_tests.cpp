@@ -24,7 +24,7 @@ Job make_item(u64 value) {
     return job;
 }
 
-// Kelimelerin hepsi aynı öğeden gelmeli: sarılan yuvadan karışık kopya alınmışsa burada görünür.
+// All words must come from the same item: if a mixed copy was taken from a slot that wrapped around it shows up here.
 u64 item_value(const Job& job) {
     u64 first = 0;
     std::memcpy(&first, job.payload, sizeof(u64));
@@ -47,7 +47,7 @@ TEST_CASE(job_deque_unused_queue_is_empty) {
     REQUIRE(!deque.pop(job));
     REQUIRE(deque.steal(job) == StealResult::empty);
     REQUIRE(!deque.pop(job));
-    // Boşken almak indeksleri bozmamış olmalı.
+    // Taking while empty must not have broken the indices.
     deque.push(make_item(7));
     REQUIRE_EQ(deque.size(), 1);
     REQUIRE(deque.pop(job));
@@ -66,7 +66,7 @@ TEST_CASE(job_deque_has_room_until_capacity) {
             deque.push(make_item(i));
         }
         REQUIRE(!deque.has_room());
-        // Çalınan öğe de yer açar.
+        // A stolen item makes room too.
         REQUIRE(deque.steal(job) == StealResult::taken);
         REQUIRE(deque.has_room());
         while (deque.pop(job)) {
@@ -111,7 +111,7 @@ TEST_CASE(job_deque_every_item_is_taken_once) {
                 Job job{};
                 u64 count = 0;
                 for (;;) {
-                    // Önce okunur: bitişten sonra eklenen öğe yoktur.
+                    // Read first: no item is added after the end.
                     const bool last_look = finished.load(std::memory_order_acquire);
                     const StealResult result = deque.steal(job);
                     if (result == StealResult::taken) {
@@ -153,7 +153,7 @@ TEST_CASE(job_deque_every_item_is_taken_once) {
         for (const std::atomic<u32>& count : taken) {
             REQUIRE_EQ(count.load(), 1);
         }
-        // Hiç çalınmadıysa yarış denenmemiştir.
+        // If nothing was ever stolen the race has not been tried.
         REQUIRE_GT(stolen.load(), 0);
     }
 }

@@ -16,15 +16,15 @@ using namespace wimble;
 
 namespace {
 
-// Rastgele yönlü döngüsüz graf. Düğümler çalışma sayılarını bilerek atomik olmayan alanlarda tutar:
-// graf öncüllerin yazdığını görünür kılmazsa denetim düşer.
+// A random directed acyclic graph. The nodes keep their run counts in fields that are not atomic on purpose:
+// if the graph does not make visible what the predecessors wrote, the check fails.
 class RandomGraph {
 public:
     RandomGraph(u64 seed, u32 task_count) : nodes_(task_count) {
         REQUIRE(arena_.init({.tag = MemoryTag::tests, .reserve_bytes = mib}));
         test::Random random{seed};
 
-        // Ekleme sırası topolojik sıra olmasın.
+        // The order of adding must not be the topological order.
         std::vector<u32> order(task_count);
         std::iota(order.begin(), order.end(), 0u);
         for (u32 i = task_count; i > 1; --i) {
@@ -38,7 +38,7 @@ public:
             tasks.push_back(graph_.add_task(run_node, &node));
         }
         for (u32 i = 0; i < dependency_count; ++i) {
-            // Aynı bağ iki kez de gelebilir.
+            // The same link can also come twice.
             const u32 after = 1 + random.below(task_count - 1);
             const u32 before = random.below(after);
             graph_.add_dependency(tasks[order[before]], tasks[order[after]]);
@@ -142,14 +142,14 @@ void run_chain_node(void* context, u32) {
 
 } // namespace
 
-// Özyinelemeyle çalışsaydı 0. worker'ın 1 MB'lık yığını taşardı.
+// If it ran recursively it would overflow the 1 MB stack of worker 0.
 TEST_CASE(task_graph_long_chain_with_a_full_queue) {
     constexpr u32 length = 10'000;
     test::JobScope jobs(JobSystemDesc{.worker_count = 1, .queue_capacity = 2});
     Arena arena;
     REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 8 * mib}));
     TaskGraph graph;
-    // Her halkanın zincirdeki sonrakinden başka iki yaprağı da var: kuyruk doluyken hepsi listeye girer.
+    // Each link has two leaves besides the next one in the chain: when the queue is full all of them go on the list.
     REQUIRE(graph.init(arena, length * 3, length * 3));
     u32 next = 0;
     std::atomic<u32> leaves{0};
@@ -167,7 +167,7 @@ TEST_CASE(task_graph_long_chain_with_a_full_queue) {
     }
     graph.build();
 
-    // Kuyruk graf boyunca dolu kalır: tek worker bu işleri ancak sondaki wait'te alır.
+    // The queue stays full throughout the graph: a single worker can take these jobs only in the wait at the end.
     JobCounter filler;
     bool filler_ran = false;
     while (jobs->try_submit(&filler, [&filler_ran](u32) { filler_ran = true; })) {
@@ -241,7 +241,7 @@ TEST_CASE(task_graph_tasks_can_use_parallel_for) {
     }
 }
 
-// Üç kök birbirini bekler: graf düğümleri aynı anda çalıştırmazsa bitmez.
+// Three roots wait for each other: it does not finish if the graph does not run nodes at the same time.
 TEST_CASE(task_graph_independent_tasks_run_at_the_same_time) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 3});
     Arena arena;
@@ -287,7 +287,7 @@ TEST_CASE(task_graph_init_fails_when_the_arena_is_full) {
     REQUIRE(graph.init(arena, 10, 10));
 }
 
-// --- Süreci kapatması beklenen durumlar ---
+// --- Cases expected to end the process ---
 
 CHILD_CASE(child_graph_with_a_cycle) {
     Arena arena;
@@ -344,7 +344,8 @@ TEST_CASE(task_graph_cannot_run_twice_at_once) {
     REQUIRE(result.error.find("already running") != std::string::npos);
 }
 
-// İkinci çalıştırma, ilki kökleri gönderirken değil sondaki wait'teyken başlar: graf o sırada da meşgul sayılmalı.
+// The second run starts while the first is in the wait at the end and not while it submits the roots: the graph must
+// count as busy then too.
 CHILD_CASE(child_graph_runs_itself_during_the_wait) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
     Arena arena;
@@ -366,7 +367,7 @@ CHILD_CASE(child_graph_runs_itself_during_the_wait) {
 
 namespace {
 
-// use'a, iki düğüm ve bir bağ sığan, ilk düğümü eklenmiş bir graf verir.
+// Gives use a graph with room for two nodes and one link, with the first node added.
 template <class Use>
 void misuse_graph(const Use& use) {
     Arena arena;

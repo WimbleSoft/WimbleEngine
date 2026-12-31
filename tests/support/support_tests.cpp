@@ -59,7 +59,7 @@ TEST_CASE(support_watchdog_stops_a_stalled_test) {
 }
 
 TEST_CASE(support_heap_counter_sees_every_new_form) {
-    // operator new doğrudan çağrılır: new ifadesini derleyici kaldırabilir.
+    // operator new is called directly: the compiler can remove a new expression.
     u64 before = test::heap_new_count();
     void* const plain = ::operator new(32);
     REQUIRE_EQ(test::heap_new_count() - before, 1);

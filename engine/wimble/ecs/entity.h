@@ -4,7 +4,7 @@
 
 namespace wimble {
 
-// Nesil 0 geçersizdir, varsayılan değer hiçbir entity'yi göstermez.
+// Generation 0 is invalid, the default value points to no entity.
 struct Entity {
     u32 index = 0;
     u32 generation = 0;

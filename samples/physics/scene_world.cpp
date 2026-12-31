@@ -49,12 +49,12 @@ Quat load(const f32 (&q)[4]) {
     return {q[0], q[1], q[2], q[3]};
 }
 
-// Sahneleri kuran fonksiyonların gövde ve eklemlerini dosyanın tablolarına yazar.
+// Writes the bodies and joints of the functions that build the scenes into the tables of the file.
 class SceneWriter {
 public:
     explicit SceneWriter(SceneData& scene) : scene_(scene) {}
 
-    // Kutu olmayan her gövdenin noktaları, kullanılmadan önce.
+    // The points of every hull that is not a box, before it is used.
     void describe_hull(const Hull* hull, const Vec3* points, u32 count) {
         format::Geometry geometry{};
         geometry.kind = format::geometry_hull;
@@ -75,7 +75,7 @@ public:
         geometry.cell_size = 1.0f;
         for (i32 z = -tile_size; z <= tile_size; ++z) {
             for (i32 x = -tile_size; x <= tile_size; ++x) {
-                // Karonun basamağına cook_tile gibi yuvarlanır: iki motor da aynı yüzeyi görsün.
+                // Rounded to the tile's step like cook_tile does: both engines must see the same surface.
                 const f64 height = static_cast<f64>(valley_height(static_cast<f32>(x), static_cast<f32>(z)));
                 scene_.heights.push_back(static_cast<f32>(std::floor(height * 128.0 + 0.5) / 128.0));
             }
@@ -171,7 +171,7 @@ private:
         return static_cast<u32>(scene_.geometries.size()) - 1;
     }
 
-    // Burada dünya, yani tablo yok: sahnelerin hepsi varsayılan malzemeyi kullanır.
+    // There is no world here and so no table: all of the scenes use the default material.
     u32 add_material(u8 material) {
         WIMBLE_CHECK(material == 0, "scene writer only knows the default material, not %u", static_cast<u32>(material));
         if (scene_.materials.empty()) {
@@ -277,7 +277,7 @@ bool make_scene(const char* name, SceneData& scene) {
         constexpr u32 boxes = base * (base + 1) / 2;
         build_pyramids(writer.body_sink(), pyramids, base);
         for (u32 pyramid = 1; pyramid <= pyramids; ++pyramid) {
-            scene.bodies[static_cast<usize>(pyramid) * boxes].flags |= format::body_track_drift; // 0. gövde zemin
+            scene.bodies[static_cast<usize>(pyramid) * boxes].flags |= format::body_track_drift; // body 0 is the ground
         }
     } else if (wanted == "S2") {
         build_drum(writer.body_sink(), rubble, 2000);
@@ -332,7 +332,8 @@ bool SceneWorld::init(const SceneData& scene, JobSystem& jobs, u32 substeps) {
             tiles += (geometry.samples_x / tile_size) * (geometry.samples_z / tile_size);
         }
     }
-    // Karolar adımda iki tane gelir. Dünya boşken beklenir, yoksa karosu geciken cisimler bir adım havada asılı kalırdı.
+    // Tiles arrive two per step. They are waited for while the world is empty, otherwise bodies whose tile is late
+    // would hang in the air for a step.
     for (u32 i = 0; i < tiles; i += 2) {
         world_.step(jobs);
     }
@@ -421,7 +422,7 @@ bool SceneWorld::place_height_field(const SceneData& scene, const format::Body& 
     std::vector<f32> samples(static_cast<usize>(tile_samples) * tile_samples);
     for (i32 tile_z = 0; tile_z < last_z / tile_size; ++tile_z) {
         for (i32 tile_x = 0; tile_x < last_x / tile_size; ++tile_x) {
-            // Karonun kenarı komşusunun örneklerini de ister, haritanın dışında son örnek sürer.
+            // The tile's border needs the neighbor's samples too, outside the map the last sample continues.
             for (i32 z = 0; z < tile_samples; ++z) {
                 for (i32 x = 0; x < tile_samples; ++x) {
                     const i32 from_x = std::clamp(tile_x * tile_size + x - 1, 0, last_x);

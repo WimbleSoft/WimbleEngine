@@ -27,7 +27,7 @@ constexpr u32 last_step = 360;
 constexpr u64 time_limit_ns = 60'000'000'000;
 constexpr u64 frame_ns = 1'000'000'000 / 60;
 
-// 1 ile limit arasında bir sayı değilse 0.
+// 0 unless it is a number between 1 and limit.
 u32 parse_count(const char* text, u32 limit) {
     char* end = nullptr;
     const unsigned long value = std::strtoul(text, &end, 10);
@@ -114,7 +114,7 @@ int run_crowd(int argc, char** argv) {
     const u64 cycles_before = process_meter::process_cycles();
     u64 next_frame = process_meter::now_ns();
     while (steps_done < last_step && process_meter::now_ns() < deadline) {
-        // Oyundaki gibi: adımlar arasında worker'lar uyur, süreye uyanmaları da girer.
+        // As in a game: the workers sleep between steps, and waking them counts towards the time.
         while (paced && process_meter::now_ns() < next_frame) {
             cpu_relax();
         }
@@ -138,7 +138,7 @@ int run_crowd(int argc, char** argv) {
     text += "  \"threads\": " + std::to_string(threads) + ",\n";
     text += "  \"warmup_steps\": " + std::to_string(warmup_steps) + ",\n";
     text += "  \"steps_done\": " + std::to_string(steps_done) + ",\n";
-    // Tempolu ölçümde beklemenin kendisi de işlemciyi kullanır, sayı anlamsız olur.
+    // In a paced measurement the waiting itself uses the CPU, so the number would be meaningless.
     if (!paced) {
         text += "  \"cpu_cycles\": " + std::to_string(cycles_after - cycles_before) + ",\n";
     }
@@ -170,7 +170,7 @@ int compare_crowd_states(const char* path_a, const char* path_b) {
         return 2;
     }
     const crowd::StateComparison result = crowd::compare_states(a.data(), b.data(), a.size());
-    // JSON'da sonsuz yok.
+    // JSON has no infinity.
     char max_deviation[32] = "null";
     if (std::isfinite(result.max_deviation)) {
         std::snprintf(max_deviation, sizeof(max_deviation), "%.9g", result.max_deviation);

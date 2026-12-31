@@ -25,7 +25,7 @@ TEST_CASE(frame_memory_lives_until_end_of_next_frame) {
         REQUIRE_EQ(old_data[i], 0x11);
     }
 
-    // İkinci değişimde ilk karenin belleği yeniden kullanılır, ikincininki yaşar.
+    // At the second switch the memory of the first frame is used again, that of the second lives on.
     frames.next_frame();
     REQUIRE(frames.alloc(1, bytes) == old_data);
 #if defined(WIMBLE_ASAN)
@@ -134,7 +134,7 @@ TEST_CASE(frame_memory_stops_when_initial_commit_is_over_budget) {
 }
 
 TEST_CASE(frame_memory_can_use_the_whole_budget) {
-    // 16 adımın biri yuva dizisine, ikisi iki arenanın ilk commit'ine gider.
+    // Of the 16 steps one goes to the slot array, two to the first commit of two arenas.
     const test::BudgetScope scope(MemoryTag::frame, mib);
     FrameMemory frames;
     frames.init({.slot_count = 1, .initial_commit = 64 * kib});

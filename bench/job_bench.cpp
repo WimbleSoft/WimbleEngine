@@ -31,7 +31,7 @@ u64 inline_jobs(const JobSystem& system) {
     return total;
 }
 
-// Kuyruk taşarsa ölçülen şey gönderme değil, düz fonksiyon çağrısı olurdu.
+// If the queue overflowed, the thing measured would be a plain function call, not submission.
 void finish_job_bench(bench::State& state, const JobSystem& system) {
     WIMBLE_CHECK(inline_jobs(system) == 0, "jobs ran inline");
     state.set_worker_masks(masks_of(system));
@@ -44,9 +44,9 @@ double median_of(std::vector<double> values) {
 
 } // namespace
 
-// --- Boş iş ---
+// --- Empty job ---
 
-// İş başına gönderme, çalıştırma ve bitirme.
+// Submitting, running and finishing, per job.
 WIMBLE_BENCHMARK(jobs_empty_batch, {.count = 1'000}, {.count = 1'000, .workers = 8}, {.count = 1'000, .workers = 32}) {
     JobSystem system;
     system.init({.worker_count = state.workers()});
@@ -72,7 +72,7 @@ WIMBLE_BENCHMARK(jobs_empty_submit_and_wait, {}, {.workers = 8}, {.workers = 32}
     finish_job_bench(state, system);
 }
 
-// Yalnızca gönderme süresi, her örnekten önce diğer bütün worker'lar uyur.
+// Submission time only, all other workers go to sleep before each sample.
 WIMBLE_BENCHMARK(jobs_submit_while_others_sleep, {.count = 1, .workers = 8}, {.count = 100, .workers = 8},
                  {.count = 1, .workers = 32}, {.count = 100, .workers = 32}) {
     constexpr usize warmup = 20;
@@ -88,7 +88,8 @@ WIMBLE_BENCHMARK(jobs_submit_while_others_sleep, {.count = 1, .workers = 8}, {.c
                 cpu_relax();
             }
         }
-        // Durum uyku çağrısından hemen önce yazılır, çekirdeğin thread'i gerçekten uyutmasına süre tanınır.
+        // The state is written right before the sleep call, this gives the kernel time to really put the thread to
+        // sleep.
         const u64 settled = platform::now_ns() + 50'000;
         while (platform::now_ns() < settled) {
             cpu_relax();
@@ -113,7 +114,7 @@ WIMBLE_BENCHMARK(jobs_submit_while_others_sleep, {.count = 1, .workers = 8}, {.c
     finish_job_bench(state, system);
 }
 
-// Öğe başına, tane 1.
+// Per item, grain 1.
 WIMBLE_BENCHMARK(jobs_parallel_for, {.count = 1'000}, {.count = 1'000, .workers = 8},
                  {.count = 1'000, .workers = 32}) {
     JobSystem system;
@@ -127,7 +128,7 @@ WIMBLE_BENCHMARK(jobs_parallel_for, {.count = 1'000}, {.count = 1'000, .workers 
     finish_job_bench(state, system);
 }
 
-// Temel: thread başına oluşturma ve bekleme.
+// Baseline: creating and waiting, per thread.
 WIMBLE_BENCHMARK(jobs_baseline_std_thread, {.count = 1}, {.count = 31}) {
     const u64 count = state.count();
     std::vector<std::thread> threads;
@@ -143,7 +144,7 @@ WIMBLE_BENCHMARK(jobs_baseline_std_thread, {.count = 1}, {.count = 31}) {
     });
 }
 
-// Temel: jobs_parallel_for ile aynı gövde. Worker sayısı 0: thread'leri Windows'un kendi havuzu seçer.
+// Baseline: the same body as jobs_parallel_for. Worker count 0: Windows's own pool picks the threads.
 WIMBLE_BENCHMARK(jobs_baseline_std_for_each_par, {.count = 1'000, .workers = 0}) {
     std::vector<u32> values(state.count());
     state.measure(state.count(), [&] {
@@ -152,13 +153,14 @@ WIMBLE_BENCHMARK(jobs_baseline_std_for_each_par, {.count = 1'000, .workers = 0})
     bench::keep(values[0]);
 }
 
-// --- Ölçekleme ---
+// --- Scaling ---
 
 namespace {
 
 constexpr usize scaling_chunks = 4096;
 
-// Yazmaçlardan çıkmayan çarpma ve toplama. On iki bağımsız zincir gecikmeyi örter, sınır işlem hacmidir.
+// Multiply and add that never leaves the registers. Twelve independent chains cover the latency, so throughput is the
+// limit.
 float spin_simd(u32 iterations, float seed) {
     using namespace wimble::bench;
     const Float4 scale = splat4(0.999f);
@@ -219,7 +221,8 @@ std::vector<double> measure_scaling(JobSystem& system, usize warmup, usize sampl
 
 } // namespace
 
-// Parça başına süre. Verim T1 / (n * Tn), ortancalarla. T1 her satırda yeniden ve aynı bağlama kuralıyla ölçülür.
+// Time per part. Efficiency is T1 / (n * Tn), from the medians. T1 is measured again on every line and with the same
+// pinning rule.
 WIMBLE_BENCHMARK(jobs_scaling, {.count = scaling_chunks, .workers = 2}, {.count = scaling_chunks, .workers = 4},
                  {.count = scaling_chunks, .workers = 8}, {.count = scaling_chunks, .workers = 16},
                  {.count = scaling_chunks, .workers = 32}) {

@@ -13,29 +13,31 @@
 namespace wimble::physics {
 
 struct ManifoldPoint {
-    Vec3 anchor_a; // A'nın kaydındaki konuma göre, A'nın ekseninde
-    Vec3 anchor_b; // B'ninkine göre, B'nin ekseninde
+    Vec3 anchor_a; // relative to the position in A's record, in A's axes
+    Vec3 anchor_b; // relative to B's, in B's axes
     f32 separation;
     f32 normal_impulse;
     u32 id;
 };
 
-// Temas yüzeyi. İmpulsları çözücü yazar, yeniden hesap aynı kimlikli noktada korur. Çözücü yalnızca bunu okur,
-// çifte bakmaz. Noktaların uzaklığı son hesaptandır, çözücü güncelini kendisi bulur.
+// A contact surface. The solver writes its impulses, a new computation keeps them on the points with the same id. The
+// solver reads only this and does not look at the pair. The distances of the points are from the last computation, the
+// solver finds the current ones itself.
 struct alignas(64) Manifold {
     ManifoldPoint points[4];
-    Vec3 normal; // A'dan B'ye, A'nın ekseninde
+    Vec3 normal; // from A to B, in A's axes
     f32 friction_impulse[2];
     f32 twist_impulse;
-    // Numaralar, katsayılar değil: tablo değişince yüzeye dokunmak gerekmez. Üçgenlerden oluşan şekil hep A'dır.
-    u8 materials_a[4]; // nokta başına, boş noktada ilkininki
+    // Numbers, not coefficients: when the table changes the surface does not have to be touched. A shape made of
+    // triangles is always A.
+    u8 materials_a[4]; // per point, that of the first on an empty point
     u8 material_b;
-    u32 body_a; // no_index ise boş yuva
+    u32 body_a; // an empty slot if no_index
     u32 body_b;
     u8 point_count;
-    u8 next_high; // çiftin sonraki yüzeyinin numarası + 1, yoksa 0. 192 bayta sığsın diye 24 bit
+    u8 next_high; // number of the pair's next surface + 1, 0 if there is none. 24 bits to fit in 192 bytes
     u16 next_low;
-    u32 slot; // rengi ve o rengin listesindeki yeri, çözülmüyorsa no_index
+    u32 slot; // its color and place in that color's list, no_index if it is not solved
 
     [[nodiscard]] u32 next() const {
         const u32 stored = (static_cast<u32>(next_high) << 16) | next_low;
@@ -48,49 +50,53 @@ struct alignas(64) Manifold {
 };
 static_assert(sizeof(Manifold) == 192);
 
-// Liste, sekizlik gruplar halinde çözülür. Taşma kümesi dışında, aynı renkteki yüzeylerin hiçbir ikisi aynı
-// hareketli gövdeye dokunmaz.
+// The list is solved in groups of eight. Outside the overflow set, no two surfaces of the same color touch the same
+// moving body.
 struct ContactColor {
     const u32* manifolds;
     u32 count;
-    bool repeats_bodies; // taşma kümesi
+    bool repeats_bodies; // the overflow set
 
     [[nodiscard]] u32 batch_count() const { return (count + 7) / 8; }
 };
 
-// restart: gövdesi uyandı, artık sabit sayılmaz. release: noktası kalmadı, yuvası da geri verilir.
+// restart: its body woke up and no longer counts as static. release: it has no points left, its slot is given back too.
 enum class ColorChange : u8 { none, start, stop, restart, release };
 
-// Renk verirken gerekenler, yan yana: renkler tek çekirdekte dağıtılır, yüzeylerin kendisi okunsa her biri ayrı bir
-// önbellek kaçırması olurdu.
+// What is needed while coloring, side by side: colors are dealt out on one core, and if the surfaces themselves were
+// read each would be a separate cache miss.
 struct ColorRequest {
     u32 manifold;
     u32 body_a;
     u32 body_b;
-    ColorChange change; // çağıranın
+    ColorChange change; // the caller's
     bool a_is_dynamic;
     bool b_is_dynamic;
 
     [[nodiscard]] bool both_dynamic() const { return a_is_dynamic && b_is_dynamic; }
 };
 
-// Büyütülmüş kutuları ve küreleri değen iki şekil. B, yarıçapı küçük olandır: göreli hareket B'nin en uzak noktasıyla
-// ölçülür ve büyük zeminin yarıçapı her küçük dönüşü metrelerce gösterirdi. Yüzey yuvası yalnızca noktası olan çiftte
-// vardır. Üçgen model ve arazi hep A'dır ve birden çok yüzeyi olabilir: ilki manifold, kalanlar next() zincirinde.
+// Two shapes whose enlarged boxes and spheres touch. B is the one with the smaller radius: relative motion is measured
+// at B's farthest point, and the radius of a large floor would make every small rotation look like meters. Only a pair
+// with points has a surface slot. A triangle mesh and a terrain are always A and can have several surfaces: the first
+// is manifold, the rest are in the next() chain.
 struct alignas(64) ContactPair {
-    u32 shape_a; // no_index ise yuva boş
+    u32 shape_a; // the slot is empty if no_index
     u32 shape_b;
     u32 body_a;
     u32 body_b;
-    // Son tam hesaptaki duruş, B'nin A'ya göresi. Teması önceden kurulan hızlı çiftte değme anının tahmini.
+    // The pose at the last full computation, B relative to A. For a fast pair whose contact was made ahead, the
+    // prediction for the moment of touching.
     Vec3 position;
     Quat rotation;
-    f32 allowed_motion; // o zamandan beri bu kadar oynadıysa yüzey yeniden hesaplanmaz
-    f32 reuse_motion; // noktası olan yüzey için en büyük allowed_motion
+    f32 allowed_motion; // the surface is not computed again unless it has moved this much since then
+    f32 reuse_motion; // the largest allowed_motion for a surface with points
     f32 radius_b;
-    u32 manifold; // yoksa no_index
-    SatCache cache; // üçgen modelde a zincirin boyu, b değen yüzeyler; b büyükse çift zincirin uzamasını bekliyor
-    u8 point_count; // bütün yüzeylerinin toplamı
+    u32 manifold; // no_index if there is none
+    // For a triangle mesh a is the length of the chain and b the touching surfaces; if b is larger the pair is waiting
+    // for the chain to grow.
+    SatCache cache;
+    u8 point_count; // the total of all its surfaces
 
     [[nodiscard]] bool has_mesh() const { return cache.axis == SatAxis::mesh; }
     [[nodiscard]] u32 surface_count() const { return has_mesh() ? cache.b : 1u; }
@@ -101,24 +107,24 @@ static_assert(sizeof(ContactPair) == 64);
     return shape < other ? (static_cast<u64>(shape) << 32) | other : (static_cast<u64>(other) << 32) | shape;
 }
 
-// Çiftlerin ve yüzeylerin havuzu, var olan şekil çiftlerinin tablosu, gövde başına çift listesi ve renkler.
-// fill dışında değiştiren çağrılar tek thread'den; o sırada has da çağrılmaz.
+// The pool of pairs and surfaces, the table of existing shape pairs, the pair list per body and the colors. Changing
+// calls other than fill come from one thread; has is not called during that time either.
 class ContactSet {
 public:
-    // 0. renk taşma kümesidir: yüzeyleri aynı gövdeye dokunabilir, bu yüzden grupları tek çekirdekte, sırayla çözülür.
+    // Color 0 is the overflow set: its surfaces can touch the same body, so its groups are solved in order on one core.
     static constexpr u32 color_count = 33;
     static constexpr u32 overflow_color = 0;
 
-    // Yer yoksa WIMBLE_CHECK. max_awake, aynı anda çözülen hareketli gövdelerin üst sınırı.
+    // WIMBLE_CHECK if there is no space. max_awake is the upper limit of moving bodies solved at the same time.
     void init(Arena& arena, u32 max_pairs, u32 max_manifolds, u32 max_bodies, u32 max_awake);
 
     [[nodiscard]] bool has(u64 key) const;
-    // Numaralar 0'dan başlayan sıkı bir aralıktan verilir. Yer yoksa no_index.
+    // Numbers are given from a dense range starting at 0. no_index if there is no space.
     u32 add(u64 key, const ShapeTable& shapes);
     void remove(u32 index);
     void remove_all_of(u32 body);
     void remove_between(u32 body, u32 other);
-    // visit(çift), gövdenin her çifti için. Sıra zamanlamaya bağlıdır, sonuca yansıtılmaz.
+    // visit(pair) for each pair of the body. The order depends on timing and is not reflected in the result.
     template <class F>
     void for_each_of(u32 body, const F& visit) const {
         for (u32 self = body_links_[body].load(std::memory_order_relaxed); self != no_index;
@@ -127,24 +133,24 @@ public:
         }
     }
 
-    // Toplu ekleme: reserve numaraları verir, i. çifti fill doldurur. Dolduranlar aynı anda çalışabilir; hepsi bitene
-    // kadar bu nesneden başka bir şey okunmaz. Sonuç, sırayla add çağırmakla aynıdır.
+    // Bulk adding: reserve gives the numbers, fill fills pair i. Fillers can run at the same time; nothing else is read
+    // from this object until all are done. The result is the same as calling add in order.
     struct NewPairs {
         IndexPool::Batch pairs;
         u32 first_live;
     };
-    // count, available()'ı aşamaz.
+    // count cannot exceed available().
     [[nodiscard]] NewPairs reserve(u32 count);
     u32 fill(const NewPairs& reserved, u32 i, u64 key, const ShapeTable& shapes);
-    // Yüzey yuvaları. count, available_manifolds()'u aşamaz.
+    // Surface slots. count cannot exceed available_manifolds().
     [[nodiscard]] IndexPool::Batch take_manifolds(u32 count) { return manifold_pool_.take_batch(count); }
-    // Çözülüyorsa önce çözücüden çıkarır. Çiftteki numarayı silmek çağıranın işidir.
+    // If it is being solved, takes it out of the solver first. Clearing the number in the pair is the caller's job.
     void release_manifold(u32 manifold);
-    // Üçgen model çiftinin zincirini, yer yettiğince cache.b yüzeye uzatır.
+    // Extends the chain of a triangle mesh pair to cache.b surfaces as far as space allows.
     void grow(u32 index);
-    // Zinciri cache.b yüzeye kısaltır. Kesilenleri bırakmak çağıranın işidir.
+    // Shortens the chain to cache.b surfaces. Releasing the ones cut off is the caller's job.
     void cut_chain(ContactPair& pair);
-    // visit(yüzey numarası), çiftin her yüzeyi için.
+    // visit(surface number) for each surface of the pair.
     template <class F>
     void for_each_manifold(const ContactPair& pair, const F& visit) const {
         for (u32 i = pair.manifold; i != no_index; i = pair.has_mesh() ? manifolds_[i].next() : no_index) {
@@ -152,43 +158,45 @@ public:
         }
     }
 
-    // change boş kalır. solver_index'i 0 olan gövde, yani uyuyan da, sabit sayılır.
+    // change stays empty. A body with solver_index 0, so a sleeping one too, counts as static.
     [[nodiscard]] ColorRequest color_request(u32 manifold, const Body* bodies, const u32* solver_index) const;
-    // Yüzeye renk verir. Renk, stop_solving'e kadar değişmez. Çözücüde yer yoksa false.
+    // Gives the surface a color. The color does not change until stop_solving. False if there is no space in the
+    // solver.
     [[nodiscard]] bool start_solving(const ColorRequest& request);
     void stop_solving(u32 manifold);
-    // Taşma kümesindeki yüzeye boşalan bir rengi verir. Boş renk yoksa false.
+    // Gives a freed color to a surface in the overflow set. False if there is no free color.
     bool leave_overflow(const ColorRequest& request);
     [[nodiscard]] ContactColor color(u32 index) const {
         return {color_lists_[index], color_sizes_[index], index == overflow_color};
     }
-    // Manifold::slot'un rengi ve o rengin listesindeki yeri.
+    // The color of Manifold::slot and its place in that color's list.
     [[nodiscard]] static u32 slot_color(u32 slot) { return slot >> slot_shift; }
     [[nodiscard]] static u32 slot_place(u32 slot) { return slot & ((1u << slot_shift) - 1); }
-    // Topluca uyutma: rengin listesinden, uyanık hareketli gövdesi kalmayan yüzeyleri çıkarır. Renkler aynı anda
-    // işlenebilir. Uyuyan gövdelerin maskesini forget_colors siler, sonunda finish_drop çağrılır.
+    // Putting to sleep in bulk: takes the surfaces without any awake moving body out of the color's list. Colors can be
+    // processed at the same time. forget_colors clears the masks of the sleeping bodies, finish_drop is called at the
+    // end.
     void drop_sleeping(u32 color, const Body* bodies, const u32* solver_index);
     void forget_colors(u32 body) { body_colors_[body] = 0; }
     void finish_drop();
-    // Bütün renklerin gruplarının toplamı bunu aşmaz.
+    // The total number of groups of all colors does not exceed this.
     [[nodiscard]] u32 batch_capacity() const { return batch_capacity_; }
 
-    // Bütün çift numaraları bundan küçüktür, aradaki yuvaların bazıları boş olabilir.
+    // All pair numbers are smaller than this, some of the slots in between may be empty.
     [[nodiscard]] u32 end() const { return pair_pool_.end(); }
-    // Bütün yüzey numaraları bundan küçüktür.
+    // All surface numbers are smaller than this.
     [[nodiscard]] u32 manifold_end() const { return manifold_pool_.end(); }
     [[nodiscard]] u32 count() const { return pair_pool_.used(); }
     [[nodiscard]] u32 available() const { return pair_pool_.available(); }
     [[nodiscard]] u32 available_manifolds() const { return manifold_pool_.available(); }
     [[nodiscard]] ContactPair& pair(u32 index) { return pairs_[index]; }
     [[nodiscard]] const ContactPair& pair(u32 index) const { return pairs_[index]; }
-    // Adımın baktığı çiftlerin numaraları, live_count() tane, sırasız ama her çalıştırmada aynı. Yeni çift buraya girer,
-    // iki gövdesinden hiçbiri uyanık kalmayan çıkar.
+    // The numbers of the pairs the step looks at, live_count() of them, unordered but the same in every run. A new pair
+    // enters here, one with neither of its bodies awake leaves.
     [[nodiscard]] const u32* live_pairs() const { return live_; }
     [[nodiscard]] u32 live_count() const { return live_count_; }
     [[nodiscard]] bool is_live(u32 index) const { return live_places_[index] != no_index; }
     void put_to_sleep(u32 index);
-    // Topluca uyandırma: ayrılan yerleri set_live doldurur, birden çok thread'den.
+    // Waking in bulk: set_live fills the reserved places, from several threads.
     [[nodiscard]] u32 reserve_live(u32 count) {
         const u32 first = live_count_;
         live_count_ += count;
@@ -206,7 +214,7 @@ private:
 
     static constexpr u64 empty_key = ~u64{0};
 
-    // Bağ = çift numarası * 2 + taraf (0: A, 1: B).
+    // Link = pair number * 2 + side (0: A, 1: B).
     struct Links {
         u32 next[2];
         u32 previous[2];
@@ -223,45 +231,47 @@ private:
     Links* links_ = nullptr;
     Manifold* manifolds_ = nullptr;
     u32* live_ = nullptr;
-    u32* live_places_ = nullptr; // çift numarasından live_ içindeki yerine, uyuyorsa no_index
+    u32* live_places_ = nullptr; // from the pair number to its place in live_, no_index if it sleeps
     u32 live_count_ = 0;
-    // İkisinin düzeni fill'lerin zamanlamasına bağlıdır, sonuca yansıtılmaz.
-    std::atomic<u32>* body_links_ = nullptr; // gövdenin ilk bağı ya da no_index
-    std::atomic<u64>* keys_ = nullptr; // açık adresli tablo, en çok yarısı dolu
-    AtomicBits doomed_; // topluca silinecek çiftlerin sıralaması
+    // The layout of both depends on the timing of the fills and is not reflected in the result.
+    std::atomic<u32>* body_links_ = nullptr; // the body's first link or no_index
+    std::atomic<u64>* keys_ = nullptr; // a table with open addressing, at most half full
+    AtomicBits doomed_; // the ordering of pairs to be removed in bulk
     u32 key_mask_ = 0;
     u32 key_shift_ = 0;
     IndexPool pair_pool_;
     IndexPool manifold_pool_;
 
-    static constexpr u32 slot_shift = 26; // slot = renk << 26 | listedeki yer
+    static constexpr u32 slot_shift = 26; // slot = color << 26 | place in the list
 
-    u32* body_colors_ = nullptr; // hareketli gövdenin kullandığı renkler: bit k, k + 1. renk
+    u32* body_colors_ = nullptr; // the colors used by a moving body: bit k is color k + 1
     u32* color_lists_[color_count] = {};
     u32 color_sizes_[color_count] = {};
     u32 batch_count_ = 0;
     u32 batch_capacity_ = 0;
 };
 
-// Son tam hesaptan beri yeniden hesap gerektirecek kadar oynamamış olanlar. Yalnızca lanes'teki çiftlere bakar,
-// öbürlerinin adresi okunmaz. Durulmuş sahnede bütün çiftler buradan geçer, refresh_contact'e hiç gidilmez.
+// Those that have not moved enough since the last full computation to need a new one. Looks only at the pairs in lanes,
+// the address of the others is not read. In a settled scene all pairs pass through here and refresh_contact is never
+// reached.
 [[nodiscard]] u32 find_still_pairs(const ContactPair* const (&pairs)[8], u32 lanes, const BodyRecord* records);
 
-// Normale dik bir birim vektör, ikisi de A'nın ekseninde. Yüzeyin birinci sürtünme yönüdür, ikincisi
-// cross(normal, bu). solver_prepare.cpp'deki sekizlisiyle aynı kural.
+// A unit vector perpendicular to the normal, both in A's axes. It is the first friction direction of the surface, the
+// second is cross(normal, this). The same rule as the 8-wide version in solver_prepare.cpp.
 [[nodiscard]] Vec3 contact_tangent(const Vec3& normal);
 
-// Çiftin temasını iki gövdenin bu duruşuna getirir. Az oynadıysa yalnızca uzaklıkları günceller ve true döner. Ayrık
-// ama kayıttaki hızlarla bu adımda derine girecek çiftin teması şimdiden kurulur, noktaların uzaklığı aradaki boşluktur.
-// manifold çiftin yüzeyidir. Çift o ana kadar değmiyorsa boş bir yuva verilir, değerse bütün alanları yazılır.
+// Brings the pair's contact to this pose of the two bodies. If they moved little, updates only the distances and
+// returns true. The contact of a pair that is apart but will go deep in this step with the recorded velocities is made
+// now, the distance of its points is the gap between them. manifold is the pair's surface. If the pair was not touching
+// until then an empty slot is given, and if it touches all of its fields are written.
 bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a, const BodyRecord& b,
                      const ShapeTable& shapes);
-// Üçgen model çiftininki. Zincir kısa kalırsa çifte dokunmaz, yalnızca cache.b'ye gereken sayıyı yazar. final ise
-// sığan en derin yüzeylerle yetinir ve sonraki adımda yeniden hesaplanır.
+// That of a triangle mesh pair. If the chain is too short it does not touch the pair, it only writes the needed count
+// to cache.b. With final it settles for the deepest surfaces that fit and is computed again in the next step.
 bool refresh_mesh_contact(ContactSet& contacts, ContactPair& pair, const BodyRecord& a, const BodyRecord& b,
                           const ShapeTable& shapes, bool final);
 
-// Çifti kurulmamış iki şeklin bu duruşta temas noktası olur mu.
+// Would two shapes with no pair set up have a contact point in this pose.
 [[nodiscard]] bool are_touching(const Shape& a, const Shape& b, const BodyRecord& body_a, const BodyRecord& body_b);
 
 } // namespace wimble::physics

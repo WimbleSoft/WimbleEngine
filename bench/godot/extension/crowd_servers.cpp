@@ -12,7 +12,7 @@ namespace crowd_bench {
 namespace {
 
 constexpr u32 block_agents = 256;
-// Izgaranın ajan başına işi çok az, daha küçük parçalar dağıtma maliyetine değmez.
+// The grid's work per agent is tiny, smaller parts are not worth the cost of distributing them.
 constexpr u32 min_part_blocks = 4;
 
 constexpr u32 divide_up(u32 value, u32 divisor) {
@@ -98,7 +98,7 @@ void CrowdServers::sort_band(u32 band) {
     grid_.sort_band(band);
 }
 
-// 2-7. adımlar tek geçişte: komşular ızgaradaki kopyadan okunur, konumlar yerinde değişebilir.
+// Steps 2-7 in one pass: neighbors are read from the copy in the grid, so positions can change in place.
 void CrowdServers::update_block(u32 block) {
     const u32 begin = block * block_agents;
     const u32 end = std::min(begin + block_agents, agent_count_);

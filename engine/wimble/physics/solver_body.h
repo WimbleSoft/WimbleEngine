@@ -6,25 +6,25 @@
 
 namespace wimble::physics {
 
-// Bir öbeğin eylemsizlikleri: xx, yy, zz, xy, xz, yz, sekizer gövde, dünya eksenlerinde, adımın başında. Jiroskop
-// terimi olmayan gövdeninki sıfırdır.
+// The inertias of a block: xx, yy, zz, xy, xz, yz, eight bodies each, in world axes, at the start of the step. Zero for
+// a body without a gyroscopic term.
 struct alignas(simd_alignment) WorldInertia {
     f32 value[6][8];
 };
 
-// Öbek k, çözücünün 1 + 8k ile 8 + 8k arasındaki gövdeleridir. Diziler son öbeği tamamlayacak kadar uzundur, boş
-// yuvalar da hesaplanır.
+// Block k is the solver's bodies between 1 + 8k and 8 + 8k. The arrays are long enough to complete the last block,
+// empty slots are computed too.
 struct SolverBodies {
-    const BodyRecord* records; // adımın başındaki kopya
+    const BodyRecord* records; // the copy at the start of the step
     const Body* bodies;
     const u32* awake;
     u32 awake_count;
     f32 gravity;
-    f32 dt; // alt adım
+    f32 dt; // substep
     SolverBody* solver_bodies;
     BodyInertia* inertias;
-    WorldInertia* gyroscopic_inertias; // öbek başına, yalnızca gyroscopic_lanes 0 değilse yazılır
-    u8* gyroscopic_lanes; // öbek başına bir bit kümesi
+    WorldInertia* gyroscopic_inertias; // per block, written only if gyroscopic_lanes is not 0
+    u8* gyroscopic_lanes; // a bit set per block
 };
 
 template <class W>

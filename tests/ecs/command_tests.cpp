@@ -20,7 +20,7 @@ using test::Position;
 using test::Tag;
 using test::Velocity;
 
-// --- Sıra ---
+// --- Order ---
 
 namespace {
 
@@ -29,7 +29,7 @@ u32 dice(u64 value, u64 turn, u64 salt) {
     return random.below(100);
 }
 
-// Üç sistem aynı entity'lere çakışan komutlar verir, oluşturur ve siler.
+// Three systems give conflicting commands to the same entities, create and destroy them.
 u64 digest_after_commands(u32 workers) {
     constexpr u64 turns = 30;
     test::JobScope jobs(JobSystemDesc{.worker_count = workers, .queue_capacity = 64});
@@ -72,7 +72,7 @@ u64 digest_after_commands(u32 workers) {
             }
         });
     });
-    // Çok sayıda kısa parça.
+    // Many short parts.
     schedule.add_system("create", SystemAccess(), [&turn](SystemContext& context) {
         context.parallel_for(150, 1, [&turn](usize begin, usize, Commands& commands) {
             commands.create_entity(Number{begin * 13 + turn});
@@ -81,7 +81,7 @@ u64 digest_after_commands(u32 workers) {
     schedule.build();
     for (; turn < turns; ++turn) {
         schedule.update();
-        // Silinmiş entity'lere ikinci sistemin verdiği komutlar.
+        // Commands the second system gives to destroyed entities.
         REQUIRE_GT(schedule.skipped_commands(), 0);
     }
     test::require_consistent(world);
@@ -114,7 +114,7 @@ TEST_CASE(ecs_commands_apply_in_recording_order) {
     std::atomic<bool> second_done{false};
     Schedule schedule;
     schedule.init(world, *jobs);
-    // Sonra eklenen sistem önce biter, yine de komutları sonra uygulanmalı.
+    // The system added later finishes first, its commands must still be applied later.
     schedule.add_system("first", SystemAccess(), [&](SystemContext& context) {
         while (!second_done.load(std::memory_order_acquire)) {
             std::this_thread::yield();
@@ -124,7 +124,7 @@ TEST_CASE(ecs_commands_apply_in_recording_order) {
             commands.add<Number>(entity, {1});
         }
         context.parallel_for(100, 1, [&](usize begin, usize, Commands& part) {
-            // İç içe çağrı parçanın sıradaki yerini değiştirmez.
+            // A nested call does not change the part's place in the order.
             context.parallel_for(2, 1, [](usize, usize, Commands&) {});
             for (int i = 1; i < 4; ++i) {
                 part.add<Number>(entities[i], {begin + 10});
@@ -153,7 +153,7 @@ TEST_CASE(ecs_commands_apply_in_recording_order) {
     }
 }
 
-// --- Hedefler ---
+// --- Targets ---
 
 TEST_CASE(ecs_later_commands_reach_a_pending_entity) {
     constexpr usize parts = 40;
@@ -174,12 +174,12 @@ TEST_CASE(ecs_later_commands_reach_a_pending_entity) {
                 commands.remove<Tag>(full);
                 commands.add<Velocity>(bare, {3.0f, 4.0f});
 
-                // Silindikten sonraki komut atlanır.
+                // A command after the destruction is skipped.
                 const PendingEntity destroyed = commands.create_entity(Id{begin + 2000});
                 commands.destroy_entity(destroyed);
                 commands.add<Number>(destroyed, {1});
             });
-            // Gövdenin yazıcısı paralel çağrının iki yanında da aynıdır.
+            // The body's writer is the same on both sides of the parallel call.
             const PendingEntity around = context.commands().create_entity(Id{3000});
             context.parallel_for(2, 1, [](usize, usize, Commands&) {});
             context.commands().add<Velocity>(around, {1.0f, 1.0f});
@@ -224,7 +224,7 @@ TEST_CASE(ecs_commands_to_dead_entities_are_skipped) {
     world.init();
     const Entity dead = world.create_entity(Number{1});
     world.destroy_entity(dead);
-    const Entity alive = world.create_entity(Number{2}); // aynı yuva
+    const Entity alive = world.create_entity(Number{2}); // the same slot
     REQUIRE_EQ(alive.index, dead.index);
     const u64 before = test::digest(world);
     Schedule schedule;
@@ -273,9 +273,10 @@ TEST_CASE(ecs_command_can_be_larger_than_a_block) {
     REQUIRE_EQ(world.get<const Number>(target).value, 6);
 }
 
-// --- Bellek ---
+// --- Memory ---
 
-// Tek worker'da sıra bellidir: ilk parça, kuyruğun en altındaki işi beklerken önce ikinci parçayı çalıştırır.
+// With a single worker the order is known: while the first part waits for the job at the very bottom of the queue, it
+// runs the second part first.
 TEST_CASE(ecs_waiting_part_does_not_mix_streams) {
     test::register_components();
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
@@ -330,7 +331,7 @@ TEST_CASE(ecs_warm_update_does_not_allocate) {
     Schedule schedule;
     schedule.init(world, *jobs);
     REQUIRE_GE(memory_usage(MemoryTag::commands).current, 4 * ScheduleDesc{}.command_commit);
-    // Her güncelleme bütün entity'leri yeniler, bir karenin komutları worker başına baştan ayrılan 64 KB'a sığar.
+    // Every update renews all entities, and the commands of a frame fit in the 64 KB reserved per worker up front.
     schedule.add_system("replace", SystemAccess().read<Number>(), [numbers](SystemContext& context) {
         context.parallel_for(count, 8, [](usize begin, usize end, Commands& commands) {
             for (usize i = begin; i < end; ++i) {
@@ -346,7 +347,7 @@ TEST_CASE(ecs_warm_update_does_not_allocate) {
         schedule.update();
     }
 
-    // Sayacın çalıştığı önce bilerek yapılan bir ayırmayla doğrulanır.
+    // That the counter works is first confirmed with a deliberate allocation.
     const u64 probe = test::heap_new_count();
     ::operator delete(::operator new(16));
     REQUIRE_EQ(test::heap_new_count() - probe, 1);
@@ -366,8 +367,8 @@ TEST_CASE(ecs_warm_update_does_not_allocate) {
     REQUIRE_EQ(schedule.skipped_commands(), 0);
 }
 
-// Her turda başka bir worker çok komut kaydeder. Bir turun ihtiyacı sınırın dörtte biri, bellek worker sayısıyla
-// büyürse dördüncü turda biter.
+// In each round a different worker records many commands. One round needs a quarter of the limit, if the memory grew
+// with the worker count it would run out in the fourth round.
 TEST_CASE(ecs_command_memory_does_not_grow_with_the_workers) {
     constexpr u32 workers = 8;
     constexpr u64 commands_per_turn = 250;
@@ -384,7 +385,8 @@ TEST_CASE(ecs_command_memory_does_not_grow_with_the_workers) {
     schedule.init(world, *jobs);
     schedule.add_system("heavy", SystemAccess(), [&turn, system, dead](SystemContext& context) {
         std::atomic<u32> started{0};
-        // Her worker'a tam bir parça düşer, sırası gelen kaydeder. Hedef ölü: dünya değişmez.
+        // Each worker gets exactly one part, the one whose turn it is records. The target is dead: the world does not
+        // change.
         context.parallel_for(workers, 1, [&](usize, usize, Commands& commands) {
             started.fetch_add(1, std::memory_order_acq_rel);
             while (started.load(std::memory_order_acquire) != workers) {
@@ -405,7 +407,7 @@ TEST_CASE(ecs_command_memory_does_not_grow_with_the_workers) {
     }
 }
 
-// --- Süreci kapatması beklenen durumlar ---
+// --- Cases expected to end the process ---
 
 #if defined(WIMBLE_ASSERTS)
 
@@ -448,7 +450,7 @@ CHILD_CASE(child_ecs_part_records_through_the_body_writer) {
     });
 }
 
-// Kendi iç çağrısından dönmek, kapalı bir yazıcıyı açmamalı.
+// Returning from its own nested call must not open a closed writer.
 CHILD_CASE(child_ecs_nested_part_records_after_its_own_call) {
     run_body([](SystemContext& context) {
         context.parallel_for(1, 1, [&context](usize, usize, Commands&) {

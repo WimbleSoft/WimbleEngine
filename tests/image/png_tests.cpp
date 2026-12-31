@@ -43,7 +43,7 @@ Bytes write_and_read(const PngImage& image) {
     return read_and_remove(path);
 }
 
-// Motorun tablolu hesabından bağımsız, tanımdaki bit bit biçim.
+// The bit by bit form from the definition, independent of the engine's table-based computation.
 u32 slow_crc32(const u8* data, usize bytes) {
     u32 crc = 0xFFFFFFFFu;
     for (usize i = 0; i < bytes; ++i) {
@@ -75,10 +75,10 @@ struct Decoded {
     u32 height = 0;
     u32 channels = 0;
     usize block_count = 0;
-    Bytes pixels; // satırlar bitişik
+    Bytes pixels; // the rows are contiguous
 };
 
-// Yalnızca sıkıştırılmamış blokları ve filtresiz satırları okur.
+// Reads only uncompressed blocks and unfiltered rows.
 Decoded decode(const Bytes& file) {
     Decoded result;
     Bytes zlib;
@@ -110,7 +110,7 @@ Decoded decode(const Bytes& file) {
     usize in = 2;
     for (bool last = false; !last;) {
         REQUIRE_LE(in + 5, zlib.size());
-        REQUIRE_LE(zlib[in], 1); // blok türü 0
+        REQUIRE_LE(zlib[in], 1); // block type 0
         last = zlib[in] == 1;
         const u32 length = zlib[in + 1] + zlib[in + 2] * 256u;
         const u32 inverse = zlib[in + 3] + zlib[in + 4] * 256u;
@@ -133,7 +133,7 @@ Decoded decode(const Bytes& file) {
     return result;
 }
 
-// Satır sonundaki dolgu 0xEE'dir, dosyaya sızarsa pikseller kayar.
+// The padding at the end of a row is 0xEE, if it leaks into the file the pixels shift.
 void require_round_trip(u32 width, u32 height, PngFormat format, usize padding, usize block_count) {
     const u32 channels = format == PngFormat::rgba8 ? 4 : 3;
     const usize pixel_bytes = usize{width} * channels;
@@ -170,14 +170,14 @@ TEST_CASE(png_red_pixel_has_known_bytes) {
     const Bytes file =
         write_and_read({.pixels = red, .width = 1, .height = 1, .row_bytes = 3, .format = PngFormat::rgb8});
     const u8 head[] = {
-        0x89, 'P',  'N',  'G',  0x0D, 0x0A, 0x1A, 0x0A,                         // imza
+        0x89, 'P',  'N',  'G',  0x0D, 0x0A, 0x1A, 0x0A,                         // signature
         0x00, 0x00, 0x00, 0x0D, 'I',  'H',  'D',  'R',                          //
         0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, // 1x1, 8 bit RGB
         0x90, 0x77, 0x53, 0xDE,                                                 // CRC
         0x00, 0x00, 0x00, 0x0F, 'I',  'D',  'A',  'T',                          //
         0x78, 0x01,                                                             // zlib
-        0x01, 0x04, 0x00, 0xFB, 0xFF,                                           // son blok, 4 bayt
-        0x00, 0xFF, 0x00, 0x00,                                                 // filtre, piksel
+        0x01, 0x04, 0x00, 0xFB, 0xFF,                                           // last block, 4 bytes
+        0x00, 0xFF, 0x00, 0x00,                                                 // filter, pixels
         0x03, 0x01, 0x01, 0x00,                                                 // Adler
     };
     const u8 tail[] = {0x00, 0x00, 0x00, 0x00, 'I', 'E', 'N', 'D', 0xAE, 0x42, 0x60, 0x82};
@@ -202,11 +202,11 @@ TEST_CASE(png_pixels_survive_with_row_padding) {
 }
 
 TEST_CASE(png_splits_data_into_blocks) {
-    // Satır, filtre baytıyla 4369 bayt: 15 satır tam bir blok eder.
+    // A row is 4369 bytes with the filter byte: 15 rows make exactly one block.
     require_round_trip(1456, 15, PngFormat::rgb8, 0, 1);
     require_round_trip(1456, 16, PngFormat::rgb8, 0, 2);
     require_round_trip(1456, 30, PngFormat::rgb8, 0, 2);
-    // Tek satır birkaç bloğa yayılır.
+    // A single row spreads over several blocks.
     require_round_trip(40'000, 2, PngFormat::rgba8, 64, 5);
 }
 
@@ -223,7 +223,7 @@ TEST_CASE(png_fails_cleanly) {
     REQUIRE(!write_png(path.c_str(), image, small));
     REQUIRE_EQ(small.used(), used);
 
-    // Olmayan bir klasörün içi.
+    // Inside a folder that does not exist.
     Arena scratch;
     REQUIRE(scratch.init({.tag = MemoryTag::tests, .reserve_bytes = mib}));
     REQUIRE(!write_png((path + "/image.png").c_str(), image, scratch));
@@ -247,7 +247,7 @@ CHILD_CASE(png_too_large) {
     const u8 pixel[4] = {};
     Arena scratch;
     REQUIRE(scratch.init({.tag = MemoryTag::tests, .reserve_bytes = mib}));
-    // Piksellere bakılmadan reddedilir.
+    // Rejected without looking at the pixels.
     REQUIRE(!write_png(temporary_path().c_str(),
                        {.pixels = pixel,
                         .width = 40'000,
@@ -258,7 +258,7 @@ CHILD_CASE(png_too_large) {
 }
 
 TEST_CASE(png_too_large_is_refused_by_its_size) {
-    // Dar arena da reddederdi, nedeni yalnızca mesaj ayırır.
+    // A narrow arena would reject it too, only the message tells the reason apart.
     const test::ChildResult result = test::run_child("png_too_large");
     REQUIRE_EQ(result.exit_code, 0);
     REQUIRE(result.error.find("40000x40000 is too large") != std::string::npos);

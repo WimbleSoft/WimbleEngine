@@ -22,7 +22,7 @@ WorldDesc weightless_world() {
 } // namespace
 
 TEST_CASE(requests_change_bodies) {
-    const Hull box = make_box({0.5f, 0.5f, 0.5f}); // 1.000 kg, eylemsizliği 166,7 kg m2
+    const Hull box = make_box({0.5f, 0.5f, 0.5f}); // 1,000 kg, its inertia is 166.7 kg m2
     test::JobScope jobs(JobSystemDesc{.worker_count = 2});
     World world;
     world.init(weightless_world());
@@ -44,12 +44,13 @@ TEST_CASE(requests_change_bodies) {
     REQUIRE_LT(std::abs(world.state(struck).angular_velocity.y + 3.0f), 0.01f);
     REQUIRE_LT(std::abs(world.state(placed).position.y - 20.0), 1e-6);
     REQUIRE_LT(std::abs(world.previous_state(placed).position.y - 20.0), 1e-6);
-    // Kuvvet bir adımlıktır.
+    // A force lasts one step.
     world.step(*jobs);
     REQUIRE_LT(std::abs(world.state(pushed).velocity.x - 1.0f), 1e-4f);
 }
 
-// 40 cm'lik durgun küp, 30 cm ötesindeki eşine doğru birden 30 m/s alır. Çiftleri o adımda bulunmazsa 20 cm içine girer.
+// A 40 cm cube at rest suddenly gets 30 m/s toward its twin 30 cm away. If their pair is not found in that step it goes
+// 20 cm into it.
 TEST_CASE(sudden_speed_meets_the_neighbour_in_the_same_step) {
     enum class Push { velocity, velocity_request, impulse, force, move };
     const Hull box = make_box({0.2f, 0.2f, 0.2f}); // 64 kg
@@ -134,7 +135,7 @@ TEST_CASE(request_keys_decide_the_order) {
     world.requests(0, 1).set_velocity(body, {1.0f, 0.0f, 0.0f}, {});
     world.step(*jobs);
     REQUIRE_LT(std::abs(world.state(body).velocity.x - 3.0f), 1e-6f);
-    // Aynı anahtarda sonra yazılan sonra uygulanır.
+    // With the same key, what is written later is applied later.
     for (u32 i = 0; i < 5; ++i) {
         world.requests(0, 0).set_velocity(body, {static_cast<f32>(i), 0.0f, 0.0f}, {});
     }
@@ -161,7 +162,8 @@ TEST_CASE(moving_the_ground_away_wakes_sleepers) {
     REQUIRE_LT(world.state(sleeper).position.y, 0.0);
 }
 
-// Uyurken kurulmuş, noktası olmayan çift de uyandırmalı: kapı kutunun 5 cm yanından 20 cm içine taşınır.
+// A pair without points that was set up during sleep must wake too: the door is moved from 5 cm beside the box to 20 cm
+// inside it.
 TEST_CASE(moving_a_fixed_body_into_a_sleeper_wakes_it) {
     const Hull ground = make_box({5.0f, 0.5f, 5.0f});
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
@@ -185,7 +187,8 @@ TEST_CASE(moving_a_fixed_body_into_a_sleeper_wakes_it) {
     REQUIRE_LT(world.state(sleeper).position.x, -0.1);
 }
 
-// Duran kinematik kapı uzaktan gelir, uyuyanla çifti yoktur. Hızı 0 olduğu için teması tek başına uyandırmaz.
+// A kinematic door that stands still comes from afar, it has no pair with the sleeper. Since its velocity is 0 its
+// contact alone does not wake anyone.
 TEST_CASE(moving_a_still_kinematic_body_into_a_sleeper_wakes_it) {
     const Hull ground = make_box({5.0f, 0.5f, 5.0f});
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
@@ -210,7 +213,7 @@ TEST_CASE(moving_a_still_kinematic_body_into_a_sleeper_wakes_it) {
     REQUIRE_LT(world.state(sleeper).position.x, -0.1);
 }
 
-// Uyanmaya yer yokken verilen kuvvet, yer açılınca birikmiş olarak gelmez.
+// A force given while there is no space to wake does not arrive accumulated when there is.
 TEST_CASE(force_is_lost_when_there_is_no_room_to_wake) {
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
@@ -254,7 +257,7 @@ TEST_CASE(requests_same_any_workers) {
                     RequestWriter writer = world.requests(0, number);
                     const f32 push = static_cast<f32>((number * 7 + step) % 13) - 6.0f;
                     writer.force({1 + number, 1}, {push * 2000.0f, 0.0f, 0.0f});
-                    // İki parça aynı gövdeye de yazar.
+                    // Two parts write to the same body too.
                     writer.impulse_at({1 + (number * 3) % bodies, 1}, {0.0f, 0.0f, push * 100.0f}, {0.1, 0.5, push});
                     if (number % 50 == step) {
                         writer.move({1 + number, 1}, {number * 2.0, 15.0, 8.0}, test::no_rotation);
@@ -287,7 +290,7 @@ TEST_CASE(requests_written_during_steps_are_kept) {
     }
     writer.join();
     world.step(*jobs);
-    // Hiçbiri kaybolmaz ve iki kez uygulanmaz: 2.000 kez 1 N s, 1.000 kg.
+    // None is lost and none is applied twice: 2,000 times 1 N s, 1,000 kg.
     REQUIRE_LT(std::abs(world.state(body).velocity.x - 2.0f), 0.01f);
 }
 

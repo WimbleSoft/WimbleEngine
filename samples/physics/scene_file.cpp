@@ -72,7 +72,7 @@ public:
 
     template <class T>
     bool read(T* values, usize count) {
-        // Dosyadaki sayı bozuksa dev bir ayırma denenmesin diye önce yer denetlenir.
+        // The space is checked first so that a broken number in the file does not lead to a giant allocation.
         if (count > (bytes_.size() - offset_) / sizeof(T)) {
             return false;
         }

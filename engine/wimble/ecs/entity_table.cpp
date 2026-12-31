@@ -41,7 +41,7 @@ void EntityTable::release(Entity entity) {
     const u32 generation = record.generation;
     record.generation = 0;
     if (generation == std::numeric_limits<u32>::max()) {
-        // Nesil başa sarsaydı eski tutamaçlar yeniden geçerli olurdu, yuva bir daha kullanılmaz.
+        // If the generation wrapped around, old handles would become valid again, so the slot is never used again.
         return;
     }
     record.chunk = generation + 1;

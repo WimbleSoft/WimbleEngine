@@ -19,14 +19,14 @@ struct Goal {
     f32 x;
     f32 z;
 };
-// Varılan hedef sayısı.
+// The number of goals reached.
 struct GoalCount {
     u32 value;
 };
 struct PreferredSpeed {
     f32 value;
 };
-// 3x4, satır satır. Her satırın son öğesi ötelemedir.
+// 3x4, row by row. The last item of each row is the translation.
 struct Transform {
     f32 values[12];
 };

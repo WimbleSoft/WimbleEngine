@@ -12,8 +12,8 @@ namespace wimble::physics {
 
 namespace {
 
-constexpr u32 max_triangles = 1u << 24; // sekizli ağacın sekiz düzeyi
-constexpr f64 min_sine = 1e-5; // bundan ince üçgenin normali yuvarlamadan ibarettir
+constexpr u32 max_triangles = 1u << 24; // the eight levels of the 8-wide tree
+constexpr f64 min_sine = 1e-5; // the normal of a triangle thinner than this is nothing but rounding
 
 bool is_finite(const Vec3& v) {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
@@ -24,7 +24,7 @@ u32 mix(u32 hash, u32 value) {
     return hash ^ (hash >> 15);
 }
 
-// Alansız üçgende sıfır döner.
+// Returns zero for a triangle without area.
 Vec3 triangle_normal(const Vec3& a, const Vec3& b, const Vec3& c) {
     const f64 u[3] = {static_cast<f64>(b.x) - a.x, static_cast<f64>(b.y) - a.y, static_cast<f64>(b.z) - a.z};
     const f64 v[3] = {static_cast<f64>(c.x) - a.x, static_cast<f64>(c.y) - a.y, static_cast<f64>(c.z) - a.z};
@@ -42,7 +42,7 @@ Vec3 triangle_normal(const Vec3& a, const Vec3& b, const Vec3& c) {
     return {static_cast<f32>(n[0] / size), static_cast<f32>(n[1] / size), static_cast<f32>(n[2] / size)};
 }
 
-// Aynı yerdeki köşelerin hepsi en küçük numaralısına bağlanır.
+// All corners at the same place are linked to the one with the smallest number.
 bool weld(Arena& arena, const Vec3* vertices, u32 count, u32* remap) {
     const u32 size = std::bit_ceil(2 * count);
     u32* table = arena.alloc_array<u32>(size);
@@ -54,7 +54,7 @@ bool weld(Arena& arena, const Vec3* vertices, u32 count, u32* remap) {
     }
     for (u32 i = 0; i < count; ++i) {
         const Vec3& p = vertices[i];
-        // Eksi sıfır artı sıfıra döner.
+        // Minus zero turns into plus zero.
         u32 slot = mix(mix(mix(0, std::bit_cast<u32>(p.x + 0.0f)), std::bit_cast<u32>(p.y + 0.0f)),
                        std::bit_cast<u32>(p.z + 0.0f)) &
                    (size - 1);
@@ -73,7 +73,7 @@ bool weld(Arena& arena, const Vec3* vertices, u32 count, u32* remap) {
     return true;
 }
 
-// neighbors önce kenar numarasını (3 * üçgen + kenar) tutar.
+// neighbors first holds the edge number (3 * triangle + edge).
 bool connect(Arena& arena, MeshTriangle* triangles, u32 count) {
     struct Edge {
         u32 first;

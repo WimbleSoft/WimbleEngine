@@ -17,7 +17,7 @@ namespace {
 constexpr f32 degree = 0.0174532925f;
 constexpr DVec3 pivot{0.0, 5.0, 0.0};
 
-// Bağlantı noktası sabit gövdede köktedir.
+// On a static body the connection point is at the origin.
 f32 gap_at_pivot(const BodyState& state, const Vec3& anchor) {
     return length(to_vec3(state.position - pivot) + rotate(state.rotation, anchor));
 }
@@ -62,17 +62,17 @@ TEST_CASE(pendulum) {
         before = now;
     }
     REQUIRE_GE(crossings.size(), usize{5});
-    // Dördü iki tam salınım.
+    // The four are two full swings.
     const f64 period = 0.5 * (crossings[4] - crossings[0]);
     REQUIRE_LE(std::abs(period - 2.01), 0.0201);
 }
 
 namespace {
 
-// Kök, bağlantı noktasının 0,3 m üstünde.
+// The origin is 0.3 m above the connection point.
 constexpr Vec3 bone_anchor{0.0f, -0.3f, 0.0f};
 
-// Bağlantı noktası çevresinde dönmeye başlayan kapsül.
+// A capsule that starts turning around its connection point.
 BodyId add_bone(World& world, const Vec3& turn) {
     return test::add_round(world, 0.1f, 0.2f, BodyType::dynamic, pivot + -bone_anchor, test::no_rotation,
                            cross(turn, -bone_anchor), turn);
@@ -83,7 +83,7 @@ struct Range {
     f32 highest = 0.0f;
 };
 
-// measure(dönüş) derece verir.
+// measure(rotation) gives degrees.
 template <class Measure>
 Range swing(World& world, JobSystem& jobs, BodyId bone, const Measure& measure) {
     Range range;
@@ -104,7 +104,7 @@ TEST_CASE(joint_limits) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
     const Hull box = make_box({0.1f, 0.1f, 0.1f});
 
-    // Koni, yer çekimsiz ve kemiğin ağırlığı sınıra yüklenmişken.
+    // The cone, without gravity and with the weight of the bone loaded onto the limit.
     for (const f32 gravity : {0.0f, 9.81f}) {
         World world;
         WorldDesc desc = test::small_world();
@@ -142,7 +142,7 @@ TEST_CASE(joint_limits) {
         REQUIRE_LE(range.highest, 23.0f);
     }
 
-    // Menteşe dünyanın Z ekseninde. Başlangıç hızının X'i eksenin dışındadır, eklem onu yok eder.
+    // The hinge is on the world's Z axis. The X of the initial velocity is off the axis, the joint removes it.
     for (const f32 side : {-1.0f, 1.0f}) {
         World world;
         WorldDesc desc = test::small_world();
@@ -176,8 +176,8 @@ TEST_CASE(joint_limits) {
 }
 
 TEST_CASE(hinge_limit_at_half_turn) {
-    // 180 derece açılan kapak: yataydan başlar, öbür yanda yer çekimiyle sınırına dayanır. Açı orada pi'yi biraz aşar
-    // ve -pi'ye atlar, kapak yasak yarıya savrulmamalı.
+    // A lid that opens by 180 degrees: it starts horizontal and rests on its limit on the other side with gravity.
+    // There the angle goes slightly past pi and jumps to -pi, the lid must not be flung into the forbidden half.
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
     const Hull box = make_box({0.1f, 0.1f, 0.1f});
     const Vec3 z{0.0f, 0.0f, 1.0f};
@@ -208,7 +208,7 @@ TEST_CASE(hinge_limit_at_half_turn) {
 }
 
 TEST_CASE(twist_limit_holds_when_bent) {
-    // 60 derece yatmış kemik kendi ekseninde döner. Küre: eylemsizliği her yönde aynı.
+    // A bone leaning by 60 degrees turns on its own axis. A sphere: its inertia is the same in every direction.
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
     const Hull box = make_box({0.1f, 0.1f, 0.1f});
     const Quat bent = test::rotation_about({1.0f, 0.0f, 0.0f}, 60.0f * degree);
@@ -224,7 +224,7 @@ TEST_CASE(twist_limit_holds_when_bent) {
         joint.twist = 20.0f * degree;
         REQUIRE(world.is_joint_valid(world.create_joint(joint)));
         f32 highest = 0.0f;
-        // Sınırdan sonra kemik yana savrulur, tam ters duruşa varmadan durulur.
+        // After the limit the bone swings sideways, it stops before it reaches the exactly opposite pose.
         for (u32 i = 0; i < 8; ++i) {
             world.step(*jobs);
             const Quat rotation = world.state(joint.b).rotation;
@@ -238,7 +238,7 @@ TEST_CASE(twist_limit_holds_when_bent) {
 
 namespace {
 
-// Merkezinden sabit gövdeye bağlı, Y çevresinde dönen küre.
+// A sphere attached at its center to a static body, turning around Y.
 template <class Desc>
 void require_friction_stops(Desc joint) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
@@ -249,7 +249,7 @@ void require_friction_stops(Desc joint) {
     joint.b = test::add_round(world, 0.2f, 0.0f, BodyType::dynamic, pivot, test::no_rotation, {}, {0.0f, 4.0f, 0.0f});
     joint.friction_torque = 2.0f;
     REQUIRE(world.is_joint_valid(world.create_joint(joint)));
-    // 33,51 kg, 0,5362 kg m2: saniyede 3,730 rad/s yavaşlar, 1,07 saniyede durur.
+    // 33.51 kg, 0.5362 kg m2: it slows down by 3.730 rad/s per second and stops in 1.07 seconds.
     for (u32 i = 0; i < 30; ++i) {
         world.step(*jobs);
     }
@@ -260,13 +260,13 @@ void require_friction_stops(Desc joint) {
     REQUIRE_LE(length(world.state(joint.b).angular_velocity), 0.001f);
 }
 
-// İki dönüşün arasındaki açı.
+// The angle between two rotations.
 f32 angle_between(const Quat& a, const Quat& b) {
     const Quat turn = conjugate(a) * b;
     return 2.0f * std::atan2(length(Vec3{turn.x, turn.y, turn.z}), std::abs(turn.w));
 }
 
-// Sınırını 60 derece aşmış duran küre 30 dereceye döner, saniyede en çok 10 radyanla.
+// A resting sphere that is 60 degrees past its limit returns to 30 degrees, at 10 radians per second at most.
 template <class Desc>
 void require_gentle_return(Desc joint, const Vec3& axis) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
@@ -344,7 +344,7 @@ TEST_CASE(destroy_jointed_body) {
     world.step(*jobs);
     REQUIRE_EQ(world.stats().joints, 0u);
 
-    // Boşalan yer yeniden kullanılır, eski kimlikler geçersiz kalır.
+    // The freed place is used again, the old ids stay invalid.
     const JointId ac = connect(world, a, c, {1.0f, 0.0f, 0.0f}, {-1.0f, 0.0f, 0.0f});
     REQUIRE(world.is_joint_valid(ac));
     REQUIRE(!world.is_joint_valid(ab));
@@ -359,7 +359,7 @@ TEST_CASE(jointed_neighbours_do_not_collide) {
     WorldDesc desc = test::small_world();
     desc.gravity = 0.0f;
     world.init(desc);
-    // Üçü de iç içe. a ile c'nin arasında eklem yok, yalnızca onlar çarpışır.
+    // All three overlap. There is no joint between a and c, only those collide.
     const BodyId a = add_ball(world, {0.0, 0.0, 0.0});
     const BodyId b = add_ball(world, {0.3, 0.0, 0.0});
     const BodyId c = add_ball(world, {0.0, 0.2, 0.0});
@@ -369,7 +369,7 @@ TEST_CASE(jointed_neighbours_do_not_collide) {
     REQUIRE_EQ(world.stats().pairs, 1u);
     REQUIRE_EQ(world.stats().manifolds, 1u);
 
-    // Eklem gidince çift bulunur, temas varken kurulan eklem çifti siler.
+    // When the joint goes the pair is found, a joint set up during a contact removes the pair.
     world.destroy_joint(ab);
     world.step(*jobs);
     REQUIRE_EQ(world.stats().pairs, 2u);
@@ -413,7 +413,7 @@ TEST_CASE(joint_colors_are_disjoint) {
     for (const u32 times : seen) {
         REQUIRE_EQ(times, 1u);
     }
-    // Göğüste dört eklem var, daha az renk olamaz.
+    // The chest has four joints, there cannot be fewer colors.
     REQUIRE_GE(used_colors, 4u);
     REQUIRE_LE(used_colors, 6u);
 }
@@ -433,7 +433,7 @@ TEST_CASE(full_joints_return_invalid) {
     world.destroy_joint(first);
     REQUIRE(world.is_joint_valid(connect(world, hub, c)));
 
-    // Yer var ama ortadaki gövdenin bütün renkleri dolu.
+    // There is space, but all colors of the body in the middle are taken.
     World crowded;
     crowded.init(test::small_world());
     const BodyId center = add_ball(crowded, {0.0, 0.0, 0.0});

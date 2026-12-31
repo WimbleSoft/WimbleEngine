@@ -90,7 +90,7 @@ TEST_CASE(ecs_query_numbers_its_chunks) {
     world.for_each_chunk(numbers, [&calls](const ChunkView&, const Number*) { ++calls; });
     REQUIRE_EQ(calls, 0);
 
-    // Bir archetype birkaç chunk, biri boş, biri chunk başına tek satır, biri yarım chunk.
+    // One archetype has several chunks, one is empty, one has a single row per chunk, one has half a chunk.
     for (u64 i = 0; i < 2500; ++i) {
         world.create_entity(Number{i});
     }
@@ -121,7 +121,7 @@ TEST_CASE(ecs_query_numbers_its_chunks) {
     REQUIRE_EQ(numbers.entity_count(), 2600);
 }
 
-// Her çağrı yeni kayıt açsaydı, sorgusunu her karede alan kod belleği doldururdu.
+// If every call opened a new record, code that takes its query every frame would fill the memory.
 TEST_CASE(ecs_equal_queries_share_their_record) {
     test::register_components();
     const test::BudgetScope scope(MemoryTag::ecs, 64 * mib);
@@ -135,8 +135,7 @@ TEST_CASE(ecs_equal_queries_share_their_record) {
     REQUIRE_EQ(memory_usage(MemoryTag::ecs).current, before);
 }
 
-// Yalnızca okuyan dolaşmalar paralel olabilir. Kilit sayacı bir artırmayı kaybederse sonraki değişiklik süreci
-// durdurur.
+// Iterations that only read can be parallel. If the lock counter loses an increment, the next change stops the process.
 TEST_CASE(ecs_world_can_be_read_by_two_jobs) {
     test::register_components();
     test::JobScope jobs(JobSystemDesc{.worker_count = 2});
@@ -166,7 +165,7 @@ TEST_CASE(ecs_world_can_be_read_by_two_jobs) {
     REQUIRE_EQ(sum.load(), u64{50} * 2 * 1000 * 4950);
 }
 
-// --- Süreci kapatması beklenen durumlar ---
+// --- Cases expected to end the process ---
 
 CHILD_CASE(child_ecs_changes_structure_while_iterating) {
     test::register_components();

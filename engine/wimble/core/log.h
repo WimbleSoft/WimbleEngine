@@ -2,7 +2,7 @@
 
 namespace wimble {
 
-// stderr'e printf biçimli tek bir mesaj ve satır sonu yazar.
+// Writes a single printf-formatted message and a newline to stderr.
 void log_error(const char* format, ...);
 
 } // namespace wimble

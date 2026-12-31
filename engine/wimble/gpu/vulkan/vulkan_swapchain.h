@@ -6,24 +6,24 @@
 
 namespace wimble::gpu::vulkan {
 
-// VkResult dönenler yalnızca gerçek hatayı bildirir. Swapchain'in eskimesi hata değildir: o kare ekrana verilmez ve
-// refresh yenisini kurar.
+// Those returning VkResult report only real errors. An outdated swapchain is not an error: that frame is not presented
+// and refresh creates a new one.
 class Swapchain {
 public:
-    // Başarısızlıkta log yazar.
+    // Logs on failure.
     [[nodiscard]] bool init(const Context& context, HWND window, u32 width, u32 height, bool vsync);
-    // Kuyruk boşken çağrılır.
+    // Called while the queue is empty.
     void destroy();
 
-    // Pencerenin yeni boyutu.
+    // The new size of the window.
     [[nodiscard]] VkResult resize(u32 width, u32 height);
-    // Swapchain eskimişse yeniden kurar, bunun için kuyruğu bekler. Kare açılırken çağrılır.
+    // Recreates the swapchain if it is outdated and waits for the queue to do so. Called when a frame is opened.
     [[nodiscard]] VkResult refresh() { return stale_ ? build() : VK_SUCCESS; }
 
-    // slot'un önceki karesi GPU'da bitmiş olmalı. Görüntü alındı mı, has_image söyler.
+    // The slot's previous frame must have finished on the GPU. has_image says whether an image was acquired.
     [[nodiscard]] VkResult acquire(u32 slot);
-    // Görüntü alınmışsa, submit_semaphore'u bekleyerek ekrana verir. Diğerlerinden farklı olarak eskimeyi de bildirir:
-    // VK_ERROR_OUT_OF_DATE_KHR dönerse kare gösterilmemiştir.
+    // If an image was acquired, presents it after waiting on submit_semaphore. Unlike the others it also reports being
+    // outdated: if it returns VK_ERROR_OUT_OF_DATE_KHR the frame was not shown.
     [[nodiscard]] VkResult present();
 
     [[nodiscard]] bool exists() const { return surface_ != VK_NULL_HANDLE; }
@@ -34,14 +34,14 @@ public:
     [[nodiscard]] VkSemaphore submit_semaphore() const { return submit_semaphores_[image_index_]; }
 
 private:
-    // İki kare uçuştayken üçüncüsü ekranda durabilsin. Sürücü daha çoğunu verebilir.
+    // So a third can stay on the screen while two frames are in flight. The driver may give more.
     static constexpr u32 wanted_images = 3;
     static constexpr u32 max_images = 8;
 
     [[nodiscard]] bool select_format();
     [[nodiscard]] bool select_present_mode(bool vsync);
     [[nodiscard]] VkResult create_semaphore(VkSemaphore& semaphore) const;
-    // Pencere bildirilen boyda değilse ya da küçültülmüşse kurmaz ve eskimiş kalır.
+    // If the window does not have the reported size or is minimized, does not create it and stays outdated.
     [[nodiscard]] VkResult build();
     void destroy_images();
 
@@ -54,7 +54,8 @@ private:
 
     VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
     VkImage images_[max_images] = {};
-    // Görüntü başına: ekran, kare GPU'da bittikten sonra da bekliyor olabilir. Aynı görüntü yeniden alınınca biter.
+    // Per image: the screen can still be waiting after the frame finishes on the GPU. It ends when the same image is
+    // acquired again.
     VkSemaphore submit_semaphores_[max_images] = {};
     VkSemaphore acquire_semaphores_[frames_in_flight] = {};
     u32 image_index_ = 0;

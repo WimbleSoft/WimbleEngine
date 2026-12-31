@@ -10,15 +10,15 @@
 
 namespace crowd_bench {
 
-// servers_cpp sürümü: düz diziler ve Godot'nun WorkerThreadPool'u.
+// The servers_cpp version: flat arrays and Godot's WorkerThreadPool.
 class CrowdServers : public godot::Node {
     GDCLASS(CrowdServers, godot::Node)
 
 public:
-    // Bir kez. thread_count 1 ise havuz hiç kullanılmaz.
+    // Once. If thread_count is 1 the pool is never used.
     void setup(int64_t agent_count, int64_t thread_count);
     bool write_state(const godot::String& path) const;
-    // Son adımın havuza verilmeyen kısmı.
+    // The part of the last step that was not given to the pool.
     int64_t serial_ns() const { return serial_ns_; }
 
     void _physics_process(double delta) override;
@@ -28,10 +28,10 @@ protected:
 
 private:
     struct Matrix {
-        f32 values[12]; // 3x4, satır satır
+        f32 values[12]; // 3x4, row by row
     };
 
-    // Phase'i [0, count) için çalıştırır, bitince döner.
+    // Runs Phase for [0, count) and returns when it is done.
     template <void (CrowdServers::*Phase)(u32)>
     void run(u32 count);
 
@@ -41,7 +41,7 @@ private:
     void sort_band(u32 band);
     void update_block(u32 block);
 
-    godot::WorkerThreadPool* pool_ = nullptr; // tek thread'de null
+    godot::WorkerThreadPool* pool_ = nullptr; // null on a single thread
     Grid grid_;
     std::vector<Vec2> positions_;
     std::vector<Vec2> velocities_;

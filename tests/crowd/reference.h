@@ -18,15 +18,16 @@ struct ReferenceAgent {
     f32 matrix[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
 };
 
-// docs/asama-1.md içindeki sahnenin düz yazımı: tek thread, ECS yok. samples/crowd ile ortak tek kodu rastgele sayı
-// üretecidir. Hızlı olması değil, sözleşmeyle satır satır karşılaştırılabilmesi önemli.
+// The scene in docs/stage-1.md written plainly: one thread, no ECS. The only code it shares with samples/crowd is the
+// random number generator. What matters is not that it is fast but that it can be compared with the contract line by
+// line.
 struct ReferenceCrowd {
     explicit ReferenceCrowd(u32 count);
 
     void step();
 
     f32 side;
-    std::vector<ReferenceAgent> agents; // sıra ajan numarasıdır
+    std::vector<ReferenceAgent> agents; // the order is the agent number
 };
 
 } // namespace wimble::test

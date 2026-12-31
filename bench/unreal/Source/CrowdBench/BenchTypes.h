@@ -7,7 +7,7 @@
 
 #include "BenchTypes.generated.h"
 
-// Alanlar samples/crowd/components.h ile aynı boyuttadır: iki ECS aynı veriyi dolaşır.
+// The fields have the same sizes as in samples/crowd/components.h: both ECSs iterate over the same data.
 
 USTRUCT()
 struct FBenchAgentId : public FMassFragment
@@ -61,7 +61,7 @@ struct FBenchTransform : public FMassFragment
 	float Values[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
 };
 
-// Unreal'ın alışılmış yolu: ajan başına bir actor ve bir Tick. Simülasyonun x ve z'si, Unreal'ın X ve Y'sidir.
+// Unreal's usual way: one actor and one Tick per agent. The simulation's x and z are Unreal's X and Y.
 UCLASS()
 class ACrowdAgent : public AActor
 {
@@ -84,7 +84,7 @@ private:
 	uint32 Agent = 0;
 };
 
-// Hafif döngünün actor karşılığı: konum += hız * dt.
+// The actor counterpart of the light loop: position += velocity * dt.
 UCLASS()
 class AMovingActor : public AActor
 {

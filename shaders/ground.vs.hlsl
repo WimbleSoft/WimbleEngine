@@ -5,10 +5,10 @@ struct VertexOutput {
     float3 world_position : POSITION0;
 };
 
-// Kamerayı izler. Kenarı sisin tamamen kapattığı uzaklıktadır, görünmez.
+// Follows the camera. Its edge is at the distance where the fog covers it completely, it is not visible.
 static const float half_size = 4000.0;
 
-// Yukarıdan bakınca saat yönünün tersine, xz.
+// Counterclockwise seen from above, xz.
 static const float2 corners[6] = {
     float2(-1.0, -1.0), float2(-1.0, 1.0), float2(1.0, 1.0),
     float2(-1.0, -1.0), float2(1.0, 1.0), float2(1.0, -1.0),

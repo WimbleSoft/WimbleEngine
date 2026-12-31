@@ -8,7 +8,7 @@ namespace wimble::physics {
 
 namespace {
 
-// Manifold'un float sırasıyla alanları.
+// The fields of Manifold in float order.
 constexpr usize point_floats = sizeof(ManifoldPoint) / sizeof(f32);
 constexpr usize anchor_a_at = offsetof(ManifoldPoint, anchor_a) / sizeof(f32);
 constexpr usize anchor_b_at = offsetof(ManifoldPoint, anchor_b) / sizeof(f32);
@@ -20,7 +20,7 @@ static_assert(offsetof(BodyRecord, rotation) == 6 * sizeof(f32));
 static_assert(offsetof(BodyRecord, velocity) == 10 * sizeof(f32));
 
 constexpr f32 tiny = 1e-30f;
-// Yüzeyden bu kadar uzaktaki noktanın sürtünmede payı yoktur, m.
+// A point this far from the surface has no share in friction, m.
 constexpr f32 friction_range = 0.005f;
 
 constexpr Manifold empty_manifold{};
@@ -32,9 +32,10 @@ Vec3W<W> keep(const typename W::Mask& mask, const Vec3W<W>& v) {
     return {select(mask, v.x, zero), select(mask, v.y, zero), select(mask, v.z, zero)};
 }
 
-// Normale dik bir birim vektör. A'nın eksenlerinde hesaplanır: normal orada değişmedikçe yön de değişmez ve
-// saklanan sürtünme impulsu sonraki adımda aynı yöndedir. Kural contact_tangent'takiyle aynı kalmalı: normal
-// değişince impulsu yeni yönlere o çevirir.
+// A unit vector perpendicular to the normal. Computed in A's axes: as long as the normal does not change there the
+// direction does not change either, and the stored friction impulse has the same direction in the next step. The rule
+// must stay the same as in contact_tangent: when the normal changes, that is what turns the impulse to the new
+// directions.
 template <class W>
 Vec3W<W> find_tangent(const Vec3W<W>& n) {
     const W zero = splat<W>(0.0f);
@@ -67,7 +68,7 @@ RecordMotion<W> load_velocity(const BodyRecord* const (&records)[8]) {
     return {{rows[2], rows[3], rows[4]}, {rows[5], rows[6], rows[7]}};
 }
 
-// Aynı iki malzeme çoğunlukla art arda gelir, karekök bir kez alınır.
+// The same two materials mostly come one after another, so the square root is taken once.
 class MaterialMixer {
 public:
     explicit MaterialMixer(const Material* materials)
@@ -89,14 +90,14 @@ private:
     u8 b_ = 0;
 };
 
-// Sekiz yüzeyin katsayıları, nokta başına.
+// The coefficients of eight surfaces, per point.
 struct PointMaterials {
     alignas(simd_alignment) f32 friction[4][8];
     alignas(simd_alignment) f32 restitution[4][8];
-    bool has_border; // bir yüzeyin noktaları farklı malzemelerde, değilse yalnızca ilk satırlar yazılıdır
+    bool has_border; // the points of a surface are on different materials, otherwise only the first rows are written
 };
 
-// used'dan sonraki şeritler boştur.
+// The lanes after used are empty.
 void load_materials(MaterialMixer& mixer, const Manifold* const (&manifolds)[8], u32 used, PointMaterials& out) {
     out.has_border = false;
     for (u32 lane = 0; lane < 8; ++lane) {
@@ -123,7 +124,8 @@ void load_materials(MaterialMixer& mixer, const Manifold* const (&manifolds)[8],
     }
 }
 
-// İlk noktaya göre farkların toplamı: tek malzemeli yüzeyin katsayısı, ağırlıkların toplamı tam 1 olmasa da değişmez.
+// The sum of the differences from the first point: the coefficient of a surface with one material does not change even
+// if the weights do not add up to exactly 1.
 template <class W>
 W weigh(const f32 (&values)[4][8], const W (&weights)[4], bool has_border) {
     const W first = load_aligned<W>(values[0]);
@@ -137,7 +139,7 @@ W weigh(const f32 (&values)[4][8], const W (&weights)[4], bool has_border) {
     return max(sum, splat<W>(0.0f));
 }
 
-// Birden çok yuvada geçen gövdeleri bulur ve parçalarının kütlesine göre ters kütleleri büyütür.
+// Finds bodies that appear in more than one slot and raises the inverse masses to match the mass of their parts.
 template <class W>
 void split_repeated_bodies(ContactBatch<W>& batch) {
     alignas(simd_alignment) f32 pieces[2][8];
@@ -242,7 +244,7 @@ void prepare_contacts(const ContactSources& sources, const ContactSet& contacts,
         batch.normal = normal;
         batch.tangent = tangent;
 
-        // --- Noktalar ---
+        // --- Points ---
 
         const W mass_sum = batch.inverse_mass_a + batch.inverse_mass_b;
         const W count = load_aligned<W>(counts);
@@ -250,21 +252,22 @@ void prepare_contacts(const ContactSources& sources, const ContactSet& contacts,
         Vec3W<W> r_b[4];
         Vec3W<W> turned_a[4]; // I^-1 cross(r, n)
         Vec3W<W> turned_b[4];
-        W active[4]; // 1 ya da 0
+        W active[4]; // 1 or 0
         for (u32 k = 0; k < 4; ++k) {
             ContactBatchPoint<W>& point = batch.points[k];
             const usize at = k * point_floats;
             const auto used = less(splat<W>(static_cast<f32>(k)), count);
             active[k] = select(used, one, zero);
-            // Boş noktanın yuvasında önceki temastan kalan değerler durur.
+            // The slot of an empty point holds values left from an earlier contact.
             const Vec3W<W> on_a = keep<W>(used, turn_a * vector_field(at + anchor_a_at));
             const Vec3W<W> on_b = keep<W>(used, turn_b * vector_field(at + anchor_b_at));
             const Vec3W<W> between = offset + (on_b - on_a);
             point.separation = dot(normal, between);
-            // Yüzey yeniden kullanıldıkça iki nokta birbirinden kayar. Kuvvet iki gövdeye aynı dünya noktasından,
-            // ikisinin ortasından uygulanmazsa açısal momentum doğardı. Önceden kurulan temasın noktaları ise değecekleri
-            // anda birleşir: her gövdede kendi noktası doğrudur. Yandan gelen cismin noktası düzleme şimdiden yakın
-            // olabilir, onu yüzey boyunca uzaklığı ele verir: yeniden kullanılan yüzey bu kadar kaymaz.
+            // As a surface is reused, the two points slide away from each other. If the force were not applied to both
+            // bodies at the same world point, the middle of the two, it would create angular momentum. The points of a
+            // contact made ahead, however, meet at the moment they touch: on each body its own point is right. The
+            // point of a body coming from the side can already be close to the plane, its distance along the surface
+            // gives it away: a reused surface does not slide that far.
             const W slip_square = fnma(point.separation, point.separation, dot(between, between));
             const auto touches =
                 mask_and(used, mask_and(less_equal(point.separation, splat<W>(contact_margin)),
@@ -291,23 +294,24 @@ void prepare_contacts(const ContactSources& sources, const ContactSet& contacts,
         batch.coupling[4] = coupling(1, 3);
         batch.coupling[5] = coupling(2, 3);
 
-        // --- Sürtünme ve burulma, değen noktaların ortasında ---
+        // --- Friction and twist, at the middle of the touching points ---
 
-        // Listedeki bir nokta yüzeyden santimetrelerce uzakta olabilir. Ağırlık impulstan gelmez: kayan merkez gövdeyi
-        // eğer, eğilen gövdede yük daha çok kayar ve duran kutu titrerdi. Önceden kurulan temasta hiçbir nokta henüz
-        // değmez, uzaklık o zaman en yakınından ölçülür: önce o değecektir.
+        // A point in the list can be centimeters away from the surface. The weight does not come from the impulse: a
+        // shifting center tilts the body, on a tilted body the load shifts more, and a resting box would jitter. In a
+        // contact made ahead no point touches yet, then the distance is measured from the closest one: that one will
+        // touch first.
         W nearest = splat<W>(1e30f);
         for (u32 k = 0; k < 4; ++k) {
             nearest = min(nearest, select(less(zero, active[k]), batch.points[k].separation, nearest));
         }
         nearest = max(nearest, zero);
-        W nearness[4]; // değende 1, ondan friction_range kadar uzakta ve boş noktada 0
+        W nearness[4]; // 1 on a touching point, 0 at friction_range away from it and on an empty point
         for (u32 k = 0; k < 4; ++k) {
             const W left = fnma(splat<W>(1.0f / friction_range), batch.points[k].separation - nearest, one);
             nearness[k] = active[k] * max(min(left, one), zero);
         }
         const W share = inverse_or_zero((nearness[0] + nearness[1]) + (nearness[2] + nearness[3]));
-        W weights[4]; // toplamı 1, boş şeritte 0
+        W weights[4]; // their sum is 1, 0 on an empty lane
         for (u32 k = 0; k < 4; ++k) {
             weights[k] = nearness[k] * share;
         }
@@ -348,12 +352,13 @@ void prepare_contacts(const ContactSources& sources, const ContactSet& contacts,
         batch.friction_impulse[0] = field(friction_impulse_at);
         batch.friction_impulse[1] = field(friction_impulse_at + 1);
 
-        // --- Sekme ---
+        // --- Bounce ---
 
         batch.restitution = weigh<W>(materials.restitution, weights, materials.has_border);
         batch.bouncy_lanes = static_cast<u8>(bits(less(zero, batch.restitution)));
         if (batch.bouncy_lanes != 0) {
-            // Askıdaki ve uyanmaya yer bekleyen gövde yerinde durur. Kayıttaki hızı sonrası içindir, ondan sekilmez.
+            // A suspended body and one waiting for space to wake stay in place. The velocity in the record is for
+            // later, nothing bounces off it.
             for (u32 lane = 0; lane < 8; ++lane) {
                 if (batch.body_a[lane] == 0 || sources.bodies[manifolds[lane]->body_a].suspended) {
                     records_a[lane] = &idle_record;

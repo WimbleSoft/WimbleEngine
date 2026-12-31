@@ -4,7 +4,7 @@
 
 namespace wimble::viewer {
 
-// Arayüzün en küçük denemesi. Simülasyonu ve kare başına yüklemesi yok, süreleri sıfırdır.
+// The smallest trial of the interface. It has no simulation and no upload per frame, its times are zero.
 class TriangleScene final : public Scene {
 public:
     [[nodiscard]] bool init(gpu::Device& device) override;

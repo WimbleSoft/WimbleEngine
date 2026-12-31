@@ -24,7 +24,7 @@ void require_top_stays(World& world, JobSystem& jobs, BodyId top, u32 steps) {
             test::progress();
         }
     }
-    // Yumuşak temas yükle ezilir: iki kutu arasında, üstteki kutu başına 2 g / (2 pi 30)^2, on katta 2,5 cm.
+    // A soft contact is squeezed by the load: between two boxes, 2 g / (2 pi 30)^2 per box above, 2.5 cm in ten layers.
     REQUIRE_LE(std::abs(world.state(top).position.y - start.position.y), 0.04);
     REQUIRE_LT(length(world.state(top).velocity), 0.01f);
 }
@@ -53,16 +53,16 @@ TEST_CASE(pyramid_55) {
     const BodyId top{55, 1};
     REQUIRE(world.is_valid(top));
     REQUIRE_LT(std::abs(world.state(top).position.y - 9.5), 1e-6);
-    // Yığın bir saniyeden kısa sürede durulur.
+    // The pile settles in less than a second.
     require_top_stays(world, *jobs, top, test::slow_divisor == 1 ? 1800 : 90);
-    // Durulmuş yığın temasları yeniden hesaplamaz.
+    // A settled pile does not compute its contacts again.
     REQUIRE_GE(world.stats().reused_manifolds * 100, world.stats().manifolds * 95);
 }
 
 TEST_CASE(thrown_boxes_break_the_pyramids) {
-    // Yavaş derlemelerde yan yana iki piramit, z = -1,5'te: dört kutunun ikisi onlara çarpar, ikisi boşluğa gider.
-    // Çarpma büyük sahnedekiyle aynıdır, 20. adımda. İtilen kutular yavaş devrilir: süre kısaltılmaz, onun yerine
-    // aranan yıkım görülünce durulur.
+    // In slow builds two pyramids side by side, at z = -1.5: two of the four boxes hit them, two go into empty space.
+    // The impact is the same as in the large scene, in step 20. The pushed boxes topple slowly: the time is not cut,
+    // instead it stops when the expected collapse is seen.
     constexpr f64 front_z = test::slow_divisor == 1 ? 8.0 : -1.0;
     constexpr u32 pyramids = test::slow_divisor == 1 ? 36 : 2;
     constexpr u32 columns = test::slow_divisor == 1 ? 6 : 2;
@@ -83,7 +83,8 @@ TEST_CASE(thrown_boxes_break_the_pyramids) {
     for (u32 i = 0; i < boxes; ++i) {
         start.push_back(world.state({1 + i, 1}).position);
     }
-    // En öndeki sıra (en büyük z) sonuncudur. Vurulan her piramidin en az sekiz kutusu yerinden çıkmalı.
+    // The frontmost row (largest z) is the last one. At least eight boxes of every pyramid that is hit must leave their
+    // places.
     const auto count_broken = [&] {
         u32 broken = 0;
         for (u32 pyramid = pyramids - columns; pyramid < pyramids; ++pyramid) {

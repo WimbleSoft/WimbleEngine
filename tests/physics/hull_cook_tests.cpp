@@ -36,7 +36,7 @@ const Hull* cook(Arena& arena, const std::vector<Vec3>& points) {
     return cook_hull(arena, points.data(), static_cast<u32>(points.size()));
 }
 
-// Bütün köşelerin direction boyunca aralığı.
+// The range of all corners along direction.
 struct Extent {
     f32 lower = 1e30f;
     f32 upper = -1e30f;
@@ -58,9 +58,9 @@ f32 separation_along(const Hull& a, const Hull& b, const Mat3& rotation, const V
 }
 
 struct ExactSeparation {
-    f32 best; // bütün yüzler ve bütün kenar çiftleri, hiçbiri elenmeden
-    // Kenar çiftlerinden yalnızca ikisi de gövdesinin ucunda olanlar. İç içe gövdelerde best ile aynıdır. Ayrık
-    // gövdelerde best, motorun aramadığı, köşeden köşeye bakan bir eksenden gelebilir.
+    f32 best; // all faces and all edge pairs, none of them left out
+    // Of the edge pairs only those where both are at the extreme of their body. For overlapping bodies it is the same
+    // as best. For separated bodies best can come from an axis facing corner to corner that the engine does not search.
     f32 facet;
 };
 ExactSeparation exact_separations(const Hull& a, const Hull& b, const Mat3& rotation, const Vec3& position) {
@@ -113,7 +113,7 @@ TEST_CASE(hull_cook_contains_points) {
         scope.arena.reset();
         const Hull* hull = cook(scope.arena, points);
         if (hull == nullptr) {
-            continue; // dört beş nokta neredeyse düz çıkabilir
+            continue; // four or five points can come out almost flat
         }
         ++cooked;
         REQUIRE_EQ(hull->vertex_count + hull->face_count, hull->edge_count + 2);
@@ -129,7 +129,7 @@ TEST_CASE(hull_cook_contains_points) {
             REQUIRE_GT(highest, -1e-5f);
         }
         for (u32 edge = 0; edge < hull->edge_count; ++edge) {
-            // Kenar iki yüzde birden, uçları yarım kenarların başlangıcı.
+            // An edge is in two faces, its ends are the starts of the half-edges.
             const Vec3 from = get_lane(hull->vertices, hull->half_edge_origin[2 * edge]);
             const Vec3 to = get_lane(hull->vertices, hull->half_edge_origin[2 * edge + 1]);
             REQUIRE_LT(length(from + get_lane(hull->edge_directions, edge) * hull->edge_lengths[edge] - to), 1e-4f);
@@ -144,7 +144,7 @@ TEST_CASE(hull_cook_box_cloud_is_a_box) {
     CookArena scope;
     const Vec3 half{0.5f, 0.3f, 0.8f};
     const Vec3 middle{2.0f, -1.0f, 0.5f};
-    // Köşeler, kenar ve yüz ortaları ve içi: yalnızca köşeler kalmalı.
+    // Corners, the middles of edges and faces, and the inside: only the corners must stay.
     std::vector<Vec3> points;
     for (i32 x = -1; x <= 1; ++x) {
         for (i32 y = -1; y <= 1; ++y) {
@@ -204,7 +204,7 @@ TEST_CASE(hull_cook_mass_matches_samples) {
     }
 }
 
-// Eğik kutunun eylemsizliği R I R^T: çarpım terimleri de doğru işaretli olmalı.
+// The inertia of a tilted box is R I R^T: the product terms must have the right sign too.
 TEST_CASE(hull_cook_tilted_box_has_products_of_inertia) {
     CookArena scope;
     const Vec3 half{0.9f, 0.3f, 0.5f};
@@ -255,7 +255,7 @@ TEST_CASE(hull_cook_rejects_bad_input) {
     REQUIRE(cook(arena, huge) == nullptr);
     REQUIRE(cook(arena, tiny) == nullptr);
 
-    // Küre üstünde 200 nokta 32 köşeye sığmaz.
+    // 200 points on a sphere do not fit in 32 corners.
     std::vector<Vec3> ball = random_cloud(random, 200, 1.0f);
     for (Vec3& point : ball) {
         point = normalize(point);
@@ -272,7 +272,7 @@ TEST_CASE(hull_cook_same_bits) {
         const Hull* first = cook(scope.arena, points);
         const Hull* second = cook(scope.arena, points);
         REQUIRE(first != nullptr && second != nullptr);
-        // Başlıktaki 25 sayı ile dizilerin arasında dolgu var.
+        // There is padding between the 25 numbers in the header and the arrays.
         REQUIRE(std::memcmp(first, second, 25 * sizeof(f32)) == 0);
         REQUIRE(std::memcmp(first->vertices, second->vertices,
                             sizeof(Hull) - static_cast<usize>(reinterpret_cast<const u8*>(first->vertices) -
@@ -304,7 +304,7 @@ TEST_CASE(cooked_hull_pairs_match_brute_force) {
         REQUIRE_LT(std::abs(separation_along(*a, *b, turn, position, contact.normal) - contact.separation), 1e-4f);
         REQUIRE_LT(contact.separation, exact + 1e-4f);
         if (exact < 0.0f) {
-            // Yüz, kenara 2,5 mm'ye ve öbür yüze 0,5 mm'ye kadar yeğlenir.
+            // A face is preferred to an edge by up to 2.5 mm and to the other face by up to 0.5 mm.
             REQUIRE_GT(contact.separation, exact - 0.0032f);
         }
         test::progress();
@@ -315,7 +315,8 @@ TEST_CASE(cooked_hull_pairs_match_brute_force) {
 TEST_CASE(cached_axis_follows_small_motion) {
     CookArena scope;
     std::mt19937 random(12);
-    // exact_separations, yavaş derlemede çağrı başına 20 ms sürer: orada değmeyen duruşların çoğunda atlanır.
+    // exact_separations takes 20 ms per call in a slow build: there it is skipped for most of the poses that do not
+    // touch.
     constexpr u32 rounds = test::slow_divisor == 1 ? 60 : 3;
     constexpr u32 apart_interval = test::slow_divisor == 1 ? 1 : 16;
     u32 touching = 0;
@@ -328,7 +329,7 @@ TEST_CASE(cached_axis_follows_small_motion) {
         const Vec3 direction = normalize(test::random_vec3(random));
         const Vec3 spin = normalize(test::random_vec3(random));
         SatCache cache;
-        // Uzaktan yaklaşıp 1 cm girene kadar, dönerek.
+        // Coming from afar until it is 1 cm deep, while turning.
         u32 place = 0;
         for (f32 distance = 1.6f; distance > 0.2f; distance -= 0.005f) {
             const Vec3 position = direction * distance;
@@ -343,7 +344,7 @@ TEST_CASE(cached_axis_follows_small_motion) {
                     ++touching;
                     REQUIRE_LT(std::abs(separation_along(*a, *b, turn, position, contact.normal) - contact.separation),
                                1e-4f);
-                    // Saklanan eksen 5 mm'den derinde kullanılmaz, derinliği en çok 1 cm yanılır.
+                    // The stored axis is not used deeper than 5 mm, its depth is off by at most 1 cm.
                     REQUIRE_GT(contact.separation, exact.facet - 0.0105f);
                 }
                 if (exact.best < -0.01f) {
@@ -359,8 +360,8 @@ TEST_CASE(cached_axis_follows_small_motion) {
 }
 
 TEST_CASE(contact_includes_corners_beside_the_lowest_face) {
-    // Dar tabanının üstünde duran taş. Tabanın 25 cm yanında, 10 mm yukarıda kalan köşeleri de yüzeyin noktasıdır:
-    // olmasalar taş, yüzey yeniden hesaplanana kadar o yana devrilip içeri girerdi.
+    // A stone standing on its narrow base. Its corners 25 cm beside the base and 10 mm up are points of the surface
+    // too: without them the stone would tip to that side and go in until the surface was computed again.
     CookArena scope;
     std::vector<Vec3> points;
     for (const f32 x : {-1.0f, 1.0f}) {
@@ -414,11 +415,11 @@ TEST_CASE(cooked_hull_touches_round_shapes) {
             ++touching;
             REQUIRE_LT(std::abs(along(contact.normal) - contact.separation), 1e-3f);
             if (contact.separation > -0.05f) {
-                // Yüz teması kenara biraz yeğlenir.
+                // A face contact is slightly preferred to an edge.
                 REQUIRE_LT(sampled, contact.separation + 0.005f);
             }
         } else {
-            // Örneklenen yönler en yakın eksene ancak yaklaşır.
+            // Sampled directions only get close to the nearest axis.
             REQUIRE_GT(contact.separation, contact_margin - 1e-4f);
             REQUIRE_GT(sampled, contact.separation - 0.15f);
         }

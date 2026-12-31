@@ -1,20 +1,20 @@
-# Kalabalik sahnesinin Godot surumlerini wimble ile karsilastirir, docs/godot-karsilastirma.md.
+# Compares the Godot versions of the crowd scene with wimble, docs/godot-comparison.md.
 #
-#   .\bench\godot\run.ps1                                     hepsi
-#   .\bench\godot\run.ps1 -Agents 1000,10000 -Threads 1       bir bolumu
-#   .\bench\godot\run.ps1 -SkipBuild -Variants wimble         derlemeden
-#   .\bench\godot\run.ps1 -ReportOnly                         yalnizca rapor
+#   .\bench\godot\run.ps1                                     everything
+#   .\bench\godot\run.ps1 -Agents 1000,10000 -Threads 1       a part of it
+#   .\bench\godot\run.ps1 -SkipBuild -Variants wimble         without building
+#   .\bench\godot\run.ps1 -ReportOnly                         only the report
 #
-# Her birlesim build\godot\runs altinda kendi dosyalarini yazar. Rapor orada bulunan butun birlesimlerden uretilir,
-# bu yuzden olcum parca parca yapilabilir.
+# Each combination writes its own files under build\godot\runs. The report is made from all combinations found there, so
+# the measurement can be done piece by piece.
 #
-# Cikis kodu: raporda basarisiz ya da gecersiz birlesim varsa ya da derleme bozulduysa 1.
+# Exit code: 1 if the report has a failed or invalid combination or if the build broke.
 [CmdletBinding()]
 param(
     [string]$GodotEditor,
     [string]$GodotTemplate,
     [string]$GodotCppDir,
-    # Metin dizisi, cunku powershell -File "1000,10000" yazimini tek bir sayi sanir.
+    # A string array, because powershell -File takes "1000,10000" for a single number.
     [string[]]$Variants = @('wimble', 'nodes_gd', 'nodes_cpp', 'manager_gd', 'servers_cpp'),
     [string[]]$Agents = @('1000', '10000', '50000', '100000'),
     [string[]]$Threads = @('1', '8', '16', '32'),
@@ -40,14 +40,9 @@ $threadedVariants = @('wimble', 'servers_cpp')
 $warmupSteps = 60
 $lastStep = 360
 $minMeasuredSteps = 30
-$runTimeoutSec = 300 # programlarin kendi siniri 60 saniye, kurulum ve kapanis bunun disinda
+$runTimeoutSec = 300 # the programs have their own limit of 60 seconds, setup and shutdown are outside it
 $buildTimeoutSec = 180
-$turkish = [Globalization.CultureInfo]::GetCultureInfo('tr-TR')
-
-# Betik ASCII kalir, rapordaki Turkce harfler \uXXXX ile yazilir.
-function T([string]$Escaped) {
-    [regex]::Unescape($Escaped)
-}
+$culture = [Globalization.CultureInfo]::InvariantCulture
 
 function Write-Text([string]$Path, [string]$Text) {
     [IO.File]::WriteAllText($Path, $Text, (New-Object Text.UTF8Encoding $false))
@@ -67,30 +62,30 @@ function Remove-Directory([string]$Path) {
     }
 }
 
-# --- Surec ---
+# --- Process ---
 
-# Godot'nun Windows surumu GUI programidir, & ile cagrilinca beklenmez.
+# The Windows version of Godot is a GUI program, & does not wait for it.
 function Invoke-Program([string]$Exe, [string[]]$Arguments, [string]$LogBase, [int]$TimeoutSec) {
     $out = "$LogBase.out.txt"
     $err = "$LogBase.err.txt"
-    # Start-Process bagimsiz degiskenleri tirnaklamadan birlestirir.
+    # Start-Process joins the arguments without quoting them.
     $quoted = @($Arguments | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } })
     $p = Start-Process -FilePath $Exe -ArgumentList $quoted -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError $err
-    # Okunmazsa cikis kodu bos gelir.
+    # If it is not read the exit code comes back empty.
     $null = $p.Handle
     $finished = $p.WaitForExit($TimeoutSec * 1000)
     if (-not $finished) {
-        # Editorun konsol surumu asil programi ayri bir surecte baslatir, ikisi de kapanmali.
+        # The console version of the editor starts the real program in a separate process, both must close.
         Start-Process -FilePath 'taskkill.exe' -ArgumentList '/PID', $p.Id, '/T', '/F' -NoNewWindow -Wait `
             -RedirectStandardOutput "$LogBase.kill.out.txt" -RedirectStandardError "$LogBase.kill.err.txt"
         $null = $p.WaitForExit(10000)
     }
     $failure = $null
     if (-not $finished) {
-        $failure = (T 'zaman a\u015f\u0131m\u0131, {0} saniye') -f $TimeoutSec
+        $failure = ('timeout, {0} seconds') -f $TimeoutSec
     }
     elseif ($p.ExitCode -ne 0) {
-        $failure = (T '\u00e7\u0131k\u0131\u015f kodu {0} (0x{0:X8})') -f $p.ExitCode
+        $failure = 'exit code {0} (0x{0:X8})' -f $p.ExitCode
         $tail = Get-LogTail @($err, $out)
         if ($tail) {
             $failure = "${failure}: $tail"
@@ -99,7 +94,7 @@ function Invoke-Program([string]$Exe, [string[]]$Arguments, [string]$LogBase, [i
     [pscustomobject]@{ ExitCode = $p.ExitCode; Finished = $finished; Failure = $failure; OutFile = $out }
 }
 
-# Bos olmayan ilk dosyanin son satirlari, tek satirda.
+# The last lines of the first non-empty file, on one line.
 function Get-LogTail([string[]]$Paths) {
     foreach ($path in $Paths) {
         if (-not (Test-Path -LiteralPath $path)) {
@@ -131,7 +126,7 @@ function Set-OwnAffinity([IntPtr]$Mask) {
     [Diagnostics.Process]::GetCurrentProcess().ProcessorAffinity = $Mask
 }
 
-# 1 saniyedeki toplam CPU yuku, yuzde. Get-Counter kullanilmaz, sayac adlari Windows'un diline gore degisir.
+# Total CPU load over 1 second, percent. Get-Counter is not used, counter names change with the language of Windows.
 function Measure-CpuLoad {
     if (-not ('CrowdBench.Native' -as [type])) {
         Add-Type -Namespace CrowdBench -Name Native -MemberDefinition @'
@@ -147,7 +142,7 @@ public static extern bool GetSystemTimes(out long idle, out long kernel, out lon
     if (-not ($first -and $second)) {
         throw 'GetSystemTimes failed'
     }
-    # kernel, bos sureyi de icerir.
+    # kernel also includes the idle time.
     $total = ($kernel1 - $kernel0) + ($user1 - $user0)
     if ($total -le 0) {
         return 0.0
@@ -155,7 +150,7 @@ public static extern bool GetSystemTimes(out long idle, out long kernel, out lon
     [math]::Round(100.0 * ($total - ($idle1 - $idle0)) / $total, 1)
 }
 
-# --- Derleme ---
+# --- Build ---
 
 function Resolve-Tool([string]$Path, [string]$Default) {
     if (-not $Path) {
@@ -168,7 +163,7 @@ function Resolve-Tool([string]$Path, [string]$Default) {
 }
 
 function Invoke-CMake([string[]]$Arguments) {
-    # PowerShell 5.1, yerel programin stderr satirini hataya cevirebiliyor. Basariya cikis koduyla karar verilir.
+    # PowerShell 5.1 can turn a stderr line of a native program into an error. Success is decided by the exit code.
     $ErrorActionPreference = 'Continue'
     & cmake.exe $Arguments | Out-Host
     if ($LASTEXITCODE -ne 0) {
@@ -191,7 +186,7 @@ function Build-Everything {
     $template = Resolve-Tool $GodotTemplate '.tools\godot-4.8-templates\windows_release_x86_64.exe'
     $godotCpp = Resolve-Tool $GodotCppDir '.tools\godot-cpp'
 
-    # Ayni surecte calisir: yukledigi Visual Studio ortami asagidaki cmake icin de gecerli kalir.
+    # Runs in the same process: the Visual Studio environment it loads stays valid for the cmake below.
     & (Join-Path $root 'tools\build.ps1') -Preset release | Out-Host
     if ($LASTEXITCODE -ne 0) {
         throw 'wimble_bench build failed'
@@ -232,7 +227,7 @@ function Build-Everything {
     New-Directory $exportDir
     $import = @('--headless', '--path', $projectDir, '--import')
     Write-Host 'Godot: import'
-    # .godot klasoru yokken ilk ice aktarma isini bitirir, kapanirken coker. Sonucuna bakilmaz.
+    # Without a .godot folder the first import finishes its work and crashes while closing. Its result is not looked at.
     $null = Invoke-Godot $editor $import (Join-Path $logsDir 'import-1') $buildTimeoutSec
     $second = Invoke-Godot $editor $import (Join-Path $logsDir 'import-2') $buildTimeoutSec
     if ($second.Failure) {
@@ -250,8 +245,8 @@ function Build-Everything {
         }
     }
 
-    # Betik hatasi olan proje hic kapanmaz ve her birlesim zaman asimini beklerdi. Ana betik butun surumleri
-    # yukledigi icin tek kisa calistirma yeter.
+    # A project with a script error never closes and every combination would wait for the timeout. The main script loads
+    # all versions, so one short run is enough.
     $trial = Join-Path $logsDir 'trial'
     Remove-Item -Path "$trial.*" -Force
     Write-PoolSize 1
@@ -261,38 +256,38 @@ function Build-Everything {
     }
 }
 
-# --- Olcum ---
+# --- Measurement ---
 
-# 1 ve 8 thread birinci L3 grubunda, fazlasi butun cekirdeklerde.
+# 1 and 8 threads in the first L3 group, more than that on all cores.
 function Get-ProcessMask([int]$ThreadCount) {
     if ($ThreadCount -le 8) { [long]65535 } else { [long]4294967295 }
 }
 
-# Sonuc dosyasi istenen olcume ait degilse nedeni, aitse $null.
+# The reason if the result file does not belong to the requested measurement, $null if it does.
 function Get-ResultProblem([string]$Base, [string]$Variant, [int]$AgentCount, [int]$ThreadCount) {
     if (-not (Test-Path -LiteralPath "$Base.json")) {
-        return (T 'sonu\u00e7 dosyas\u0131 yok: ') + (Get-LogTail @("$Base.err.txt", "$Base.out.txt"))
+        return 'no result file: ' + (Get-LogTail @("$Base.err.txt", "$Base.out.txt"))
     }
     $result = Read-Json "$Base.json"
     if ($result.variant -ne $Variant -or $result.agents -ne $AgentCount -or $result.threads -ne $ThreadCount) {
-        return (T 'sonu\u00e7 ba\u015fka bir birle\u015fime ait')
+        return 'the result belongs to another combination'
     }
     if (-not $result.release_build) {
-        return (T 'yay\u0131n derlemesi de\u011fil')
+        return 'not a release build'
     }
     $mask = '0x{0:X}' -f (Get-ProcessMask $ThreadCount)
     if ($result.process_mask -ne $mask) {
-        return (T '\u00e7ekirdek maskesi {0}, beklenen {1}') -f $result.process_mask, $mask
+        return ('core mask {0}, expected {1}') -f $result.process_mask, $mask
     }
     if ($result.steps_done -gt $warmupSteps -and -not (Test-Path -LiteralPath "$Base.bin")) {
-        return (T 'durum dosyas\u0131 yok')
+        return 'no state file'
     }
     return $null
 }
 
 function Invoke-Combination([string]$Variant, [int]$AgentCount, [int]$ThreadCount) {
     $base = Join-Path $runsDir "$Variant-$AgentCount-$ThreadCount"
-    # Yarida kalan calistirma eski sonucla karismasin.
+    # An interrupted run must not be mixed with an old result.
     Remove-Item -Path "$base.*" -Force
     $load = $null
     $failure = $null
@@ -301,7 +296,7 @@ function Invoke-Combination([string]$Variant, [int]$AgentCount, [int]$ThreadCoun
             Write-PoolSize $ThreadCount
         }
         $load = Measure-CpuLoad
-        # Baslatilan surec maskeyi devralir, sonradan ayarlamak yarisli olurdu.
+        # The started process inherits the mask, setting it afterwards would be a race.
         Set-OwnAffinity ([IntPtr](Get-ProcessMask $ThreadCount))
         if ($Variant -eq 'wimble') {
             $run = Invoke-Program $wimbleExe @('--crowd', '--agents', "$AgentCount", '--threads', "$ThreadCount",
@@ -335,9 +330,9 @@ function Invoke-Combination([string]$Variant, [int]$AgentCount, [int]$ThreadCoun
     }
 }
 
-# --- Rapor ---
+# --- Report ---
 
-# Tanimlar wimble_bench'inkilerle ayni (bench/bench.cpp).
+# The definitions are the same as those of wimble_bench (bench/bench.cpp).
 function Get-Statistics([double[]]$Samples) {
     $sorted = [double[]]$Samples.Clone()
     [Array]::Sort($sorted)
@@ -367,7 +362,7 @@ function Read-Rows {
             p99_ms = $null
             min_ms = $null
             serial_median_ms = $null
-            wimble_median_ms = $null # ayni thread sayisi, ayni adimlar
+            wimble_median_ms = $null # the same thread count, the same steps
             wimble_ratio = $null
             fastest_wimble_threads = $null
             fastest_wimble_ratio = $null
@@ -386,7 +381,7 @@ function Read-Rows {
             $row.steps_done = [int]$result.steps_done
             if ($samples.Length -lt $minMeasuredSteps) {
                 $row.status = 'skipped'
-                $row.reason = (T 's\u00fcre s\u0131n\u0131r\u0131nda {0} ad\u0131m tamamland\u0131, \u00f6l\u00e7\u00fclen {1}, en az {2} gerekli') -f
+                $row.reason = '{0} steps finished within the time limit, {1} measured, at least {2} needed' -f
                     $row.steps_done, $samples.Length, $minMeasuredSteps
             }
             else {
@@ -425,7 +420,7 @@ function Set-Validity($Measured) {
             (Join-Path $runsDir "$($row.name).bin")) (Join-Path $runsDir "$($row.name).compare") 60
         if (-not $check.Finished -or $check.ExitCode -notin 0, 1) {
             $row.status = 'failed'
-            $row.reason = (T 'durum kar\u015f\u0131la\u015ft\u0131rmas\u0131 \u00e7al\u0131\u015fmad\u0131, ') + $check.Failure
+            $row.reason = 'the state comparison did not run, ' + $check.Failure
             continue
         }
         $comparison = Read-Json $check.OutFile
@@ -439,7 +434,7 @@ function Set-Validity($Measured) {
     }
 }
 
-# Oranlar yalnizca gecerli sonuclar arasinda ve ayni adimlar uzerinden.
+# Ratios only between valid results and over the same steps.
 function Set-Ratios($Measured) {
     $trusted = @($Measured | Where-Object { $_.validity -in 'reference', 'valid' })
     $wimbleRows = @($trusted | Where-Object { $_.variant -eq 'wimble' })
@@ -470,34 +465,34 @@ function Format-Number($Value, [int]$Digits, [string]$Suffix = '') {
     if ($null -eq $Value) {
         return '-'
     }
-    ([double]$Value).ToString("N$Digits", $turkish) + $Suffix
+    ([double]$Value).ToString("N$Digits", $culture) + $Suffix
 }
 
 function Format-Validity($Row) {
-    if ($Row.status -eq 'failed') { return (T 'ba\u015far\u0131s\u0131z') }
-    if ($Row.status -eq 'skipped') { return (T 'atland\u0131') }
+    if ($Row.status -eq 'failed') { return 'failed' }
+    if ($Row.status -eq 'skipped') { return 'skipped' }
     switch ($Row.validity) {
-        'reference' { return 'referans' }
-        'valid' { return (T 'ge\u00e7erli, sapan %') + (Format-Number (100.0 * $Row.deviating_ratio) 2) }
-        'invalid' { return (T '**ge\u00e7ersiz**') }
+        'reference' { return 'reference' }
+        'valid' { return 'valid, ' + (Format-Number (100.0 * $Row.deviating_ratio) 2) + '% deviate' }
+        'invalid' { return '**invalid**' }
     }
-    return (T 'denetlenmedi')
+    return 'not checked'
 }
 
 function Format-Partial($Row) {
-    if ($Row.status -eq 'ok') { return (T 'hay\u0131r') }
+    if ($Row.status -eq 'ok') { return 'no' }
     if ($Row.status -ne 'partial') { return '-' }
-    $text = (T 'k\u0131smi, 61-{0}') -f $Row.steps_done
+    $text = 'partial, 61-{0}' -f $Row.steps_done
     if ($null -ne $Row.wimble_median_ms) {
-        $text += (T ', ayn\u0131 ad\u0131mlarda `wimble` {0} ms') -f (Format-Number $Row.wimble_median_ms 3)
+        $text += ', `wimble` {0} ms in the same steps' -f (Format-Number $Row.wimble_median_ms 3)
     }
     return $text
 }
 
 function Get-AgentSection([int]$AgentCount, $Rows) {
-    "## $(Format-Number $AgentCount 0) ajan"
+    "## $(Format-Number $AgentCount 0) agents"
     ''
-    T '| S\u00fcr\u00fcm | Thread | Ortanca (ms) | p99 (ms) | En d\u00fc\u015f\u00fck (ms) | `wimble`''a oran | En h\u0131zl\u0131 `wimble`''a oran | Ad\u0131m ba\u015f\u0131na CPU (ms) | Taban bellek (MB) | Ajan ba\u015f\u0131na bellek (bayt) | Ge\u00e7erlilik | K\u0131smi mi |'
+    '| Version | Threads | Median (ms) | p99 (ms) | Minimum (ms) | Ratio to `wimble` | Ratio to the fastest `wimble` | CPU per step (ms) | Base memory (MB) | Memory per agent (bytes) | Validity | Partial |'
     '|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|'
     foreach ($row in $Rows) {
         $baseMegabytes = $null
@@ -506,7 +501,7 @@ function Get-AgentSection([int]$AgentCount, $Rows) {
         }
         $fastest = Format-Number $row.fastest_wimble_ratio 2 'x'
         if ($null -ne $row.fastest_wimble_threads) {
-            $fastest += " ($($row.fastest_wimble_threads) thread)"
+            $fastest += " ($($row.fastest_wimble_threads) threads)"
         }
         $cells = @(
             ('`' + $row.variant + '`')
@@ -527,14 +522,14 @@ function Get-AgentSection([int]$AgentCount, $Rows) {
     ''
     $loads = @($Rows | Where-Object { $null -ne $_.cpu_load_percent } | Sort-Object cpu_load_percent -Descending)
     if ($loads.Count -gt 0) {
-        (T '\u00d6l\u00e7\u00fcmden \u00f6nceki CPU y\u00fck\u00fcn\u00fcn en y\u00fckse\u011fi: %{0} (`{1}`, {2} thread).') -f
+        'The highest CPU load before a measurement: {0}% (`{1}`, {2} threads).' -f
             (Format-Number $loads[0].cpu_load_percent 1), $loads[0].variant, $loads[0].threads
         ''
     }
     $serial = @($Rows | Where-Object { $_.threads -gt 1 -and $null -ne $_.serial_median_ms })
     if ($serial.Count -gt 0) {
-        $parts = @($serial | ForEach-Object { (T '{0} thread''de {1} ms') -f $_.threads, (Format-Number $_.serial_median_ms 3) })
-        (T '`servers_cpp` ad\u0131m\u0131n\u0131n havuza verilmeyen k\u0131sm\u0131, ortanca: {0}.') -f ($parts -join ', ')
+        $parts = @($serial | ForEach-Object { '{1} ms with {0} threads' -f $_.threads, (Format-Number $_.serial_median_ms 3) })
+        'The part of the `servers_cpp` step not given to the pool, median: {0}.' -f ($parts -join ', ')
         ''
     }
     $notes = @(
@@ -544,7 +539,7 @@ function Get-AgentSection([int]$AgentCount, $Rows) {
                 $label + ($row.reason -replace '\s+', ' ')
             }
             elseif ($row.validity -eq 'invalid') {
-                $label + ((T 'sim\u00fclasyon `wimble` ile ayn\u0131 de\u011fil. 1 mm''den fazla sapan %{0}, en b\u00fcy\u00fck sapma {1} m, uyu\u015fmayan hedef {2}.') -f
+                $label + ('the simulation is not the same as `wimble`. {0}% deviate by more than 1 mm, largest deviation {1} m, goals that do not match {2}.' -f
                     (Format-Number (100.0 * $row.deviating_ratio) 2), (Format-Number $row.max_deviation_m 4), $row.goal_mismatches)
             }
         }
@@ -555,7 +550,7 @@ function Get-AgentSection([int]$AgentCount, $Rows) {
     }
 }
 
-# Butun birlesimlerin sorunsuz olup olmadigini doner.
+# Returns whether all combinations are free of problems.
 function Write-Report {
     $script:stepSamples = @{}
     $rows = @(Read-Rows | Sort-Object { $_.agents }, { $_.threads }, { [Array]::IndexOf($allVariants, $_.variant) })
@@ -570,13 +565,13 @@ function Write-Report {
     }
 
     $lines = @(
-        T '# Godot kar\u015f\u0131la\u015ft\u0131rmas\u0131, sonu\u00e7lar'
+        '# Godot comparison, results'
         ''
-        (T '{0} tarihinde `bench/godot/run.ps1` yazd\u0131. \u00d6l\u00e7\u00fcm\u00fcn kurallar\u0131: `docs/godot-karsilastirma.md`.') -f (Get-Date).ToString('dd.MM.yyyy HH:mm')
+        'Written by `bench/godot/run.ps1` on {0}. The rules of the measurement: `docs/godot-comparison.md`.' -f (Get-Date).ToString('yyyy-MM-dd HH:mm')
         ''
-        T '- Oran, s\u00fcr\u00fcm\u00fcn ortancas\u0131n\u0131n ayn\u0131 ad\u0131mlardaki `wimble` ortancas\u0131na b\u00f6l\u00fcm\u00fcd\u00fcr: 2x, `wimble` iki kat h\u0131zl\u0131 demek. \u0130lk oran ayn\u0131 thread say\u0131s\u0131yla.'
-        T '- Oran yaln\u0131zca sim\u00fclasyonu `wimble` ile ayn\u0131 \u00e7\u0131kan s\u00fcr\u00fcmler i\u00e7in yaz\u0131l\u0131r.'
-        T '- CPU s\u00fcresi b\u00fct\u00fcn thread''lerin toplam\u0131d\u0131r ve Godot''da ad\u0131mlar\u0131n aras\u0131ndaki motor i\u015fini de i\u00e7erir.'
+        '- The ratio is the median of the version divided by the median of `wimble` in the same steps: 2x means `wimble` is twice as fast. The first ratio is with the same thread count.'
+        '- The ratio is written only for versions whose simulation came out the same as `wimble`.'
+        '- The CPU time is the total of all threads and in Godot also includes the engine work between the steps.'
         ''
         foreach ($group in $groups) {
             Get-AgentSection ([int]$group.Name) $group.Group
@@ -597,7 +592,7 @@ function Write-Report {
     $bad.Count -eq 0
 }
 
-# --- Akis ---
+# --- Flow ---
 
 $originalAffinity = [Diagnostics.Process]::GetCurrentProcess().ProcessorAffinity
 $exitCode = 0
@@ -623,7 +618,8 @@ try {
                 throw "not found: $exe, run without -SkipBuild"
             }
         }
-        # Ayni ajan ve thread sayisindaki surumler art arda: makinenin o anki yuku hepsini benzer etkiler.
+        # Versions with the same agent and thread count run one after another: the machine's load at that moment affects
+        # them all alike.
         foreach ($agentCount in $agentCounts) {
             foreach ($threadCount in $threadCounts) {
                 foreach ($name in $variantNames) {

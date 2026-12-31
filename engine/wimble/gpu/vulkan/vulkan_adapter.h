@@ -5,11 +5,11 @@
 
 namespace wimble::gpu::vulkan {
 
-// Numaralar DX12 arka ucununkilerle aynı kartı gösterir. Kartı, sınırlarını ve kuyruk ailesini context'e yazar.
-// Kart yoksa ya da eksiği varsa nedenini loglar.
+// The numbers point to the same card as those of the DX12 backend. Writes the card, its limits and queue family to the
+// context. If there is no card or it lacks something, logs the reason.
 [[nodiscard]] bool select_adapter(Context& context, u32 wanted, Arena& scratch, AdapterInfo& info);
 
-// Seçilen karttan aygıtı, kuyruğu ve aygıt fonksiyonlarını kurar.
+// Creates the device, the queue and the device functions from the selected card.
 [[nodiscard]] bool create_device(Context& context);
 
 } // namespace wimble::gpu::vulkan

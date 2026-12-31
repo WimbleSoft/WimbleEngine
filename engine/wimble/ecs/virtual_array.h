@@ -11,9 +11,9 @@
 
 namespace wimble {
 
-// Baştan ayrılmış adres aralığında büyüyen dizi: öğeler taşınmaz, küçülünce commit korunur.
-// Arka arkaya alınan eşit boyutlu arena parçaları bitişik olduğundan arena tek başına yeter.
-// Bellek ya da ayrılmış aralık yetmezse WIMBLE_CHECK.
+// An array that grows in an address range reserved up front: items do not move, the commit is kept when it shrinks.
+// Equal arena pieces taken one after another are contiguous, so an arena alone is enough.
+// WIMBLE_CHECK if the memory or the reserved range runs out.
 template <class T>
 class VirtualArray {
     static_assert(std::is_trivially_copyable_v<T>);

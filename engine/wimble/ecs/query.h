@@ -10,16 +10,17 @@
 
 namespace wimble {
 
-// Sorgu terimleri. Düz tip yazılan, const tip okunan bileşendir. With ve Without yalnızca varlığa bakar.
+// Query terms. A plain type is a component that is written, a const type one that is read. With and Without only look
+// at presence.
 template <class... Ts>
 struct With {};
 template <class... Ts>
 struct Without {};
 
-// Dolaşılan chunk. Bileşen dizileri ayrıca verilir.
+// The chunk being iterated. The component arrays are given separately.
 struct ChunkView {
-    usize index; // sorgudaki sırası
-    usize first; // ilk satırının sorgudaki öğe indeksi
+    usize index; // its position in the query
+    usize first; // the item index of its first row in the query
     usize count;
     const Entity* entities;
 };
@@ -28,7 +29,7 @@ struct QueryState {
     ComponentMask required;
     ComponentMask excluded;
     QueryState* next = nullptr;
-    VirtualArray<Archetype*> archetypes; // oluşturulma sırasıyla
+    VirtualArray<Archetype*> archetypes; // in creation order
 
     [[nodiscard]] bool matches(const ComponentMask& mask) const {
         return mask.contains(required) && !mask.intersects(excluded);
@@ -87,7 +88,7 @@ inline constexpr bool has_tag = false;
 template <class... Ts>
 inline constexpr bool has_tag<TypeList<Ts...>> = (std::is_empty_v<Ts> || ...);
 
-// Sorgunun [begin, end) sıralı chunk'ları. function(const ChunkView&, Ts*...).
+// The chunks [begin, end) of the query. function(const ChunkView&, Ts*...).
 template <class... Ts, class F>
 void visit_chunks(TypeList<Ts...>, const QueryState& state, usize begin, usize end, const F& function) {
     usize index = 0;
@@ -111,11 +112,12 @@ void visit_chunks(TypeList<Ts...>, const QueryState& state, usize begin, usize e
     }
 }
 
-// Aynı chunk'ların satırları. function(Entity, Ts&...).
+// The rows of the same chunks. function(Entity, Ts&...).
 template <class... Ts, class F>
 void visit_rows(TypeList<Ts...> data, const QueryState& state, usize begin, usize end, const F& function) {
     visit_chunks(data, state, begin, end, [&function](const ChunkView& chunk, Ts*... arrays) {
-        // Yerel kopyalar: derleyici, bileşene yazmanın chunk'ı değiştirebileceğini varsayıp her satırda yeniden okurdu.
+        // Local copies: the compiler assumes that writing a component can change the chunk and would read them again on
+        // every row.
         const usize count = chunk.count;
         const Entity* const entities = chunk.entities;
         for (usize row = 0; row < count; ++row) {
@@ -126,10 +128,10 @@ void visit_rows(TypeList<Ts...> data, const QueryState& state, usize begin, usiz
 
 } // namespace detail
 
-// World::query döndürür, kopyalanabilir, dünya yaşadıkça geçerlidir. Verisine World ya da SystemContext üzerinden
-// erişilir, denetimli derlemede ikisi de başka dünyanın sorgusunu yakalar. Sayılar yapısal değişiklikle değişir,
-// sistemler çalışırken sabittir. chunk_count() ve entity_count() dünyayı denetleyemez, dünyası yok edilmiş sorguda
-// çağrılmaz.
+// Returned by World::query, copyable, valid as long as the world lives. Its data is accessed through World or
+// SystemContext, in a checked build both catch a query of another world. The counts change with structural changes and
+// are constant while systems run. chunk_count() and entity_count() cannot check the world, do not call them on a query
+// whose world was destroyed.
 template <class... Terms>
 class Query {
 public:
@@ -161,7 +163,7 @@ private:
     Query(const QueryState* state, u64 world) : state_(state), world_(world) {}
 
     const QueryState* state_ = nullptr;
-    u64 world_ = 0; // World::id_, 0 hiçbir dünya değildir
+    u64 world_ = 0; // World::id_, 0 is no world
 };
 
 } // namespace wimble

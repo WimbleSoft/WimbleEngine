@@ -20,7 +20,7 @@ bool is_finite(const DVec3& v) {
 
 struct Path {
     DVec3 direction;
-    f64 length; // eksiyse sorgu geçersiz
+    f64 length; // the query is invalid if negative
 };
 Path make_path(const DVec3& start, const Vec3& direction, f32 max_distance) {
     const DVec3 wide = to_dvec3(direction);
@@ -60,7 +60,7 @@ bool make_caster(const SweepQuery& query, Caster& caster) {
                       caster);
 }
 
-// out hep en küçük numaraları, sırayla tutar. found, bundan önce bulunanlar.
+// out always holds the smallest numbers, in order. found is the number found before this.
 void keep_smallest(BodyId* out, u32 capacity, u32 found, BodyId id) {
     u32 place = found < capacity ? found : capacity;
     if (place == capacity) {
@@ -77,8 +77,9 @@ void keep_smallest(BodyId* out, u32 capacity, u32 found, BodyId id) {
 
 } // namespace
 
-// casters[i] için results[i]. masks'ı 0 olana bakılmaz. jointed_body verilirse onun eklemle bağlı olduğu gövdeler
-// atlanır. Aday sırası ağaçların durumuna bağlıdır, seçilen değil: eşitlikte gövde, sonra şekil numarasına bakılır.
+// results[i] for casters[i]. One whose masks is 0 is not looked at. If jointed_body is given, the bodies connected to
+// it by a joint are skipped. The order of candidates depends on the state of the trees, the one chosen does not: on a
+// tie the body number decides, then the shape number.
 void World::cast_group(const Caster* casters, const u32* masks, u32 count, CastResult* results,
                        u32 jointed_body) const {
     BoxRay rays[group_size];
@@ -121,7 +122,7 @@ void World::cast_group(const Caster* casters, const u32* masks, u32 count, CastR
     });
 
     if (fixed != 0 && tile_count_ != 0) {
-        // Yakın karo önce: bulduğu, uzaktakileri eler.
+        // The near tile first: what it finds rules out the ones farther away.
         struct TileHit {
             f32 distance;
             u32 slot;
@@ -239,7 +240,7 @@ u32 World::overlap(const OverlapQuery& query, BodyId* out, u32 capacity) const {
     if (!make_shape(query.shape, query.position, make_path(query.position, {0.0f, 1.0f, 0.0f}, 0.0f), caster)) {
         return 0;
     }
-    // Payı f32'ye yuvarlamayı ve kürelerin karşılaştırmasını örter.
+    // The margin covers rounding to f32 and the comparison of the spheres.
     const auto box_from = [&caster](const DVec3& corner) {
         const DVec3 start = caster.start - corner;
         const DVec3 lower = start + caster.lower;
@@ -262,7 +263,7 @@ u32 World::overlap(const OverlapQuery& query, BodyId* out, u32 capacity) const {
         if ((query.mask & (1u << static_cast<u32>(bodies_[body].type))) == 0 || !touches(number, body)) {
             return;
         }
-        // Çok şekilli gövdeyi zincirinde değen ilk şekli sayar.
+        // Counts a body with several shapes at the first shape in its chain that touches.
         for (u32 other = bodies_[body].first_shape; other != number; other = shapes_[other].next) {
             if (touches(other, body)) {
                 return;

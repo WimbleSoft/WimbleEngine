@@ -9,22 +9,23 @@
 
 #include <vector>
 
-// Sahne dosyasının Wimble tarafı.
+// The Wimble side of the scene file.
 namespace samples::physics {
 
 inline constexpr const char* scene_names[] = {"S1", "S2", "S3", "S4"};
 
-// Karşılaştırmanın sahnesi, 600 adım. Ad scene_names'ten değilse false.
+// The scene of the comparison, 600 steps. False if the name is not one of scene_names.
 [[nodiscard]] bool make_scene(const char* name, SceneData& scene);
 
-// Sahneden kurulmuş dünya. Yalnızca sahnenin sığacağı kadar bellek, uyku kapalı.
+// A world built from a scene. Only as much memory as the scene needs, sleeping is off.
 class SceneWorld {
 public:
-    // Kurulamayan sahnede nedenini stderr'e yazar ve false döner. jobs'un bir worker'ından, bir kez çağrılır.
+    // For a scene that cannot be built, writes the reason to stderr and returns false. Called once, from a worker of
+    // jobs.
     [[nodiscard]] bool init(const SceneData& scene, wimble::JobSystem& jobs, wimble::u32 substeps);
 
     [[nodiscard]] wimble::physics::World& world() { return world_; }
-    // Bütün gövdelerin şimdiki yerini, step numaralı kare olarak ekler.
+    // Adds the current places of all bodies as the frame with number step.
     void append_frame(wimble::u32 step, RecordData& record) const;
 
 private:
@@ -33,12 +34,12 @@ private:
     void add_body(const SceneData& scene, const physics_scene::Body& body);
     void add_joint(const physics_scene::Joint& joint);
 
-    wimble::Arena geometry_; // dünyadan sonra yok olmalı
+    wimble::Arena geometry_; // must be destroyed after the world
     wimble::physics::World world_;
-    // Geometri başına, türüne göre biri dolu.
+    // Per geometry, one of them is filled according to its type.
     std::vector<const wimble::physics::Hull*> hulls_;
     std::vector<const wimble::physics::TriangleMesh*> meshes_;
-    std::vector<wimble::physics::BodyId> bodies_; // karolara dönüşen yükseklik haritasında geçersiz
+    std::vector<wimble::physics::BodyId> bodies_; // invalid for a height field that became tiles
     std::vector<physics_scene::Pose> first_poses_;
 };
 

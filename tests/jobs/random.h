@@ -4,7 +4,7 @@
 
 namespace wimble::test {
 
-// splitmix64. Aynı tohum her derlemede aynı diziyi verir.
+// splitmix64. The same seed gives the same sequence in every build.
 struct Random {
     u64 state;
 

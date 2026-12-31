@@ -1,4 +1,4 @@
-# 4.0 yazilmaz: /RTC1 degiskenden cikar ve asagidaki silme ise yaramaz.
+# Not 4.0: /RTC1 would leave the variable and the removal below would do nothing.
 cmake_minimum_required(VERSION 3.28)
 project(WimbleEngine LANGUAGES CXX)
 
@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
-# Varsayilanlar bizim bayraklarla catisiyor (D9025, LNK4075).
+# The defaults conflict with our flags (D9025, LNK4075).
 string(REPLACE "/EHsc" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
 string(REPLACE "/RTC1" "" CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}")
 string(REPLACE "/INCREMENTAL" "/INCREMENTAL:NO" CMAKE_EXE_LINKER_FLAGS_DEBUG "${CMAKE_EXE_LINKER_FLAGS_DEBUG}")
@@ -16,7 +16,7 @@ set(WIMBLE_PRESET "" CACHE STRING "debug, release, asan, stress, arm64")
 if(NOT WIMBLE_PRESET MATCHES "^(debug|release|asan|stress|arm64)$")
     message(FATAL_ERROR "Use a preset: cmake --preset debug|release|asan|stress|arm64")
 endif()
-# arm64, release'in /arch:AVX2'siz esidir.
+# arm64 is the same as release without /arch:AVX2.
 if(WIMBLE_PRESET MATCHES "^(release|arm64)$")
     set(WIMBLE_CHECKED OFF)
 else()
@@ -24,8 +24,8 @@ else()
 endif()
 
 add_library(wimble_options INTERFACE)
-# /fp:precise: ilk Clang preset'i -ffp-contract=off ister (clang-cl'de /clang:-ffp-contract=off), yoksa a * b + c
-# birlestirilir ve kalabaligin durum ozeti MSVC'ninkinden ayrilir.
+# /fp:precise: the first Clang preset needs -ffp-contract=off (/clang:-ffp-contract=off in clang-cl), otherwise a * b +
+# c is fused and the crowd's state hash differs from MSVC's.
 target_compile_options(wimble_options INTERFACE
     /W4 /WX /permissive- /utf-8 /Zc:__cplusplus /Zc:preprocessor /EHs-c- /GR- /fp:precise /wd4324)
 target_compile_definitions(wimble_options INTERFACE _HAS_EXCEPTIONS=0 _CRT_SECURE_NO_WARNINGS)
@@ -50,7 +50,7 @@ elseif(WIMBLE_PRESET STREQUAL "stress")
     target_compile_definitions(wimble_options INTERFACE WIMBLE_STRESS)
 endif()
 
-# --- Vulkan SDK ve shader'lar ---
+# --- Vulkan SDK and shaders ---
 
 if(DEFINED ENV{VULKAN_SDK})
     file(TO_CMAKE_PATH "$ENV{VULKAN_SDK}" WIMBLE_VULKAN_SDK)
@@ -70,7 +70,8 @@ if(NOT EXISTS "${WIMBLE_VULKAN_SDK}/Include/vulkan/vulkan_core.h")
         "Set VULKAN_SDK or install it under C:/VulkanSDK.")
 endif()
 
-# DXIL imzasi icin gereken dxil.dll Windows SDK'daki dxc'nin yaninda, SPIR-V destegi ise Vulkan SDK'dakinde.
+# The dxil.dll needed for the DXIL signature sits next to the dxc in the Windows SDK, SPIR-V support is in the one from
+# the Vulkan SDK.
 file(TO_CMAKE_PATH "$ENV{WindowsSdkVerBinPath}/x64/dxc.exe" WIMBLE_DXC_DXIL)
 set(WIMBLE_DXC_SPIRV "${WIMBLE_VULKAN_SDK}/Bin/dxc.exe")
 set(WIMBLE_SPIRV_VAL "${WIMBLE_VULKAN_SDK}/Bin/spirv-val.exe")
@@ -98,7 +99,7 @@ foreach(shader IN LISTS WIMBLE_SHADERS)
     string(REPLACE "." "_" variable "${name}")
     set(output "${WIMBLE_GENERATED_DIR}/shaders/${name}")
 
-    # -Wno-ignored-attributes: DXIL derlemesi [[vk::...]] niteliklerini tanimaz.
+    # -Wno-ignored-attributes: the DXIL build does not know the [[vk::...]] attributes.
     add_custom_command(OUTPUT "${output}.dxil.h"
         COMMAND "${WIMBLE_DXC_DXIL}" -nologo -T ${profile} -E main -HV 2021 -WX -Wno-ignored-attributes
             -Fh "${output}.dxil.h" -Vn ${variable}_dxil "${shader}"
@@ -116,7 +117,7 @@ foreach(shader IN LISTS WIMBLE_SHADERS)
 endforeach()
 add_custom_target(wimble_shaders DEPENDS ${WIMBLE_SHADER_HEADERS})
 
-# --- Hedefler ---
+# --- Targets ---
 
 file(GLOB_RECURSE WIMBLE_ENGINE_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/engine/*.cpp")
 file(GLOB_RECURSE WIMBLE_SAMPLE_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/samples/*.cpp")
@@ -144,7 +145,7 @@ if(NOT WIMBLE_CHECKED)
     set_target_properties(${WIMBLE_LIBRARIES} PROPERTIES STATIC_LIBRARY_OPTIONS /LTCG)
 endif()
 
-# Hakemin hesabi hem kendi programina hem testlere derlenir.
+# The judge's computation is built into both its own program and the tests.
 set(WIMBLE_JUDGE_SOURCES bench/physics_judge/convex.cpp bench/physics_judge/judge.cpp)
 
 add_executable(wimble_tests ${WIMBLE_TEST_SOURCES} ${WIMBLE_JUDGE_SOURCES} tests/support/utf8.manifest)
@@ -169,16 +170,16 @@ if(WIMBLE_VIEWER_SOURCES)
     list(APPEND WIMBLE_TARGETS wimble_viewer)
 endif()
 
-# Uretilen basliklar hicbir kaynak derlenmeden once hazir olmali.
+# The generated headers must be ready before any source is compiled.
 foreach(target IN LISTS WIMBLE_TARGETS)
     add_dependencies(${target} wimble_shaders)
 endforeach()
 
 enable_testing()
 add_test(NAME wimble_tests COMMAND wimble_tests)
-# "gpu validation:" device_base.cpp'deki onek: aygit kapanirken gelen mesaji programin kendisi denetleyemez.
+# "gpu validation:" is the prefix in device_base.cpp: the program itself cannot check a message that arrives while the device shuts down.
 set_tests_properties(wimble_tests PROPERTIES TIMEOUT 900 FAIL_REGULAR_EXPRESSION "\\[FAIL\\];gpu validation:")
-# Chaos karsilastirmasinin ayar secimi ve ozeti, Unreal gerekmez.
+# Setting selection and summary of the Chaos comparison, needs no Unreal.
 add_test(NAME wimble_unreal_report COMMAND powershell -NoProfile -ExecutionPolicy Bypass
     -File "${CMAKE_CURRENT_SOURCE_DIR}/bench/unreal/Test-PhysicsReport.ps1")
 

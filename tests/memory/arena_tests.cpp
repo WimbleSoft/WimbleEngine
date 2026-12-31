@@ -74,13 +74,13 @@ TEST_CASE(arena_commits_in_steps_on_demand) {
     REQUIRE(arena.alloc(step - 200) != nullptr);
     REQUIRE_EQ(platform::vm_commit_call_count() - calls, 1);
 
-    // Adımdan büyük istek tek çağrıda karşılanır.
+    // A request larger than the step is met in a single call.
     void* const large = arena.alloc(3 * step);
     REQUIRE(large != nullptr);
     REQUIRE_EQ(arena.committed(), 4 * step);
     REQUIRE_EQ(platform::vm_commit_call_count() - calls, 2);
     REQUIRE_EQ(memory_usage(MemoryTag::tests).current, 4 * step);
-    // Commit edilmemiş sayfa kaldıysa burada çöker.
+    // It crashes here if a page was left uncommitted.
     std::memset(large, 0xAB, 3 * step);
 }
 
@@ -146,7 +146,7 @@ TEST_CASE(arena_returns_null_when_reserve_is_full) {
     REQUIRE(arena.alloc(step) != nullptr);
     const usize used = arena.used();
     REQUIRE(arena.alloc(step + 1) == nullptr);
-    // start + bytes taşarsa küçük bir sayıya döner ve yanlışlıkla kabul edilirdi.
+    // If start + bytes overflowed it would wrap to a small number and be accepted by mistake.
     REQUIRE(arena.alloc(std::numeric_limits<usize>::max() - 8) == nullptr);
     REQUIRE(arena.alloc_array<u64>(std::numeric_limits<usize>::max() / 8 + 2) == nullptr);
     REQUIRE_EQ(arena.used(), used);

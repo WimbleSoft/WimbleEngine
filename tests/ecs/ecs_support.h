@@ -7,7 +7,7 @@
 
 namespace wimble::test {
 
-// Testlerin ortak bileşenleri. Dolgu baytı olan yok, özet bütün baytlara bakar.
+// The shared components of the tests. None has padding bytes, the hash looks at all bytes.
 struct Id {
     u64 value;
 };
@@ -29,25 +29,25 @@ struct Aligned {
     alignas(64) u8 values[64];
 };
 struct Large {
-    u32 values[750]; // chunk'a birkaç tane sığar
+    u32 values[750]; // a few fit in a chunk
 };
 struct Huge {
-    u8 values[9000]; // chunk'a bir tane sığar
+    u8 values[9000]; // one fits in a chunk
 };
 struct Tag {};
 struct OtherTag {};
 
-// Her testin başında çağrılır, tekrarı zararsızdır.
+// Called at the start of each test, repeating it does no harm.
 void register_components();
 
-// Chunk sırasıyla entity tutamaçları ve bileşen baytları.
+// The entity handles and component bytes in chunk order.
 [[nodiscard]] u64 digest(const World& world);
 
-// Entity tablosu ile chunk satırları birbirini gösteriyor mu, sayılar tutuyor mu, boş chunk kalmış mı.
+// Do the entity table and the chunk rows point at each other, do the counts match, is there an empty chunk left.
 void require_consistent(const World& world);
 
-// Tek entity'li bir dünyada "suspect" adlı tek sistem çalıştırır. body(SystemContext&, World&, Entity). Bileşenler
-// önceden kaydedilmiş olmalı.
+// Runs a single system named "suspect" in a world with one entity. body(SystemContext&, World&, Entity). The components
+// must already be registered.
 template <class F>
 void run_one_system(const SystemAccess& access, const F& body) {
     JobScope jobs(JobSystemDesc{.worker_count = 1});

@@ -4,14 +4,15 @@
 
 namespace wimble::test {
 
-// Test ve benchmark main()'inin ilk işi: abort ve CRT raporlarını kutu açmayacak biçimde ayarlar,
-// malloc sayacını kurar.
+// The first thing in the main() of tests and benchmarks: sets up abort and CRT reports so that they do not open a
+// dialog,
+// and installs the malloc counter.
 void configure_crt();
 
-// Süreç başından beri operator new çağrıları.
+// operator new calls since the start of the process.
 [[nodiscard]] u64 heap_new_count();
-// malloc, calloc ve realloc çağrıları. Yalnızca heap_malloc_counted() iken ilerler.
-// operator new de malloc'a gittiği için iki sayaç toplanmaz.
+// malloc, calloc and realloc calls. Advances only while heap_malloc_counted().
+// operator new also goes to malloc, so the two counters are not added up.
 [[nodiscard]] u64 heap_malloc_count();
 [[nodiscard]] bool heap_malloc_counted();
 

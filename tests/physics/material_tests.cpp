@@ -21,20 +21,20 @@ constexpr u8 asphalt = 1;
 constexpr u8 ice = 2;
 constexpr f32 asphalt_friction = 0.5f;
 constexpr f32 ice_friction = 0.1f;
-constexpr f32 slide_speed = 5.0f; // adımda 8,3 cm, süpürme sınırının altında
+constexpr f32 slide_speed = 5.0f; // 8.3 cm per step, below the sweep limit
 
 struct MaterialArena {
     MaterialArena() { REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 64 * mib})); }
     Arena arena;
 };
 
-// Kutunun kendi malzemesi 0 numara: en küçük kuralıyla temasın katsayısı zemininki olur.
+// The box's own material is number 0: with the minimum rule the coefficient of the contact is that of the ground.
 void set_grounds(World& world) {
     world.set_material(asphalt, {.friction = asphalt_friction, .friction_combine = MaterialCombine::minimum});
     world.set_material(ice, {.friction = ice_friction, .friction_combine = MaterialCombine::minimum});
 }
 
-// material_at(x, z), hücrenin malzemesi.
+// material_at(x, z) is the material of the cell.
 template <class F>
 const Tile* cook_flat_tile(Arena& arena, const F& material_at) {
     const std::vector<f32> heights(static_cast<usize>(tile_samples) * tile_samples, 0.0f);
@@ -58,10 +58,10 @@ void init_on_tile(World& world, JobSystem& jobs, const Tile* tile) {
     world.init(desc);
     set_grounds(world);
     REQUIRE(world.set_tile(0, 0, tile));
-    world.step(jobs); // karo adımın başında gelir
+    world.step(jobs); // the tile arrives at the start of the step
 }
 
-// Yüzeyin üstünden +z yönünde kayan yassı kutunun durana kadar aldığı yol.
+// The path a flat box sliding on the surface in the +z direction travels until it stops.
 f64 slide(World& world, JobSystem& jobs, const Hull& box, f64 x, f64 z) {
     const BodyId id = test::add_body(world, box, BodyType::dynamic, {x, static_cast<f64>(box.bounds_extent.y), z},
                                      test::no_rotation, {0.0f, 0.0f, slide_speed});
@@ -90,7 +90,7 @@ TEST_CASE(material_table_combines) {
         f32 friction;
         f32 restitution;
     };
-    // 0,4 ile 0,9 ve 0,2 ile 0,8. Sıra, kuralların önceliğidir.
+    // 0.4 with 0.9 and 0.2 with 0.8. The order is the precedence of the rules.
     constexpr Case cases[] = {{MaterialCombine::geometric_mean, 0.6f, 0.4f},
                               {MaterialCombine::average, 0.65f, 0.5f},
                               {MaterialCombine::minimum, 0.4f, 0.2f},
@@ -129,7 +129,7 @@ TEST_CASE(box_on_a_material_border) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
     World world;
     init_on_tile(world, *jobs, tile);
-    // Dört noktanın hangi tarafta kaldığı kareden kareye değişebilir, değer yine de ikisinin arasındadır.
+    // Which side the four points are on can change from step to step, the value is still between the two.
     const f64 distance = slide(world, *jobs, box, 100.0, 20.3);
     REQUIRE_GT(distance, 1.15 * expected_slide(asphalt_friction));
     REQUIRE_LT(distance, 0.85 * expected_slide(ice_friction));
@@ -195,7 +195,7 @@ TEST_CASE(material_change_applies_next_step) {
     world.set_material(changing, {.friction = 0.0f});
     world.set_material(smooth, {.friction = 0.0f});
     const BodyId base = test::add_body(world, ground, BodyType::fixed, {0.0, -0.5, 0.0});
-    // Adımda 5 mm: yüzeyin çoğu adımda yeniden hesaplanmadığı hız.
+    // 5 mm per step: a speed at which the surface is not recomputed in most steps.
     const BodyId id =
         test::add_body(world, box, BodyType::dynamic, {0.0, 0.25, 0.0}, test::no_rotation, {0.0f, 0.0f, 0.3f});
     world.set_body_material(id, changing);
@@ -214,7 +214,7 @@ TEST_CASE(material_change_applies_next_step) {
     world.step(*jobs);
     REQUIRE_LT(std::abs(world.state(id).velocity.z - slowed), 1e-3f);
 
-    // Tablo uyuyanı uyandırmaz, zeminin numarasını değiştirmek üstündekini uyandırır.
+    // The table does not wake a sleeper, changing the ground's number wakes the one on it.
     world.set_velocity(id, {}, {});
     for (u32 i = 0; i < 200 && world.is_awake(id); ++i) {
         world.step(*jobs);
@@ -229,7 +229,7 @@ TEST_CASE(material_change_applies_next_step) {
 }
 
 TEST_CASE(material_same_hash_any_workers) {
-    // Yavaş preset'te daha küçük: kutular yine değer, iki malzeme de sahne sürerken değişir.
+    // Smaller in the slow preset: the boxes still touch, and both materials change while the scene runs.
     constexpr bool is_slow = test::slow_divisor != 1;
     constexpr u32 side = is_slow ? 6 : 12;
     constexpr u32 steps = is_slow ? 30 : 150;

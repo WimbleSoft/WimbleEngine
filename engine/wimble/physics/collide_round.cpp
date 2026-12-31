@@ -11,25 +11,25 @@ namespace {
 
 using Wide3 = Vec3W<f32x8>;
 
-// Eksenler bundan yakınsa aralarındaki yön yuvarlama hatasından ibarettir.
+// If the axes are closer than this, the direction between them is nothing but rounding error.
 constexpr f32 min_core_distance = 1e-4f;
-// Yüz iki nokta verebilir, kenar tek: aralarındaki fark bundan azsa yüz seçilir.
+// A face can give two points, an edge one: if the difference between them is smaller than this the face is chosen.
 constexpr f32 face_preference = 0.0005f;
-// Kapsül yüze ya da öbür kapsüle bundan (sinüs) yakın paralelse yatıyor sayılır.
+// A capsule closer to parallel than this (sine) to a face or to the other capsule counts as lying on it.
 constexpr f32 parallel_sine = 0.1f;
-// Yatan kapsülün noktasında eksenler en çok bu kadar yana kaçar, yarıçapın katı. Orada görülmeyen gerçek boşluk
-// yarıçapın %3'üdür.
+// At a point of a lying capsule the axes slip sideways by at most this much, a multiple of the radius. The true gap not
+// seen there is 3% of the radius.
 constexpr f32 max_sideways = 0.25f;
 constexpr f32 over_face_slop = 1e-4f;
 constexpr f32 clip_slop = 0.0005f;
-constexpr f32 min_point_spacing = 0.2f; // yarıçapın katı
+constexpr f32 min_point_spacing = 0.2f; // a multiple of the radius
 constexpr f32 min_sine_square = 1e-8f;
 
 constexpr Vec3 core_axis{0.0f, 1.0f, 0.0f};
 
 struct Core {
     Vec3 center;
-    Vec3 axis; // birim
+    Vec3 axis; // unit
     f32 half;
 
     [[nodiscard]] Vec3 at(f32 t) const { return center + axis * t; }
@@ -43,14 +43,15 @@ Wide3 splat3(const Vec3& v) {
     return {splat<f32x8>(v.x), splat<f32x8>(v.y), splat<f32x8>(v.z)};
 }
 
-// Paralele yakın iki doğru parçasının yan yana duran kısmı, en yakın noktalardan başlayarak birincinin boyunca.
+// The side by side part of two nearly parallel segments, along the first one starting from the closest points.
 struct Overlap {
-    f32 lower; // 0 ya da eksi
+    f32 lower; // 0 or negative
     f32 upper;
 };
 
-// Birinci parça en yakın noktasından lower ile upper arasında uzanır. İkincinin en yakın noktası kendi ortasından t
-// uzaktadır. Uzaklık yalnızca normal boyunca ölçüldüğü için, eksenlerin birbirinden yana kaçtığı yerde kesilir.
+// The first segment extends from lower to upper from its closest point. The closest point of the second is t away from
+// its own middle. The distance is measured only along the normal, so it is cut where the axes slip sideways from each
+// other.
 Overlap find_overlap(const Vec3& axis, f32 lower, f32 upper, const Vec3& other_axis, f32 t, f32 other_half,
                      const Vec3& normal, f32 radius) {
     const f32 cosine = dot(axis, other_axis);
@@ -67,10 +68,10 @@ Overlap find_overlap(const Vec3& axis, f32 lower, f32 upper, const Vec3& other_a
     return {lower > -reach ? lower : -reach, upper < reach ? upper : reach};
 }
 
-// --- Küre ve kapsül, birbiriyle ---
+// --- Sphere and capsule, with each other ---
 
 HullContact collide_capsules(const RoundShape& a, const RoundShape& b, const Quat& rotation, const Vec3& position) {
-    // A'nın ekseni Y: s A'nın, t B'nin ekseni boyunca.
+    // A's axis is Y: s is along A's axis, t along B's.
     const Vec3 axis = rotate(rotation, core_axis);
     const f32 cosine = axis.y;
     const f32 sine_square = axis.x * axis.x + axis.z * axis.z;
@@ -92,7 +93,7 @@ HullContact collide_capsules(const RoundShape& a, const RoundShape& b, const Qua
     if (distance > min_core_distance) {
         contact.normal = between * (1.0f / distance);
     } else if (sine_square > min_sine_square) {
-        // Eksenler kesişiyor: en kısa çıkış ikisine de dik.
+        // The axes intersect: the shortest way out is perpendicular to both.
         contact.normal = normalize(cross(core_axis, axis));
     } else {
         contact.normal = {1.0f, 0.0f, 0.0f};
@@ -108,7 +109,7 @@ HullContact collide_capsules(const RoundShape& a, const RoundShape& b, const Qua
         }
     };
     if (sine_square < parallel_sine * parallel_sine) {
-        // Yan yana yatan iki kapsül: ortak uzunluğun iki ucu.
+        // Two capsules lying side by side: the two ends of the shared length.
         const f32 smaller = a.radius < b.radius ? a.radius : b.radius;
         const Overlap overlap = find_overlap(core_axis, -a.half_height - s, a.half_height - s, axis, t, b.half_height,
                                              contact.normal, smaller);
@@ -123,9 +124,9 @@ HullContact collide_capsules(const RoundShape& a, const RoundShape& b, const Qua
     return contact;
 }
 
-// --- Gövde ile kapsül, gövdenin ekseninde ---
+// --- Hull and capsule, in the hull's axes ---
 
-// Eksenin yakın ucunun en uzak kaldığı yüz.
+// The face from which the near end of the axis is farthest.
 FaceQuery query_faces(const Hull& hull, const Vec3& low, const Vec3& high) {
     FaceQuery best{no_separation, 0};
     const Wide3 wide_low = splat3(low);
@@ -155,7 +156,7 @@ bool is_in_hull(const Hull& hull, const Vec3& point) {
     return true;
 }
 
-// En yakın kenar ve kenar ile eksene dik yönlerden en çok ayıranı.
+// The closest edge, and the one of the directions perpendicular to an edge and the axis that separates most.
 struct EdgeSearch {
     f32 distance_square;
     u32 nearest;
@@ -180,15 +181,15 @@ EdgeSearch query_edges(const Hull& hull, const Core& core) {
         const Wide3 normal = cross(direction, axis);
         const f32x8 sine_square = dot(normal, normal);
 
-        // s kenar, t eksen boyunca.
+        // s is along the edge, t along the axis.
         const f32x8 guess = fnma(cosine, along_core, along_edge) / max(sine_square, min_square);
         const f32x8 start = max(min(guess, edge_length), zero);
         const f32x8 t = max(min(cosine * start - along_core, half), neg(half));
         const f32x8 s = max(min(fma(cosine, t, along_edge), edge_length), zero);
         const Wide3 gap = from + axis * t - direction * s;
 
-        // Gauss haritası: eksene dik büyük çember, kenarın iki yüzünün arasından geçiyorsa bu yön Minkowski farkının
-        // bir yüzüdür.
+        // Gauss map: if the great circle perpendicular to the axis passes between the two faces of the edge, this
+        // direction is a face of the Minkowski difference.
         const Wide3 left = load_lanes(hull.edge_left, first);
         const Wide3 right = load_lanes(hull.edge_right, first);
         const auto crossing = mask_and(less(dot(left, axis) * dot(right, axis), zero), less(min_square, sine_square));
@@ -197,7 +198,8 @@ EdgeSearch query_edges(const Hull& hull, const Core& core) {
 
         alignas(simd_alignment) f32 squares[8];
         alignas(simd_alignment) f32 separations[8];
-        // Kenardan taşan kapsüle köşedeki öbür kenarlar da aynı uzaklıktadır. İki nokta verebilen paralel kenar seçilir.
+        // For a capsule that sticks out past the edge, the other edges at the corner are at the same distance too. The
+        // parallel edge, which can give two points, is chosen.
         const auto parallel = less(sine_square, splat<f32x8>(parallel_sine * parallel_sine));
         store(squares, dot(gap, gap) * select(parallel, splat<f32x8>(0.999f), splat<f32x8>(1.0f)));
         store(separations, select(crossing, outward, splat<f32x8>(no_separation)));
@@ -216,12 +218,12 @@ EdgeSearch query_edges(const Hull& hull, const Core& core) {
 }
 
 struct NearestPoints {
-    f32 along_edge; // kenarın başından
+    f32 along_edge; // from the start of the edge
     Vec3 on_edge;
-    f32 on_core; // eksen boyunca
+    f32 on_core; // along the axis
 };
 
-// query_edges'teki hesabın tek kenarlısı.
+// The computation in query_edges for a single edge.
 NearestPoints nearest_points(const Hull& hull, u32 edge, const Core& core) {
     const Vec3 direction = get_lane(hull.edge_directions, edge);
     const Vec3 start = get_lane(hull.edge_points, edge);
@@ -238,7 +240,8 @@ NearestPoints nearest_points(const Hull& hull, u32 edge, const Core& core) {
     return {s, start + direction * s, t};
 }
 
-// En yakın nokta, kapsül kenar boyunca yatıyorsa ortak uzunluğun iki ucu. contact.normal hazır olmalı.
+// The closest point, or the two ends of the shared length if the capsule lies along the edge. contact.normal must be
+// ready.
 void add_edge_points(const Hull& hull, u32 edge, const NearestPoints& nearest, const Core& core, f32 radius,
                      const Vec3& normal_in_core, HullContact& contact) {
     const Vec3 direction = get_lane(hull.edge_directions, edge);
@@ -254,7 +257,7 @@ void add_edge_points(const Hull& hull, u32 edge, const NearestPoints& nearest, c
         const Overlap overlap = find_overlap(direction, -nearest.along_edge, hull.edge_lengths[edge] - nearest.along_edge,
                                              core.axis, nearest.on_core, core.half, contact.normal, radius);
         if (overlap.upper - overlap.lower > min_point_spacing * radius) {
-            // Kimlik eksenin ucudur, yüzdeki noktalarla aynı.
+            // The id is the end of the axis, the same as for points on a face.
             const u32 lower_id = cosine > 0.0f ? 0u : 1u;
             const HullContactPoint ends[2] = {point_at(overlap.lower, lower_id), point_at(overlap.upper, 1u - lower_id)};
             for (const HullContactPoint& end : ends) {
@@ -269,7 +272,7 @@ void add_edge_points(const Hull& hull, u32 edge, const NearestPoints& nearest, c
     }
 }
 
-// Eksenin yüzün üstünde kalan kısmının iki ucu.
+// The two ends of the part of the axis that lies above the face.
 void add_face_points(const Hull& hull, u32 face, const Core& core, f32 radius, const Vec3& normal_in_core,
                      HullContact& contact) {
     const Vec3 normal = get_lane(hull.normals, face);
@@ -290,7 +293,7 @@ void add_face_points(const Hull& hull, u32 face, const Core& core, f32 radius, c
             const f32 limit = -outside / rate;
             lower = limit > lower ? limit : lower;
         } else if (outside > 0.0f) {
-            upper = lower - 1.0f; // eksenin tamamı dışarıda
+            upper = lower - 1.0f; // the whole axis is outside
         }
         half_edge = hull.half_edge_next[half_edge];
     } while (half_edge != start);
@@ -316,8 +319,8 @@ void add_face_points(const Hull& hull, u32 face, const Core& core, f32 radius, c
     }
 }
 
-// Yüzlerin ve kenarların tamamına bakar: GJK'nin yinelemesi, 200 m'lik zeminle 5 cm'lik kolun arasında 32 bitte
-// milimetreleri kaybederdi. Kutuda bir ve iki sekizli tutar.
+// Looks at all faces and edges: GJK's iteration would lose millimeters in 32 bits between a 200 m floor and a 5 cm arm.
+// On a box it takes one and two 8-wide registers.
 HullContact collide_hull_capsule(const Hull& hull, const RoundShape& round, const Quat& rotation,
                                  const Vec3& position) {
     const Core core{position, rotate(rotation, core_axis), round.half_height};
@@ -334,7 +337,7 @@ HullContact collide_hull_capsule(const Hull& hull, const RoundShape& round, cons
     const Vec3 face_normal = get_lane(hull.normals, face.face);
     const f32 slope = dot(face_normal, core.axis);
     const Vec3& deepest = slope > 0.0f ? low : high;
-    // Yakın uç yüzün üstündeyse yüzün uzaklığı gerçek uzaklıktır, kenarlara bakmak gerekmez.
+    // If the near end is above the face, the face's distance is the true distance and the edges need not be checked.
     bool use_face = face.separation > 0.0f && is_in_hull(hull, deepest - face_normal * face.separation);
     if (!use_face) {
         const EdgeSearch edge = query_edges(hull, core);
@@ -353,7 +356,7 @@ HullContact collide_hull_capsule(const Hull& hull, const RoundShape& round, cons
                 return contact;
             }
         } else if (edge.separation > face.separation + face_preference) {
-            // Eksen gövdenin içinde, en kısa çıkış bir kenarın üstünden.
+            // The axis is inside the hull, the shortest way out is over an edge.
             const Vec3 normal = normalize(cross(get_lane(hull.edge_directions, edge.separating), core.axis));
             const Vec3 outward = get_lane(hull.edge_left, edge.separating) + get_lane(hull.edge_right, edge.separating);
             contact.normal = dot(normal, outward) < 0.0f ? -normal : normal;

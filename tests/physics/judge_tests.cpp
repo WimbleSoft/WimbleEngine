@@ -23,7 +23,7 @@ namespace {
 constexpr u32 step_count = 240;
 constexpr u32 ground = 0;
 constexpr u32 box = 1;
-constexpr u32 ball = 2; // ve 3, eklemle bağlı
+constexpr u32 ball = 2; // and 3, attached with a joint
 
 u32 add_geometry(SceneData& scene, u32 kind, f32 radius, const Point& half_extents) {
     physics_scene::Geometry geometry{};
@@ -63,7 +63,7 @@ SceneData empty_scene() {
     return scene;
 }
 
-// Zeminde duran bir kutu ve aralarında 10 cm olan, birbirine ekli iki küre.
+// A box resting on the ground and two spheres 10 cm apart, attached to each other.
 SceneData resting_scene() {
     SceneData scene = empty_scene();
     const u32 floor = add_geometry(scene, physics_scene::geometry_box, 0.0f, {5.0, 0.5, 5.0});
@@ -88,7 +88,7 @@ SceneData resting_scene() {
     return scene;
 }
 
-// move(adım, gövde), gövdenin başlangıçtaki yerinden uzaklığı.
+// move(step, body) is the distance from the body's starting place.
 template <class Move>
 RecordData make_record(const SceneData& scene, const Move& move) {
     RecordData record;
@@ -148,11 +148,11 @@ TEST_CASE(judge_finds_known_errors) {
     REQUIRE_EQ(*clean.drift, 0.0);
     REQUIRE_EQ(clean.joint_gap->most, 0.0);
     REQUIRE_EQ(*clean.median_speed, 0.0);
-    require_near(clean.mean_ms, 0.121, 1e-9); // 2. adımdan 240.'ya
+    require_near(clean.mean_ms, 0.121, 1e-9); // from step 2 to 240
     require_near(clean.slowest_1_percent_ms, 0.239, 1e-9);
     require_near(clean.worst_ms, 0.240, 1e-9);
 
-    // Kutu 20 mm gömülü. Öbür ölçüler temiz kalır.
+    // The box is 20 mm deep. The other measures stay clean.
     const Judgement sunk = judge(scene, make_record(scene, [](u32, u32 body) {
         return Point{0.0, body == box ? -0.020 : 0.0, 0.0};
     }));
@@ -162,7 +162,7 @@ TEST_CASE(judge_finds_known_errors) {
     REQUIRE_LE(sunk.joint_gap->most, physics_judge::max_joint_gap_p99);
     REQUIRE_LE(*sunk.median_speed, physics_judge::max_median_speed);
 
-    // Kutu bütün sahne boyunca yavaşça 5 cm kayar.
+    // The box slowly drifts 5 cm during the whole scene.
     const Judgement slid = judge(scene, make_record(scene, [](u32 step, u32 body) {
         return Point{0.0, 0.0, body == box ? 0.05 * step / step_count : 0.0};
     }));
@@ -172,7 +172,7 @@ TEST_CASE(judge_finds_known_errors) {
     REQUIRE_LE(slid.joint_gap->most, physics_judge::max_joint_gap_p99);
     REQUIRE_LE(*slid.median_speed, physics_judge::max_median_speed);
 
-    // Eklem ilk saniyede 4 cm açılır ve öyle kalır.
+    // The joint opens by 4 cm in the first second and stays so.
     const Judgement opened = judge(scene, make_record(scene, [](u32 step, u32 body) {
         return Point{body == ball + 1 ? 0.04 * (step < 60 ? step : 60) / 60.0 : 0.0, 0.0, 0.0};
     }));
@@ -200,7 +200,7 @@ TEST_CASE(judge_leaves_out_the_first_step_time) {
 
 TEST_CASE(judge_lists_the_deepest_pairs) {
     const SceneData scene = resting_scene();
-    // Kutu her adımda biraz daha derine iner: en derin iki temas son iki ölçümünküdür.
+    // The box goes a little deeper in every step: the deepest two contacts are those of the last two measurements.
     const RecordData record = make_record(scene, [](u32 step, u32 body) {
         return Point{0.0, body == box ? -0.0001 * step : 0.0, 0.0};
     });
@@ -222,14 +222,14 @@ TEST_CASE(judge_lists_the_deepest_pairs) {
 
 TEST_CASE(judge_finds_jitter_and_lost_bodies) {
     const SceneData scene = resting_scene();
-    // Bütün hareketliler her adımda 1 mm ileri geri gider: hiçbir yer kaymaz ama hız 0,06 m/s.
+    // All moving bodies go back and forth by 1 mm in every step: no place drifts but the speed is 0.06 m/s.
     const Judgement shaken = judge(scene, make_record(scene, [](u32 step, u32 body) {
         return Point{body != ground && step % 2 == 0 ? 0.001 : 0.0, 0.0, 0.0};
     }));
     REQUIRE(!shaken.passed);
     require_near(*shaken.median_speed, 0.060, 1e-6);
 
-    // Zeminden geçip düşen kutunun teması yoktur.
+    // A box that fell through the ground has no contact.
     const Judgement lost = judge(scene, make_record(scene, [](u32 step, u32 body) {
         return Point{0.0, body == box ? -0.1 * step : 0.0, 0.0};
     }));
@@ -243,7 +243,7 @@ TEST_CASE(judge_finds_jitter_and_lost_bodies) {
     REQUIRE(!not_finite.passed);
 }
 
-// Çarpma adımı ve sonraki ikisi sayılmaz, dördüncüsü sayılır.
+// The step of the impact and the two after it do not count, the fourth does.
 TEST_CASE(judge_forgives_joint_only_at_impact) {
     const SceneData scene = resting_scene();
     const auto open_for = [&scene](u32 steps) {
@@ -254,7 +254,7 @@ TEST_CASE(judge_forgives_joint_only_at_impact) {
     const Judgement brief = open_for(3);
     REQUIRE(brief.passed);
     REQUIRE_GT(brief.excluded_joint_ratio, 0.0);
-    // 50 ile 54. adımlar arası açık: 50 ve 51'de hız değişir, 53'e kadar affedilir.
+    // Open between steps 50 and 54: the velocity changes at 50 and 51, it is forgiven until 53.
     const Judgement longer = open_for(5);
     REQUIRE(!longer.passed);
     require_near(longer.joint_gap->most, 0.040, 1e-9);
@@ -276,7 +276,7 @@ TEST_CASE(judge_rejects_mismatched_record) {
     REQUIRE(!physics_judge::judge(scene, sparse, result, error));
 }
 
-// Elle hesaplanan derinlikler.
+// Depths computed by hand.
 TEST_CASE(judge_measures_depth) {
     using physics_judge::make_round;
     using physics_judge::overlap_depth;
@@ -289,27 +289,27 @@ TEST_CASE(judge_measures_depth) {
     const Solid above = transform(cube, physics_judge::make_turn(no_turn), {0.3, 0.99, -0.2});
     require_near(overlap_depth(cube, above), 0.01, 1e-12);
 
-    // Biri z, öbürü x çevresinde 45 derece dönük: iki kenar çapraz geçer.
+    // One is turned 45 degrees around z, the other around x: two edges cross.
     const f32 about_z[4] = {0.0f, 0.0f, 0.382683432f, 0.923879533f};
     const f32 about_x[4] = {0.382683432f, 0.0f, 0.0f, 0.923879533f};
     const Solid lower = transform(cube, physics_judge::make_turn(about_z), {0.0, 0.0, 0.0});
     const Solid upper = transform(cube, physics_judge::make_turn(about_x), {0.0, std::sqrt(2.0) - 0.01, 0.0});
     require_near(overlap_depth(lower, upper), 0.01, 1e-6);
 
-    // Kenarın çaprazında, 0,1 m uzakta.
+    // Diagonally off the edge, 0.1 m away.
     const Point corner{0.56, 0.58, 0.0};
     require_near(overlap_depth(make_round(corner, corner, 0.12), cube), 0.02, 1e-9);
-    // Merkezi yüzün 5 cm altında.
+    // Its center is 5 cm below the face.
     const Point inside{0.0, 0.45, 0.0};
     require_near(overlap_depth(cube, make_round(inside, inside, 0.1)), 0.15, 1e-9);
-    // Çapraz iki kapsül.
+    // Two crossed capsules.
     require_near(overlap_depth(make_round({-1.0, 0.0, 0.0}, {1.0, 0.0, 0.0}, 0.1),
                                make_round({0.2, 0.15, -1.0}, {0.2, 0.15, 1.0}, 0.1)),
                  0.05, 1e-12);
 }
 
 TEST_CASE(judge_measures_depth_in_terrain) {
-    // 4 m'lik kare, x yönünde yarım eğim.
+    // A 4 m square, slope one half in the x direction.
     SceneData scene = empty_scene();
     const u32 field = add_geometry(scene, physics_scene::geometry_height_field, 0.0f, {0.0, 0.0, 0.0});
     scene.geometries[field].samples_x = 5;
@@ -331,7 +331,7 @@ TEST_CASE(judge_measures_depth_in_terrain) {
     REQUIRE_EQ(resting.contacts, u64{20});
     require_near(resting.penetration.most, 0.005, 1e-6);
 
-    // Yüzeyin tamamen altında kalan cisim de gömülmüştür.
+    // A body completely below the surface is sunk too.
     const Judgement below = judge(scene, make_record(scene, [](u32, u32 body) {
         return Point{0.0, body == 1 ? -3.0 : 0.0, 0.0};
     }));
@@ -340,7 +340,7 @@ TEST_CASE(judge_measures_depth_in_terrain) {
     REQUIRE_GT(below.penetration.most, physics_judge::max_penetration);
 }
 
-// Motorun kendisi, dosya üzerinden: duran sahne geçer.
+// The engine itself, through the file: a scene at rest passes.
 TEST_CASE(judge_passes_simulated_scene) {
     const SceneData scene = resting_scene();
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});

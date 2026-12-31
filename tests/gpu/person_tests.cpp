@@ -20,7 +20,7 @@ TEST_CASE(person_stands_on_the_ground) {
     }
     REQUIRE_EQ(low[1], 0.0f);
     REQUIRE_EQ(high[1], 1.8f);
-    // Sağı solu aynı, önü (+Z) arkasından uzun.
+    // Its right and left are the same, its front (+Z) is longer than its back.
     REQUIRE_EQ(low[0], -high[0]);
     REQUIRE_GT(high[2], -low[2] + 0.05f);
 }
@@ -47,7 +47,7 @@ TEST_CASE(person_triangles_face_outwards) {
             const PersonVertex& c = mesh.vertices[indices[i + 2]];
             f32 ab[3] = {};
             f32 ac[3] = {};
-            f32 outward[3] = {}; // kutunun ortasından üçgenin ortasına
+            f32 outward[3] = {}; // from the middle of the box to the middle of the triangle
             for (int axis = 0; axis < 3; ++axis) {
                 ab[axis] = b.position[axis] - a.position[axis];
                 ac[axis] = c.position[axis] - a.position[axis];
@@ -56,7 +56,7 @@ TEST_CASE(person_triangles_face_outwards) {
             }
             const f32 cross[3] = {ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2],
                                   ab[0] * ac[1] - ab[1] * ac[0]};
-            f32 winding = 0.0f; // sarım yönünün normaldeki izdüşümü, üçgenin alanının iki katı
+            f32 winding = 0.0f; // the projection of the winding onto the normal, twice the area of the triangle
             f32 facing = 0.0f;
             for (int axis = 0; axis < 3; ++axis) {
                 REQUIRE_EQ(a.normal[axis], b.normal[axis]);
@@ -68,7 +68,7 @@ TEST_CASE(person_triangles_face_outwards) {
             REQUIRE_GT(facing, 0.0f);
             area += winding * 0.5f;
         }
-        // Bütün yüzler var: toplam alan kutununki kadar.
+        // All faces are there: the total area is that of the box.
         const f32 x = high[0] - low[0];
         const f32 y = high[1] - low[1];
         const f32 z = high[2] - low[2];

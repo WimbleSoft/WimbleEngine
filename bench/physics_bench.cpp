@@ -50,9 +50,9 @@ constexpr usize time_field_count = std::size(time_fields);
 
 constexpr u32 no_step = ~0u;
 
-// build(dünya, jobs) sahneyi kurar, change(dünya, adım) her adımdan önce çağrılır. Bütün turlar bit bit aynı işi yapar, bu
-// yüzden her adımın turlardaki ortancası alınır: bilgisayardaki başka işlerin böldüğü adımlar elenir, sahnenin kendi
-// yavaş adımları kalır.
+// build(world, jobs) sets up the scene, change(world, step) is called before every step. All rounds do the same work
+// bit for bit, so the median over the rounds is taken for each step: steps interrupted by other work on the computer
+// are filtered out, the scene's own slow steps stay.
 template <class Build, class Change>
 void measure_scene(bench::State& state, const WorldDesc& desc, const Build& build, const Change& change) {
     constexpr u32 rounds = 5;
@@ -70,7 +70,7 @@ void measure_scene(bench::State& state, const WorldDesc& desc, const Build& buil
             change(world, step);
             world.step(jobs);
             const StepStats& stats = world.stats();
-            // Teması eksik sahne daha hızlıdır ama ölçülmek istenen o değildir.
+            // A scene with missing contacts is faster, but that is not what we want to measure.
             WIMBLE_CHECK(stats.dropped_pairs == 0 && stats.dropped_manifolds == 0,
                          "step %u dropped %u pairs and %u surfaces", step, stats.dropped_pairs,
                          stats.dropped_manifolds);
@@ -80,7 +80,7 @@ void measure_scene(bench::State& state, const WorldDesc& desc, const Build& buil
         hash = world.state_hash();
     }
 
-    // Her adımın ortancası, alan alan.
+    // The median of each step, field by field.
     std::vector<double> medians[time_field_count];
     for (usize field = 0; field < time_field_count; ++field) {
         for (u32 step = 0; step < steps; ++step) {
@@ -100,7 +100,7 @@ void measure_scene(bench::State& state, const WorldDesc& desc, const Build& buil
     state.set_field("worst_ms", slowest[0] * 1e-6);
     for (usize field = 1; field < time_field_count; ++field) {
         state.set_field(std::string(time_fields[field].name) + "_mean_ms", mean_of(medians[field]) * 1e-6);
-        // Tek çekirdekli işin sınırı ortalamaya değil, patlama adımına konmuştur.
+        // The limit for single core work applies to the explosion step, not to the average.
         if (time_fields[field].value == &StepStats::serial_ns) {
             state.set_field("serial_worst_ms", *std::max_element(medians[field].begin(), medians[field].end()) * 1e-6);
         }
@@ -113,7 +113,7 @@ void measure_scene(bench::State& state, const WorldDesc& desc, const Build& buil
         most_awake = std::max(most_awake, stats.awake_bodies);
         yields += static_cast<double>(stats.yields);
     }
-    // Uyuyan sahnede sayılar adımdan adıma değişir: en çok uyanık ve son adımın iki sayısı.
+    // In a sleeping scene the counts change from step to step: the most awake, and the two counts of the last step.
     state.set_field("most_awake_bodies", most_awake);
     state.set_field("awake_bodies", last.awake_bodies);
     state.set_field("sleeping_bodies", last.sleeping_bodies);
@@ -138,7 +138,7 @@ struct GeometryArena {
     Arena arena;
 };
 
-// Karonun tamamına yayılan kare ızgarada count parça.
+// count parts in a square grid spread over the whole tile.
 void add_part_grid(std::vector<ShapeDesc>& parts, const Hull& hull, u32 count, f32 y) {
     u32 side = 1;
     while (side * side < count) {
@@ -164,7 +164,7 @@ const Tile* cook_parts(Arena& arena, const std::vector<ShapeDesc>& parts, const 
     return tile;
 }
 
-// 36 piramit, 1.980 kutu, uyku kapalı; topple_step'ten önce yıkılır.
+// 36 pyramids, 1,980 boxes, sleep off; they are knocked over before topple_step.
 void measure_pyramids(bench::State& state, u32 topple_step) {
     measure_scene(
         state, samples::physics::pyramid_world(),
@@ -184,14 +184,14 @@ WIMBLE_BENCHMARK(physics_step, {.count = 1980}, {.count = 1980, .workers = 4}, {
     measure_pyramids(state, no_step);
 }
 
-// S1'in göstermediği adımlar: temaslar hem doğar hem biter, yüzeyler yeniden hesaplanır, ağaç bozulur.
+// The steps S1 does not show: contacts both begin and end, surfaces are computed again, the tree degrades.
 WIMBLE_BENCHMARK(physics_step_toppled, {.count = 1980}, {.count = 1980, .workers = 4},
                  {.count = 1980, .workers = 7}) {
     measure_pyramids(state, 30);
 }
 
-// S3, düz zeminde: 160 ragdoll, 1.920 parça, 1.760 eklem. 5 saniyenin ilk yarım saniyesinde hepsi havadadır, sonra
-// yığılırlar. us_per_body, Box3D'nin rain sahnesindeki 0,30 ile karşılaştırılır.
+// S3 on flat ground: 160 ragdolls, 1,920 parts, 1,760 joints. For the first half second of the 5 seconds all of them
+// are in the air, then they pile up. us_per_body is compared with the 0.30 of Box3D's rain scene.
 WIMBLE_BENCHMARK(physics_step_ragdolls, {.count = 1920}, {.count = 1920, .workers = 4},
                  {.count = 1920, .workers = 7}) {
     measure_scene(
@@ -199,7 +199,7 @@ WIMBLE_BENCHMARK(physics_step_ragdolls, {.count = 1920}, {.count = 1920, .worker
         [](World& world, JobSystem&) { samples::physics::build_ragdolls(world, 160); }, [](World&, u32) {});
 }
 
-// S4'ün düz üçgen zeminlisi: 8-20 köşeli 2.000 taş, tek yığın.
+// S4 on flat triangle ground: 2,000 rocks with 8-20 corners, one pile.
 WIMBLE_BENCHMARK(physics_step_rubble, {.count = 2000}, {.count = 2000, .workers = 4}, {.count = 2000, .workers = 7}) {
     Arena arena;
     check_memory(arena.init({.tag = MemoryTag::physics_geometry, .reserve_bytes = 16 * mib}),
@@ -211,7 +211,7 @@ WIMBLE_BENCHMARK(physics_step_rubble, {.count = 2000}, {.count = 2000, .workers 
         [](World&, u32) {});
 }
 
-// S3'ün kendisi: aynı ragdoll'lar arazinin yamacına düşer.
+// S3 itself: the same ragdolls fall on the terrain's slope.
 WIMBLE_BENCHMARK(physics_step_ragdolls_terrain, {.count = 1920}, {.count = 1920, .workers = 4},
                  {.count = 1920, .workers = 7}) {
     GeometryArena scope(16 * mib);
@@ -223,7 +223,7 @@ WIMBLE_BENCHMARK(physics_step_ragdolls_terrain, {.count = 1920}, {.count = 1920,
         [](World&, u32) {});
 }
 
-// S4'ün kendisi: yığın dört karonun ortak köşesinde.
+// S4 itself: the pile is at the shared corner of four tiles.
 WIMBLE_BENCHMARK(physics_step_rubble_terrain, {.count = 2000}, {.count = 2000, .workers = 4},
                  {.count = 2000, .workers = 7}) {
     GeometryArena scope(16 * mib);
@@ -239,7 +239,7 @@ WIMBLE_BENCHMARK(physics_step_rubble_terrain, {.count = 2000}, {.count = 2000, .
         [](World&, u32) {});
 }
 
-// S2: dönen tamburda 2.000 taş, hiç durulmaz.
+// S2: 2,000 rocks in a turning drum, never settles.
 WIMBLE_BENCHMARK(physics_step_drum, {.count = 2000}, {.count = 2000, .workers = 4}, {.count = 2000, .workers = 7}) {
     GeometryArena scope(16 * mib);
     const samples::physics::RubbleGeometry geometry = samples::physics::cook_rubble(scope.arena);
@@ -249,8 +249,9 @@ WIMBLE_BENCHMARK(physics_step_drum, {.count = 2000}, {.count = 2000, .workers = 
         [](World&, u32) {});
 }
 
-// S5: dört karoda düz arazi ve 100.000 sabit parça, 10 yuvarlanan küre, yanlarında 20.000 uyuyan kutu ya da hiç. Kapı
-// 7 worker'da 0,06 ms; uyuyanlar solve_mean_ms ile prepare_mean_ms'in toplamını %5'ten az değiştirmeli.
+// S5: flat terrain on four tiles with 100,000 static parts, 10 rolling spheres and next to them 20,000 sleeping boxes
+// or none. The gate is 0.06 ms on 7 workers; the sleepers must change the sum of solve_mean_ms and prepare_mean_ms by
+// less than 5%.
 WIMBLE_BENCHMARK(physics_step_sleeping, {.count = 10, .workers = 7}, {.count = 20'010},
                  {.count = 20'010, .workers = 4}, {.count = 20'010, .workers = 7}) {
     GeometryArena scope(32 * mib);
@@ -259,7 +260,7 @@ WIMBLE_BENCHMARK(physics_step_sleeping, {.count = 10, .workers = 7}, {.count = 2
     const Tile* tiles[4];
     for (const Tile*& tile : tiles) {
         std::vector<ShapeDesc> parts;
-        add_part_grid(parts, part, 25'000, 6.0f); // piramitlerin üstünde
+        add_part_grid(parts, part, 25'000, 6.0f); // on top of the pyramids
         tile = cook_parts(scope.arena, parts, flat.data());
     }
     const u32 piles = static_cast<u32>(state.count()) / 10 - 1;
@@ -278,8 +279,8 @@ WIMBLE_BENCHMARK(physics_step_sleeping, {.count = 10, .workers = 7}, {.count = 2
 
 namespace {
 
-// S5'in dünyasında, tek thread'den, ışın ya da süpürme başına süre. Bir çağrıda count sorgu: 1 ile 4.096'nın farkı
-// sekizli yürümenin kazancıdır.
+// In the world of S5, from a single thread, time per ray or sweep. One call has count queries: the difference between 1
+// and 4,096 is the gain of the 8-wide walk.
 template <class Query, class Fill, class Call>
 void measure_queries(bench::State& state, const Fill& fill, const Call& call) {
     GeometryArena scope(32 * mib);
@@ -298,7 +299,7 @@ void measure_queries(bench::State& state, const Fill& fill, const Call& call) {
         WIMBLE_CHECK(world.set_tile(i % 2 - 1, i / 2 - 1, tile), "tile %d has no place", i);
     }
     samples::physics::build_sleeping_field(world, jobs, 1999, 10, true);
-    world.step(jobs); // eklenen gövdelerden sonra ağaçlar yenilensin
+    world.step(jobs); // so the trees are refreshed after the added bodies
 
     constexpr u32 total = 4096;
     std::mt19937 random(71);
@@ -321,7 +322,7 @@ void measure_queries(bench::State& state, const Fill& fill, const Call& call) {
 
 } // namespace
 
-// Yan yana ışınlar: 64 gözün her birinden 64'lük yelpaze.
+// Rays side by side: a fan of 64 from each of 64 eyes.
 WIMBLE_BENCHMARK(physics_raycast_fan, {.count = 1}, {.count = 4096}) {
     measure_queries<Ray>(
         state,
@@ -374,8 +375,9 @@ WIMBLE_BENCHMARK(physics_sweep_random, {.count = 1}, {.count = 4096}) {
         [](const World& world, const SweepQuery* sweeps, Hit* hits, u32 count) { world.sweep(sweeps, hits, count); });
 }
 
-// Dünya büyüyünce adım yavaşlamamalı: S1'in yıkılışı, 16 karoda toplam 1.000 ya da 1.000.000 sabit parçayla. İlk 1.000
-// parça iki dünyada aynı ve sahnenin yanında, kalanlar uzakta. mean_ms farkı %5'ten az olmalı.
+// The step must not slow down when the world grows: the collapse of S1 with 1,000 or 1,000,000 static parts in total on
+// 16 tiles. The first 1,000 parts are the same in both worlds and next to the scene, the rest are far away. The
+// difference in mean_ms must be under 5%.
 WIMBLE_BENCHMARK(world_size_is_free, {.count = 1'000, .workers = 7}, {.count = 1'000'000, .workers = 7}) {
     GeometryArena scope(128 * mib);
     const Hull part = make_box({0.4f, 0.4f, 0.4f});
@@ -401,7 +403,7 @@ WIMBLE_BENCHMARK(world_size_is_free, {.count = 1'000, .workers = 7}, {.count = 1
                 WIMBLE_CHECK(world.set_tile(i % 4 - 2, i / 4 - 2, tiles[static_cast<usize>(i)]),
                              "tile %d has no place", i);
             }
-            // Karolar adımda iki tane gelir, ölçüm hepsi yerindeyken başlar.
+            // Tiles arrive two per step, the measurement starts when all are in place.
             for (u32 i = 0; i < 8; ++i) {
                 world.step(jobs);
             }
@@ -413,7 +415,8 @@ WIMBLE_BENCHMARK(world_size_is_free, {.count = 1'000, .workers = 7}, {.count = 1
         });
 }
 
-// S1 uyurken bütün piramitler aynı adımda uyanır ve yine birlikte uyur. serial_worst_ms en çok 0,20 olmalı.
+// While S1 sleeps, all pyramids wake in the same step and go back to sleep together. serial_worst_ms must be at most
+// 0.20.
 WIMBLE_BENCHMARK(physics_step_woken, {.count = 1980}, {.count = 1980, .workers = 4}, {.count = 1980, .workers = 7}) {
     WorldDesc desc = samples::physics::pyramid_world();
     desc.allow_sleep = true;
@@ -433,7 +436,8 @@ WIMBLE_BENCHMARK(physics_step_woken, {.count = 1980}, {.count = 1980, .workers =
         });
 }
 
-// Bir adımdaki eşitlemenin bedeli: 170 boş aşama. Aşamalar çok parçalıdır, tek parçalılar hiç eşitlenmez.
+// The cost of the synchronization in one step: 170 empty stages. The stages have many parts, those with one part never
+// synchronize.
 WIMBLE_BENCHMARK(physics_stage_overhead, {.count = 170, .workers = 7}) {
     const u32 stage_count = static_cast<u32>(state.count());
     JobSystem jobs;

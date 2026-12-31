@@ -19,7 +19,7 @@
 #define WIMBLE_STRINGIZE_IMPL(x) #x
 #define WIMBLE_STRINGIZE(x) WIMBLE_STRINGIZE_IMPL(x)
 
-// clang-cl _MSC_VER'i de tanımlar, bu yüzden önce Clang'a bakılır.
+// clang-cl defines _MSC_VER too, so Clang is checked first.
 #if defined(__clang__)
 #define WIMBLE_COMPILER "Clang " __clang_version__
 #elif defined(_MSC_VER)
@@ -42,7 +42,7 @@
 #define WIMBLE_ASAN_UNPOISON(address, bytes) __asan_unpoison_memory_region((address), (bytes))
 #define WIMBLE_ASAN_IS_POISONED(address) (__asan_address_is_poisoned(address) != 0)
 #else
-// sizeof ifadeyi çalıştırmaz ama değişkenleri kullanılmış sayar.
+// sizeof does not run the expression but counts the variables as used.
 #define WIMBLE_ASAN_POISON(address, bytes) ((void)sizeof(address), (void)sizeof(bytes))
 #define WIMBLE_ASAN_UNPOISON(address, bytes) ((void)sizeof(address), (void)sizeof(bytes))
 #endif
@@ -59,7 +59,7 @@ inline void cpu_relax() {
 #endif
 }
 
-// Düz bir kelimeye relaxed atomik erişim. libc++ std::atomic_ref'i ancak LLVM 19 ile getirdi.
+// Relaxed atomic access to a plain word. libc++ got std::atomic_ref only with LLVM 19.
 #if defined(__cpp_lib_atomic_ref)
 [[nodiscard]] inline u64 load_relaxed(u64& word) {
     return std::atomic_ref<u64>(word).load(std::memory_order_relaxed);

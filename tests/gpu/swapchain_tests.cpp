@@ -50,7 +50,7 @@ TEST_CASE(gpu_hidden_window_is_presented_and_resized) {
             REQUIRE(window.poll_events().resized);
             const WindowSize large_size = window.size();
             REQUIRE_GT(large_size.width, small_size.width);
-            // Eski hedef son kareler GPU'dayken bırakılır.
+            // The old target is released while the last frames are on the GPU.
             device->destroy(first);
             device->resize_window(large_size.width, large_size.height);
             const gpu::TextureHandle second =

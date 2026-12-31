@@ -13,7 +13,7 @@
 namespace wimble::bench {
 
 struct Params {
-    u64 count = 0; // öğe sayısı, 0 ise yazılmaz
+    u64 count = 0; // item count, not written when 0
     u32 workers = 1;
 };
 
@@ -27,7 +27,7 @@ struct Result {
     Params params;
     u64 operations_per_sample = 0;
     usize sample_count = 0;
-    // İşlem başına nanosaniye.
+    // Nanoseconds per operation.
     double median_ns = 0;
     double min_ns = 0;
     double p99_ns = 0;
@@ -35,7 +35,7 @@ struct Result {
     std::vector<u64> worker_masks;
 };
 
-// Bir benchmark'ın tek parametre takımıyla çalışması. Gövde measure ya da set_samples'ı tam bir kez çağırır.
+// One run of a benchmark with one set of parameters. The body calls measure or set_samples exactly once.
 class State {
 public:
     State(const char* name, const Params& params);
@@ -43,7 +43,7 @@ public:
     [[nodiscard]] u64 count() const { return result_.params.count; }
     [[nodiscard]] u32 workers() const { return result_.params.workers; }
 
-    // body() bir çağrıda `operations` işlem yapar. Isınır, bir örneği yaklaşık 1 ms'ye tamamlar, tekrarlar.
+    // body() does `operations` operations per call. Warms up, brings one sample to about 1 ms, repeats.
     template <class Body>
     void measure(u64 operations, Body&& body) {
         constexpr double warmup_ns = 50e6;
@@ -75,12 +75,12 @@ public:
         set_samples(std::move(samples), operations * repeats);
     }
 
-    // Kendi süresini ölçenler için, örneğin kare başına süreler. Isınma çağıranın işidir.
+    // For code that measures its own time, for example times per frame. Warming up is the caller's job.
     void set_samples(std::vector<double> sample_ns, u64 operations_per_sample);
 
-    // Ek sayısal alan, örneğin iş başına uyandırma.
+    // An extra numeric field, for example wakes per job.
     void set_field(std::string name, double value);
-    // Verilmezse tek worker'lı ölçümlerde süreç maskesi yazılır.
+    // When not given, the process mask is written for single worker measurements.
     void set_worker_masks(std::vector<u64> masks);
 
     [[nodiscard]] const Result& result() const { return result_; }
@@ -100,7 +100,7 @@ struct Registration {
     const Registration* next;
 };
 
-// Ada göre sıralı.
+// Sorted by name.
 [[nodiscard]] std::vector<const Registration*> registrations();
 
 struct Environment {
@@ -117,7 +117,7 @@ void print_result(const Result& result);
 
 inline const void* volatile g_kept_address = nullptr;
 
-// Değeri belleğe yazdırır, onu üreten hesap silinemez.
+// Forces the value into memory, so the computation behind it cannot be removed.
 template <class T>
 void keep(const T& value) {
     g_kept_address = &value;
@@ -126,7 +126,7 @@ void keep(const T& value) {
 
 } // namespace wimble::bench
 
-// WIMBLE_BENCHMARK(ad, {.count = 1000}, {.count = 1000, .workers = 8}) { state.measure(...); }
+// WIMBLE_BENCHMARK(name, {.count = 1000}, {.count = 1000, .workers = 8}) { state.measure(...); }
 #define WIMBLE_BENCHMARK(name, ...)                                                            \
     static void name(::wimble::bench::State& state);                                           \
     static const ::wimble::bench::Registration name##_registration{#name, name, {__VA_ARGS__}}; \

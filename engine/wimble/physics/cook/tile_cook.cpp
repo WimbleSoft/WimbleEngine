@@ -14,7 +14,7 @@ namespace wimble::physics {
 
 namespace {
 
-constexpr f64 max_height = 100'000.0; // basamak sayısı f32'de tam kalsın
+constexpr f64 max_height = 100'000.0; // so the step count stays exact in f32
 constexpr usize sample_count = static_cast<usize>(tile_samples) * tile_samples;
 constexpr usize cell_count = static_cast<usize>(tile_cells) * tile_cells;
 
@@ -30,7 +30,7 @@ bool cook_terrain(Arena& arena, const TileDesc& desc, Terrain& terrain) {
     i32 lowest = 0;
     i32 highest = 0;
     for (usize i = 0; i < sample_count; ++i) {
-        if (!(std::abs(static_cast<f64>(desc.heights[i])) <= max_height)) { // NaN'da da
+        if (!(std::abs(static_cast<f64>(desc.heights[i])) <= max_height)) { // also for NaN
             return false;
         }
         const i32 steps = steps_at(i);
@@ -51,7 +51,7 @@ bool cook_terrain(Arena& arena, const TileDesc& desc, Terrain& terrain) {
     return true;
 }
 
-// Bozuksa false.
+// False if it is broken.
 bool cook_part(const ShapeDesc& desc, Shape& shape) {
     if (desc.type == ShapeType::hull && desc.hull != nullptr) {
         shape.hull = desc.hull;
@@ -126,7 +126,7 @@ const Tile* cook(Arena& arena, const TileDesc& desc) {
             }
             const Bounds box = part_bounds(shape);
             if (!(box.lower.x >= least && box.lower.z >= least && box.upper.x <= most && box.upper.z <= most)) {
-                return nullptr; // çift arama yalnızca bitişik karolara bakar
+                return nullptr; // the pair search only looks at adjacent tiles
             }
             include(parts, box.lower);
             include(parts, box.upper);

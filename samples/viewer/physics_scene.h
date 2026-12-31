@@ -14,11 +14,11 @@
 
 namespace wimble::viewer {
 
-// box.vs.hlsl bu düzeni okur.
+// box.vs.hlsl reads this layout.
 struct BoxInstance {
-    f32 rows[3][4]; // gövdeden kameraya göre dünyaya
+    f32 rows[3][4]; // from the body to the world relative to the camera
     f32 half_size[3];
-    u32 color; // 0xPPBBGGRR, doğrusal rengin karekökü ve çarpışma parıltısı
+    u32 color; // 0xPPBBGGRR, the square root of the linear color and the collision glow
 };
 static_assert(sizeof(BoxInstance) == 64, "box.vs.hlsl reads 64 bytes per instance");
 
@@ -27,14 +27,15 @@ struct BodyPlace {
     Quat rotation;
 };
 
-// alpha 0'da from, 1'de to. Dönüş kısa yoldan gider.
+// from at alpha 0, to at 1. The rotation takes the short way.
 [[nodiscard]] BodyPlace interpolate(const physics::BodyState& from, const physics::BodyState& to, f32 alpha);
 
-// S1'in piramitleri, 60 adım sonra yandan gelen dört ağır kutu onları yıkar. Kutular son iki adımın arasında çizilir.
-// Örnek sırası gövde numarasıdır, zemin sayılmaz. Cisimler entity'dir, çarpışan kutu impulsla orantılı parlar ve söner.
+// The pyramids of S1, after 60 steps four heavy boxes coming from the side knock them down. The boxes are drawn between
+// the last two steps. The instance order is the body number, not counting the ground. Bodies are entities, a box that
+// collides glows in proportion to the impulse and fades.
 class PhysicsScene final : public Scene {
 public:
-    static constexpr gpu::Color sky_color = outdoor_sky_color; // hedef bu renge temizlenmeli
+    static constexpr gpu::Color sky_color = outdoor_sky_color; // the target must be cleared to this color
     static constexpr u32 pyramid_count = 36;
     static constexpr u32 pyramid_base = 10;
     static constexpr u32 boxes_per_pyramid = pyramid_base * (pyramid_base + 1) / 2;
@@ -42,19 +43,19 @@ public:
     static constexpr u32 max_box_count = pyramid_box_count + ::samples::physics::thrown_box_count;
     static constexpr u32 throw_step = 60;
 
-    // Son adımlar, en çok 60. Hiç adım atılmadıysa hepsi sıfır.
+    // The last steps, at most 60. If no step was taken all are zero.
     struct StepSummary {
         u64 average_ns;
         u64 worst_ns;
         u32 moving_bodies;
-        u32 manifolds; // temas noktası olan yüzeyler
+        u32 manifolds; // surfaces with contact points
     };
 
-    // Aygıtın kare başına yükleme bölgesi en az bu kadar olmalı.
+    // The device's upload region per frame must be at least this large.
     [[nodiscard]] static usize upload_bytes();
 
-    // jobs bundan uzun yaşamalı. advance ve record onun bir worker'ından çağrılır. pyramids en çok pyramid_count,
-    // daha azı yavaş derlemelerin testleri için.
+    // jobs must outlive this. advance and record are called from one of its workers. pyramids is at most pyramid_count,
+    // fewer are for the tests of slow builds.
     explicit PhysicsScene(JobSystem& jobs, u32 pyramids = pyramid_count) : jobs_(&jobs), pyramids_(pyramids) {}
 
     [[nodiscard]] bool init(gpu::Device& device) override;
@@ -65,10 +66,10 @@ public:
 
     [[nodiscard]] StepSummary step_summary() const;
     [[nodiscard]] physics::World& world() { return world_; }
-    // Kutunun parıltısı, 0-1.
+    // The glow of the box, 0-1.
     [[nodiscard]] f32 glow(u32 box) { return entities_.get<BoxLook>(boxes_[box]).glow; }
     [[nodiscard]] Camera camera() const;
-    // BoxInstance dizisi, kareler arasında shader_read kullanımında.
+    // An array of BoxInstance, in shader_read use between frames.
     [[nodiscard]] gpu::BufferHandle instance_buffer() const { return instances_; }
 
 private:
@@ -91,13 +92,13 @@ private:
     wimble::World entities_;
     physics_ecs::Bridge bridge_;
     Query<BoxLook> looks_;
-    Entity boxes_[max_box_count]; // örnek sırasıyla
-    physics::ShapeDesc shapes_[3]; // zemin, piramit kutusu, atılan kutu
+    Entity boxes_[max_box_count]; // in instance order
+    physics::ShapeDesc shapes_[3]; // floor, pyramid box, thrown box
     u32 shape_count_ = 0;
     u32 box_count_ = 0;
     u64 step_ = 0;
     f32 alpha_ = 1.0f;
-    u64 step_ns_[summary_steps] = {}; // halka
+    u64 step_ns_[summary_steps] = {}; // ring
 
     gpu::Device* device_ = nullptr;
     gpu::PipelineHandle box_pipeline_;

@@ -7,12 +7,12 @@ namespace wimble::physics {
 
 struct MassProperties {
     f32 mass;
-    Vec3 center; // gövdenin köküne göre
-    Mat3 inertia; // ağırlık merkezine göre, gövdenin eksenlerinde
+    Vec3 center; // relative to the body's origin
+    Mat3 inertia; // relative to the center of mass, in the body's axes
 };
 
 [[nodiscard]] MassProperties shape_mass(const ShapeDesc& shape);
-// count en az 1, en çok max_shapes_per_body. Üst üste binen kısımlar iki kez sayılır.
+// count is at least 1, at most max_shapes_per_body. Overlapping parts count twice.
 [[nodiscard]] MassProperties body_mass(const ShapeDesc* shapes, u32 count);
 
 } // namespace wimble::physics

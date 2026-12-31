@@ -1,10 +1,10 @@
 extends Node
-# manager_gd sürümü: tek yönetici ve paketli diziler. Dizilerde sıra ajan numarasıdır.
+# The manager_gd version: one manager and packed arrays. The order in the arrays is the agent number.
 
 const Crowd := preload("res://crowd.gd")
 const CrowdGrid := preload("res://crowd_grid.gd")
 
-const MATRIX_FLOATS: int = 12 # 3x4, satır satır
+const MATRIX_FLOATS: int = 12 # 3x4, row by row
 
 var _grid: CrowdGrid = CrowdGrid.new()
 var _side: float = 0.0
@@ -16,7 +16,7 @@ var _preferred_speeds: PackedFloat32Array = PackedFloat32Array()
 var _matrices: PackedFloat32Array = PackedFloat32Array()
 
 
-# Bir kez.
+# Once.
 func setup(agent_count: int) -> void:
 	_side = Crowd.side_of(agent_count)
 	_grid.setup(agent_count, _side)
@@ -41,7 +41,7 @@ func setup(agent_count: int) -> void:
 func _physics_process(_delta: float) -> void:
 	_grid.build(_positions)
 
-	# Yazılan dizilerin üye başvurusu bırakılır, yoksa ilk yazışta kopyalanabilirler.
+	# The member references of the arrays being written are dropped, otherwise they may be copied on the first write.
 	var positions: PackedVector2Array = _positions
 	_positions = PackedVector2Array()
 	var velocities: PackedVector2Array = _velocities
@@ -60,7 +60,7 @@ func _physics_process(_delta: float) -> void:
 	var last: int = row_cells - 1
 	var field_end: Vector2 = Vector2(_side, _side)
 
-	# 2-7. adımlar tek geçişte: komşular ızgaradaki kopyadan okunur, konumlar yerinde değişebilir.
+	# Steps 2-7 in one pass: neighbors are read from the copy in the grid, so positions can change in place.
 	for i: int in range(positions.size()):
 		var ground: Vector2 = positions[i]
 		var goal: Vector2 = goals[i]
@@ -79,7 +79,7 @@ func _physics_process(_delta: float) -> void:
 			for j: int in range(starts[row + first_x], starts[row + past_x]):
 				var offset: Vector2 = ground - sorted[j]
 				var r: float = offset.length()
-				# Ajanın kendisi de listededir, uzaklığı 0 olduğu için elenir.
+				# The agent itself is in the list too and is rejected because its distance is 0.
 				if r > 0.0 and r < Crowd.RADIUS:
 					push += offset / r * (1.0 - r / Crowd.RADIUS)
 

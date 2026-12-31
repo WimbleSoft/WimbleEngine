@@ -27,13 +27,13 @@ TEST_CASE(ecs_component_registration_is_repeatable) {
     REQUIRE_NE(index, other);
     REQUIRE_EQ(register_component<Named>("a"), index);
     REQUIRE_EQ(component_index<Named>(), index);
-    // Kimlik kaydedilmiş dosyalarda kullanılabilir, özet değişmemeli: FNV-1a'nın yayımlanmış değeri.
+    // The id can be used in saved files, the hash must not change: the published value of FNV-1a.
     REQUIRE_EQ(component_info(index).id, 0xAF63DC4C8601EC8Cu);
     REQUIRE_EQ(component_info(index).size, sizeof(Named));
     REQUIRE_EQ(component_info(other).size, 0);
 }
 
-// --- Süreci kapatması beklenen durumlar ---
+// --- Cases expected to end the process ---
 
 CHILD_CASE(child_ecs_name_used_by_two_types) {
     register_component<Named>("shared_name");
@@ -77,7 +77,7 @@ CHILD_CASE(child_ecs_registers_every_component) {
         REQUIRE_EQ(functions[i](names[i].c_str()), i);
     }
 
-    // Maskenin kelime sınırları ve son bileşen.
+    // The word borders of the mask and the last component.
     World world;
     world.init();
     const Entity entity =
@@ -92,7 +92,7 @@ CHILD_CASE(child_ecs_registers_every_component) {
     REQUIRE_EQ(matching.entity_count(), 1);
     const auto excluded = world.query<const Numbered<255>, Without<Numbered<64>>>();
     REQUIRE_EQ(excluded.entity_count(), 0);
-    // İki entity yalnızca maskenin sonraki kelimelerinde ayrılır, sorgu son kelimeye de bakmalı.
+    // Two entities differ only in the later words of the mask, the query must look at the last word too.
     world.create_entity(Numbered<0>{1});
     REQUIRE_EQ((world.query<const Numbered<0>>().entity_count()), 2);
     REQUIRE_EQ((world.query<const Numbered<0>, With<Numbered<255>>>().entity_count()), 1);

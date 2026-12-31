@@ -25,7 +25,7 @@ namespace wimble {
 namespace {
 
 constexpr u64 step_ns = 1'000'000'000 / 60;
-constexpr u64 warmup_frames = 60; // istatistiğe yazılmaz
+constexpr u64 warmup_frames = 60; // not written to the statistics
 constexpr u64 title_period_ns = 1'000'000'000;
 constexpr gpu::Color triangle_background{0.02f, 0.03f, 0.05f, 1.0f};
 
@@ -34,18 +34,18 @@ struct Options {
     bool has_api = false;
     std::string_view scene;
     u32 agents = 10'000;
-    u32 threads = 0; // 0 ise hepsi
+    u32 threads = 0; // all if 0
     u32 width = 1920;
     u32 height = 1080;
     u32 adapter = 0;
     bool vsync = true;
-    u32 frames = 0; // 0 ise pencere kapanana kadar
+    u32 frames = 0; // 0 means until the window closes
     bool headless = false;
     const char* capture_path = nullptr;
     const char* stats_path = nullptr;
 };
 
-// strtoul kullanılmaz: eksi işaretini kabul edip sayıyı başa sarar.
+// strtoul is not used: it accepts a minus sign and wraps the number around.
 bool parse_number(std::string_view text, u32 lowest, u32 highest, u32& result) {
     u64 value = 0;
     for (const char c : text) {
@@ -64,7 +64,7 @@ bool parse_number(std::string_view text, u32 lowest, u32 highest, u32& result) {
     return true;
 }
 
-// Unutulan değerin yerine sonraki seçeneğin adı dosya adı sayılmasın.
+// The name of the next option must not be taken as the file name when a value is forgotten.
 bool parse_path(const char* text, const char*& result) {
     const std::string_view value = text;
     result = text;
@@ -146,7 +146,7 @@ struct FrameTimes {
     u64 wait = 0;
 };
 
-// Kare başına diziler. Isınma kareleri burada atılır.
+// Arrays per frame. The warm-up frames are dropped here.
 class Stats {
 public:
     explicit Stats(usize frame_count) {
@@ -174,14 +174,14 @@ public:
         for (u32 i = 0; i < timings.zone_count; ++i) {
             const gpu::GpuZone& zone = timings.zones[i];
             std::vector<u64>& values = zone_values(zone.name);
-            // Bölgenin bulunmadığı kareler sıfırdır, aynı ad bir karede tekrarlanırsa toplanır.
+            // Frames without the zone are zero; if the same name repeats in a frame, the times are added up.
             values.resize(gpu_.size() + 1);
             values.back() += zone.ns;
         }
         gpu_.push_back(timings.total_ns);
     }
 
-    // physics yalnızca fizik sahnesinde, öbürlerinde null.
+    // physics only in the physics scene, null in the others.
     [[nodiscard]] std::string to_json(const Options& options, const gpu::Device& device, WindowSize size,
                                       const viewer::PhysicsScene* physics) const {
         const gpu::AdapterInfo& info = device.info();
@@ -199,7 +199,7 @@ public:
         text += "  \"preset\": " + quote(WIMBLE_PRESET_NAME) + ",\n";
         text += "  \"validation_messages\": " + std::to_string(device.validation_message_count()) + ",\n";
         if (physics != nullptr) {
-            // Süreler son 60 adımın, sayılar son adımın.
+            // Times are from the last 60 steps, counts from the last step.
             const viewer::PhysicsScene::StepSummary summary = physics->step_summary();
             text += "  \"physics\": {\"step_average_ns\": " + std::to_string(summary.average_ns) +
                     ", \"step_worst_ns\": " + std::to_string(summary.worst_ns) +
@@ -268,10 +268,10 @@ private:
     std::vector<Zone> zones_;
 };
 
-// Başlıktaki saniyelik ortalamalar.
+// The one-second averages in the title.
 class Title {
 public:
-    // physics yalnızca fizik sahnesinde, öbürlerinde null.
+    // physics only in the physics scene, null in the others.
     Title(const Options& options, const viewer::PhysicsScene* physics)
         : api_(gpu::api_name(options.api)), agents_(options.scene == "crowd" ? options.agents : 0),
           physics_(physics) {}
@@ -323,7 +323,8 @@ private:
     u32 gpu_frames_ = 0;
 };
 
-// Geçen gerçek süreyi adımlara böler. Geride kalınırsa fazlası atılır, yoksa simülasyon arayı hiç kapatamazdı.
+// Divides the real time that passed into steps. The excess is dropped when it falls behind, otherwise the simulation
+// could never catch up.
 class StepClock {
 public:
     explicit StepClock(u32 max_steps) : max_steps_(max_steps) {}
@@ -340,7 +341,7 @@ public:
         return static_cast<u32>(due);
     }
 
-    // Son steps'ten artan sürenin adıma oranı, [0, 1).
+    // The time left over from the last steps call, as a fraction of a step, [0, 1).
     [[nodiscard]] f32 alpha() const { return static_cast<f32>(pending_ns_) / static_cast<f32>(step_ns); }
 
     void restart(u64 now) { last_ = now; }
@@ -359,7 +360,7 @@ gpu::TextureHandle create_target(gpu::Device& device, WindowSize size, gpu::Colo
                                   .name = "scene color"});
 }
 
-// Görüntü istenmişse PNG'nin belleği şu an bütçede var mı? Yoksa log yazar.
+// If an image was requested, does the budget have room for the PNG right now? Logs if not.
 bool capture_fits(const Options& options, WindowSize size) {
     if (options.capture_path == nullptr) {
         return true;
@@ -367,7 +368,7 @@ bool capture_fits(const Options& options, WindowSize size) {
     const usize bytes = png_file_bytes(size.width, size.height, PngFormat::rgba8);
     const MemoryUsage usage = memory_usage(MemoryTag::samples);
     const usize available = usage.limit - usage.current;
-    // Arena bütçeyi commit adımlarıyla harcar.
+    // The arena spends the budget in commit steps.
     if (bytes == 0 || align_up(bytes, ArenaDesc{}.commit_step) > available) {
         log_error("--capture: %ux%u is too large, the image must fit in the %zu MB left in the memory budget",
                   size.width, size.height, available / mib);
@@ -376,14 +377,14 @@ bool capture_fits(const Options& options, WindowSize size) {
     return true;
 }
 
-// target son kareden copy_source kullanımında kalmış olmalı.
+// target must still be in copy_source use from the last frame.
 bool write_capture(gpu::Device& device, gpu::TextureHandle target, WindowSize size, const char* path) {
     const gpu::ReadbackLayout layout = gpu::readback_layout(size.width, size.height);
     const gpu::BufferHandle readback =
         device.create_buffer({.bytes = layout.bytes, .memory = gpu::BufferMemory::readback, .name = "capture"});
     Arena scratch;
     const usize file_bytes = png_file_bytes(size.width, size.height, PngFormat::rgba8);
-    // Pencere çalışırken büyütülmüş olabilir.
+    // The window may have been resized while running.
     if (!readback.valid() || file_bytes == 0 ||
         !scratch.init({.tag = MemoryTag::samples, .reserve_bytes = file_bytes})) {
         log_error("no memory for the capture");
@@ -404,11 +405,11 @@ bool write_capture(gpu::Device& device, gpu::TextureHandle target, WindowSize si
                      scratch);
 }
 
-// physics, sahne fizik sahnesiyse onun kendisi: başlık ve istatistik adım ölçümünü ondan okur.
+// physics is the scene itself if it is the physics scene: the title and the statistics read the step timing from it.
 int run(const Options& options, viewer::Scene& scene, usize upload_bytes, gpu::Color clear_color,
         const viewer::PhysicsScene* physics = nullptr) {
     enable_dpi_awareness();
-    // Aygıttan önce: pencere ondan sonra kapanmalı.
+    // Before the device: the window must close after it.
     Window window;
     WindowSize size{options.width, options.height};
     if (!options.headless) {
@@ -428,7 +429,7 @@ int run(const Options& options, viewer::Scene& scene, usize upload_bytes, gpu::C
         !scene.init(*device)) {
         return 1;
     }
-    // main'deki denetimden sonra sahne de aynı bütçeden bellek aldı.
+    // The scene also took memory from the same budget after the check in main.
     if (!capture_fits(options, size)) {
         return 2;
     }
@@ -440,7 +441,7 @@ int run(const Options& options, viewer::Scene& scene, usize upload_bytes, gpu::C
         return 1;
     }
 
-    // Süresi belirsiz çalıştırmada diziler yine de baştan ayrılır, kare içinde büyümesinler.
+    // In a run without a set length the arrays are still allocated up front, so they do not grow inside a frame.
     Stats stats(options.stats_path == nullptr ? 0 : options.frames != 0 ? options.frames : 1'000'000);
     Title title(options, physics);
     const auto add_gpu = [&](u64 frame) {
@@ -522,7 +523,7 @@ int run(const Options& options, viewer::Scene& scene, usize upload_bytes, gpu::C
     }
     add_gpu(last);
 
-    // Görüntüden önce: o yazılamazsa ölçüm kaybolmasın.
+    // Before the image: the measurement must not be lost if the image cannot be written.
     if (options.stats_path != nullptr) {
         const std::string text = stats.to_json(options, *device, size, physics);
         if (!write_file(options.stats_path, text.data(), text.size())) {

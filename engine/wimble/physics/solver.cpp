@@ -6,15 +6,15 @@ namespace wimble::physics {
 
 namespace {
 
-// Bir grup geçişi yaklaşık 0,085 us, bir eşitleme 0,3 us sürer (hesap, S1'den). Bu kadar gruplu renk tek çekirdekte,
-// bütün worker'ları eşitlemekten daha çabuk biter.
+// One pass over a group takes about 0.085 us, one synchronization 0.3 us (computed from S1). A color with this many
+// groups finishes sooner on one core than synchronizing all workers.
 constexpr u32 single_part_batches = 8;
 constexpr u32 batches_per_part = 4;
-// Küçük renkler arka arkaya hep aynı çekirdekte çözülür. Zincir bu boya varınca sıradaki renk herkese açılır, yoksa
-// küçük renklerden oluşan bir sahnenin tamamı tek çekirdekte kalırdı.
+// Small colors are solved one after another, always on the same core. When the chain reaches this length the next color
+// is opened to everyone, otherwise a scene made of small colors would stay on one core entirely.
 constexpr u32 max_chained_batches = 16;
 constexpr u32 batches_per_small_part = 2;
-// Adım başına, boş renk aranan taşmış yüzey.
+// Overflowed surfaces per step for which a free color is searched.
 constexpr u32 overflow_retries = 64;
 constexpr u32 change_words_per_part = 4;
 constexpr u32 body_groups_per_part = 4;
@@ -23,7 +23,7 @@ constexpr u32 settle_grain = 128;
 
 } // namespace
 
-// Çözücünün aşamaları, W başına bir takım.
+// The solver's stages, one set per W.
 struct World::SolverStages {
     StageFunction begin_bodies;
     StageFunction integrate_velocities;
@@ -50,7 +50,8 @@ struct World::SolverStages {
         return static_cast<ContactBatch<W>*>(run.world->batches_) + run.first_batch;
     }
 
-    // [begin, end) gruplarını renklerine ayırır. visit(renk, rengin ilk grubu, begin, end), sonuncular renge göre.
+    // Splits the groups [begin, end) by color. visit(color, first group of the color, begin, end), the last two
+    // relative to the color.
     template <class W, class F>
     static void for_each_color(const SolverRun& run, u32 begin, u32 end, const F& visit) {
         const World& world = *run.world;
@@ -76,8 +77,9 @@ struct World::SolverStages {
     template <class W>
     static SolverStages make() {
         SolverStages stages{};
-        // İlk alt adımın hız ilerletmesi burada, warm start'ı hazırlamanın sonunda: gövdeler ve gruplar o sırada
-        // zaten önbellektedir ve iki tur eşitleme eksilir. Hazırlama hızları kayıttan okuduğu için sıra bozulmaz.
+        // The first substep's velocity integration is here and the warm start at the end of the preparation: the bodies
+        // and groups are already in the cache then, and two rounds of synchronization are saved. The preparation reads
+        // the velocities from the record, so the order is not broken.
         stages.begin_bodies = [](void* context, u32 begin, u32 end, u32) {
             World& world = *static_cast<World*>(context);
             const SolverBodies& bodies = world.solver_;
@@ -163,7 +165,7 @@ struct World::SolverStages {
     }
 };
 
-// Biten çiftler ve yüzeyi değişenler numara sırasıyla işlenir: renkler zamanlamadan bağımsız kalır.
+// Ended pairs and those whose surface changed are processed in number order: the colors stay independent of timing.
 void World::remove_ended_pairs(u32, u32, u32) {
     const u32 end = contacts_.end();
     ended_.for_each(end, [this](u32 index) {
@@ -173,14 +175,14 @@ void World::remove_ended_pairs(u32, u32, u32) {
     if (stats_.ended_pairs != 0) {
         ended_.clear(end);
     }
-    // Uyananların yüzeyleri de renk alacaklara katılır, sayım onlardan sonra.
+    // The surfaces of the ones that woke join those that will get a color, the count comes after them.
     if (sleeping_count_ == 0 || !wake_islands()) {
         count_color_changes(0, 1, 0);
     }
 }
 
 void World::count_color_changes(u32, u32, u32) {
-    // Her kelimenin yeri önceden belli olunca liste paralel doldurulur ve yine numara sırasında kalır.
+    // With the place of each word known up front the list is filled in parallel and still stays in number order.
     const u32 words = AtomicBits::words_for(contacts_.manifold_end());
     color_change_count_ = 0;
     for (u32 i = 0; i < words; ++i) {
@@ -202,17 +204,18 @@ void World::gather_color_changes(u32 begin, u32 end, u32) {
             const u32 index = word * 64 + static_cast<u32>(std::countr_zero(left));
             const Manifold& manifold = contacts_.manifold(index);
             ColorRequest& request = *next++;
-            // Bit önceki adımdan kalmış, çift o arada silinmiş ya da yuvası yeni bir çifte verilmiş olabilir.
+            // The bit may be left from the previous step, and the pair may have been removed or its slot given to a new
+            // pair meanwhile.
             if (manifold.body_a == no_index) {
                 request.change = ColorChange::none;
                 continue;
             }
             request = contacts_.color_request(index, bodies_, solver_index_);
             const bool solved = manifold.slot != no_index;
-            // Uyuyan cisim ile kinematik gövdenin teması çözülmez.
+            // A contact between a sleeping body and a kinematic body is not solved.
             const bool wanted = request.a_is_dynamic || request.b_is_dynamic;
             if (manifold.point_count == 0) {
-                request.change = ColorChange::release; // çifti onu bıraktı
+                request.change = ColorChange::release; // its pair let go of it
             } else if (solved != wanted) {
                 request.change = solved ? ColorChange::stop : ColorChange::start;
             } else if (solved) {
@@ -236,9 +239,10 @@ void World::update_colors(u32, u32, u32) {
         return request.change == ColorChange::start || request.change == ColorChange::restart;
     };
 
-    // Zeminden düşmek iç içe geçmekten kötüdür: önce hareketsiz cisimle olanlar yer alır, yetmezse öbürlerinden alır.
+    // Falling through the ground is worse than overlapping: those with a body that does not move get space first, and
+    // if it is not enough they take it from the others.
     const auto drop = [this](const ColorRequest& request) {
-        changed_.set(request.manifold); // sonraki adımda yeniden denenir
+        changed_.set(request.manifold); // tried again in the next step
         ++stats_.dropped_manifolds;
     };
     u32 evict_end = contacts_.manifold_end();
@@ -262,14 +266,14 @@ void World::update_colors(u32, u32, u32) {
     add_solver_stages();
 }
 
-// Taşma kümesi tek çekirdekte çözülür, renk boşaldıkça küçülmeli. İmleç adımlar arasında kalır: boş rengi
-// bulunmayanlar arkadakilerin denenmesini engellemez.
+// The overflow set is solved on one core, it must shrink as colors become free. The cursor stays between steps: those
+// without a free color do not keep the ones behind from being tried.
 void World::retry_overflow() {
     const u32 count = contacts_.color(ContactSet::overflow_color).count;
     for (u32 tried = 0; tried < count && tried < overflow_retries; ++tried) {
         const ContactColor overflow = contacts_.color(ContactSet::overflow_color);
         overflow_cursor_ = overflow_cursor_ < overflow.count ? overflow_cursor_ : 0;
-        // Çıkanın yerine listenin sonuncusu gelir, imleç o zaman ilerlemez.
+        // The last one in the list takes the place of the one that leaves, the cursor does not advance then.
         if (!contacts_.leave_overflow(
                 contacts_.color_request(overflow.manifolds[overflow_cursor_], bodies_, solver_index_))) {
             ++overflow_cursor_;
@@ -277,7 +281,7 @@ void World::retry_overflow() {
     }
 }
 
-// end'in altındaki en büyük numaralı, iki yanı da hareketli yüzeyi çözücüden çıkarır. Kalmadıysa false.
+// Takes the highest numbered surface below end with both sides moving out of the solver. False if none is left.
 bool World::evict_dynamic_manifold(u32& end) {
     while (end != 0) {
         const u32 index = --end;
@@ -294,7 +298,7 @@ bool World::evict_dynamic_manifold(u32& end) {
     return false;
 }
 
-// Küçük renk öncekilerin zincirine eklenir, büyük renk kendi aşaması olur.
+// A small color is added to the chain of the previous ones, a large color becomes a stage of its own.
 void World::add_run(SolverRun* runs, u32& run_count, u32 color, u32 first_batch, u32 batch_count, bool splittable) {
     const bool small = batch_count <= single_part_batches;
     SolverRun* const chain = run_count != 0 && runs[run_count - 1].single_part ? &runs[run_count - 1] : nullptr;
@@ -328,7 +332,7 @@ void World::add_solver_stages() {
         } else {
             ++stats_.colors;
         }
-        // Taşma kümesi parçalanamaz: grupları aynı gövdeye dokunur.
+        // The overflow set cannot be split: its groups touch the same body.
         add_run(runs_, run_count_, index, batch_count, count, !overflow);
         batch_count += count;
     }
@@ -363,13 +367,15 @@ void World::add_solver_stages() {
         runner_.set_phase(next_phase);
     };
 
-    // Her turda önce eklemler, sonra temaslar: zemine girmek, açılan eklemden daha çok göze batar.
+    // In every round first the joints, then the contacts: sinking into the ground is more visible than a joint that
+    // opens.
     runner_.set_phase(phase_prepare);
     add_bodies(stages.begin_bodies);
     add_joints(stages.prepare_joints, phase_prepare);
     add_runs(stages.prepare);
     runner_.set_phase(phase_solve);
-    // Malzemesi çözülürken değişebildiği için sekenler sayılmaz. Seken temas yoksa fazladan aşama sonucu değiştirmez.
+    // Bouncing ones are not counted, because their material can change while solving. Without a bouncing contact the
+    // extra stage does not change the result.
     bool bounces = false;
     for (const Material& entry : materials_) {
         bounces = bounces || entry.restitution > 0.0f;

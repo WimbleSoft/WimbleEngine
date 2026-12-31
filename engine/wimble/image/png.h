@@ -8,18 +8,18 @@ namespace wimble {
 enum class PngFormat : u8 { rgb8, rgba8 };
 
 struct PngImage {
-    const void* pixels; // üst satır önce
+    const void* pixels; // top row first
     u32 width;
     u32 height;
-    usize row_bytes; // iki satırın başı arasındaki uzaklık
+    usize row_bytes; // distance between the starts of two rows
     PngFormat format;
 };
 
-// write_png'nin scratch'ten alacağı bellek, dosyanın boyutuyla aynı. Görüntü 2 GB'ı aşarsa 0.
+// The memory write_png will take from scratch, the same as the size of the file. 0 if the image exceeds 2 GB.
 [[nodiscard]] usize png_file_bytes(u32 width, u32 height, PngFormat format);
 
-// Sıkıştırmadan yazar. Dosyanın tamamı önce scratch'te kurulur (piksellerden biraz büyük), arena çıkışta geri sarılır.
-// Bellek yetmezse, görüntü 2 GB'ı aşarsa ya da dosya yazılamazsa log yazar ve false döner.
+// Writes without compression. The whole file is first built in scratch (a little larger than the pixels), the arena is
+// rewound on exit. If memory runs out, the image exceeds 2 GB or the file cannot be written, logs and returns false.
 [[nodiscard]] bool write_png(const char* path, const PngImage& image, Arena& scratch);
 
 } // namespace wimble

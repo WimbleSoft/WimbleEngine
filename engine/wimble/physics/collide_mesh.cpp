@@ -11,9 +11,9 @@ namespace wimble::physics {
 namespace {
 
 constexpr f32 query_reach = 2.0f * contact_margin;
-constexpr f32 same_surface_cosine = 0.9961947f; // 5 derece
+constexpr f32 same_surface_cosine = 0.9961947f; // 5 degrees
 constexpr f32 same_point_distance = 0.002f;
-constexpr f32 edge_slop = 0.0005f; // iki üçgenin ortak kenarındaki nokta ikisinde de sayılsın
+constexpr f32 edge_slop = 0.0005f; // so a point on the shared edge of two triangles counts in both
 
 class SurfaceCollector {
 public:
@@ -94,7 +94,7 @@ private:
         u32 chosen[4] = {};
         const u32 count = choose_points(position_of, separations, surface.count, surface.normal, chosen);
         if (count == 2) {
-            // Noktalar bir doğru üstünde, yatan kapsül gibi: iki uç kalsın.
+            // The points are on a line, like a lying capsule: keep the two ends.
             f32 farthest = 0.0f;
             for (u32 i = 0; i < surface.count; ++i) {
                 const Vec3 difference = position_of(i) - position_of(chosen[1]);
@@ -144,7 +144,7 @@ f32 clamp_unit(f32 value) {
     return value > 0.0f ? (value < 1.0f ? value : 1.0f) : 0.0f;
 }
 
-// Küre ya da kapsül: a'dan a + along'a giden doğru parçasının çevresi. Kürede along sıfırdır.
+// Sphere or capsule: the surroundings of the segment from a to a + along. In a sphere along is zero.
 struct RoundCollider {
     Vec3 a;
     Vec3 along;
@@ -157,7 +157,7 @@ struct RoundCollider {
                 id};
     }
 
-    // Üçgenin düzlemine göre, eksenin üçgenin üstünde kalan parçasının iki ucu.
+    // Relative to the triangle's plane, the two ends of the part of the axis that lies above the triangle.
     void collide_face(const TriangleView& triangle, u32 salt, HullContact& contact) const {
         f32 first = 0.0f;
         f32 last = 1.0f;
@@ -225,7 +225,7 @@ struct RoundCollider {
             return NormalUse::own;
         }
 
-        f32 nearest = 1e30f; // uzaklığın karesi
+        f32 nearest = 1e30f; // squared distance
         bool on_face = false;
         if (above(a)) {
             nearest = start * start;
@@ -240,7 +240,7 @@ struct RoundCollider {
         u32 nearest_edge = 0;
         const f32 along_square = dot(along, along);
         for (u32 k = 0; k < 3; ++k) {
-            // İki doğru parçasının en yakın noktaları.
+            // The closest points of two segments.
             const Vec3 edge = triangle.corners[(k + 1) % 3] - triangle.corners[k];
             const Vec3 between = a - triangle.corners[k];
             const f32 edge_square = dot(edge, edge);
@@ -288,20 +288,20 @@ struct RoundCollider {
     }
 };
 
-// Mesh, TriangleMesh ya da Terrain. center, cismin ortası, modelin ekseninde.
+// Mesh is TriangleMesh or Terrain. center is the middle of the body in the mesh's axes.
 template <class Mesh, class Collider>
 u32 collide_triangles(const Mesh& mesh, const Aabb& box, const Vec3& center, Collider& collider,
                       HullContact (&surfaces)[max_mesh_surfaces], f32& separation) {
     SurfaceCollector collector;
     HullContact skipped{};
-    bool claimed_outside = false; // temas komşu karonun
+    bool claimed_outside = false; // the contact belongs to the neighboring tile
     separation = query_reach;
     mesh.query(box, [&](u32 number) {
         const TriangleView triangle = mesh.view(number);
         const f32 height = dot(triangle.normal, center - triangle.corners[0]);
         const bool owned = Mesh::is_owned(number);
         if (height < 0.0f) {
-            // Orta öne geçene kadar değemez.
+            // It cannot touch until its middle gets in front.
             separation = owned && contact_margin - height < separation ? contact_margin - height : separation;
             return;
         }
@@ -326,7 +326,7 @@ u32 collide_triangles(const Mesh& mesh, const Aabb& box, const Vec3& center, Col
     });
     u32 count = collector.finish(surfaces);
     if (count == 0 && skipped.point_count != 0 && !claimed_outside) {
-        // Komşusu da üstlenmedi, cisim boşlukta kalmasın.
+        // The neighbor did not claim it either, the body must not be left with nothing.
         surfaces[0] = skipped;
         count = 1;
     }

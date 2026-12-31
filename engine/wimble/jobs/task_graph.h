@@ -15,39 +15,39 @@ struct TaskId {
     u32 index;
 };
 
-// Bir kez kurulur, bellek ayırmadan tekrar tekrar çalışır:
-// init, add_task ve add_dependency çağrıları, build, sonra istenen sayıda run.
+// Set up once, then runs again and again without allocating memory:
+// init, add_task and add_dependency calls, build, then any number of runs.
 class TaskGraph {
 public:
     TaskGraph() = default;
     TaskGraph(const TaskGraph&) = delete;
     TaskGraph& operator=(const TaskGraph&) = delete;
 
-    // Bellek arenadan alınır ve graf kullanıldıkça geçerli kalmalıdır. Yetmezse false.
+    // The memory comes from the arena and must stay valid as long as the graph is used. False if it is not enough.
     [[nodiscard]] bool init(Arena& arena, u32 max_tasks, u32 max_dependencies);
-    // Sınırı aşan ekleme WIMBLE_CHECK.
+    // Adding past the limit is a WIMBLE_CHECK.
     TaskId add_task(TaskFunction function, void* context);
-    // after, before bitmeden başlamaz.
+    // after does not start before before has finished.
     void add_dependency(TaskId before, TaskId after);
-    // Döngü varsa WIMBLE_CHECK.
+    // WIMBLE_CHECK if there is a cycle.
     void build();
 
-    // system'in worker'larından çağrılır, bir işin içinden de olabilir. Bütün düğümler bitince döner.
-    // Aynı graf aynı anda iki kez çalıştırılırsa WIMBLE_CHECK.
+    // Called from system's workers, possibly from inside a job. Returns when all nodes are done.
+    // WIMBLE_CHECK if the same graph is run twice at the same time.
     void run(JobSystem& system);
 
 private:
     static constexpr u32 none = 0xFFFFFFFF;
 
-    // Farklı worker'lar farklı düğümlerin sayaçlarını azaltır, her düğüm kendi satırında.
+    // Different workers decrement the counters of different nodes, each node has its own line.
     struct alignas(64) Task {
         TaskFunction function = nullptr;
         void* context = nullptr;
-        std::atomic<u32> pending{0}; // bitmemiş öncüller
+        std::atomic<u32> pending{0}; // unfinished predecessors
         u32 predecessor_count = 0;
-        u32 first_successor = 0; // successors_ içinde
+        u32 first_successor = 0; // in successors_
         u32 successor_count = 0;
-        u32 next_ready = none; // yalnızca düğümü hazır bulan thread kullanır
+        u32 next_ready = none; // used only by the thread that finds the node ready
     };
 
     struct Dependency {

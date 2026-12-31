@@ -10,13 +10,14 @@
 
 namespace wimble::physics {
 
-// Aynı türden sekiz eklem. Adımın başındaki yer ve duruş prepare_joints'te bir kez okunur, güncelini çözücü her turda
-// gövdelerin farkından bulur. Boş şeridin gövdeleri 0. gövde, kütleleri ve impulsları 0'dır.
+// Eight joints of the same type. The place and pose at the start of the step are read once in prepare_joints, the
+// solver finds the current ones from the change of the bodies in every round. The bodies of an empty lane are body 0,
+// their masses and impulses are 0.
 template <class W>
 struct alignas(64) JointBatch {
     u32 body_a[8];
     u32 body_b[8];
-    u8 writes_a; // gövdesi hareketli olan şeritler, öbür gövdeler yazılmaz
+    u8 writes_a; // lanes whose body moves, other bodies are not written
     u8 writes_b;
     JointType type;
 
@@ -24,9 +25,9 @@ struct alignas(64) JointBatch {
     W inverse_mass_b;
     SymmetricW<W> inverse_inertia_a;
     SymmetricW<W> inverse_inertia_b;
-    // Adımın başında, dünya ekseninde.
-    Vec3W<W> offset; // gövdelerin merkezleri arası, B - A
-    Vec3W<W> anchor_a; // gövdenin merkezinden
+    // At the start of the step, in world axes.
+    Vec3W<W> offset; // between the centers of the bodies, B - A
+    Vec3W<W> anchor_a; // from the center of the body
     Vec3W<W> anchor_b;
     QuatW<W> frame_a;
     QuatW<W> frame_b;
@@ -34,36 +35,37 @@ struct alignas(64) JointBatch {
     W lower;
     W upper;
     W cone;
-    W friction_limit; // bir alt adımdaki en büyük açısal impuls
-    SymmetricW<W> friction_mass; // yalnızca küreselde
+    W friction_limit; // the largest angular impulse in one substep
+    SymmetricW<W> friction_mass; // only in a spherical joint
 
     Vec3W<W> impulse;
-    Vec3W<W> angular_impulse; // Joint::impulses'taki 3-5
+    Vec3W<W> angular_impulse; // 3-5 in Joint::impulses
     W cone_impulse;
-    W limit_impulses[2]; // alt, üst
+    W limit_impulses[2]; // lower, upper
 
-    // Son çözülen duruşta. Alt adımın sonundaki tur ile sonraki warm start arasında gövdeler kıpırdamaz, bu yüzden
-    // warm start hiçbir yönü yeniden hesaplamaz.
+    // In the pose solved last. Between the round at the end of the substep and the next warm start the bodies do not
+    // move, so the warm start does not compute any direction again.
     Vec3W<W> arm_a;
     Vec3W<W> arm_b;
-    Vec3W<W> torque; // açısal impulsların toplamı, B'ye
+    Vec3W<W> torque; // the total of the angular impulses, to B
 };
 static_assert(sizeof(JointBatch<f32x8>) == sizeof(JointBatch<f32x8_ref>));
 
 struct JointSources {
-    const BodyRecord* records; // adımın başındaki kopya
+    const BodyRecord* records; // the copy at the start of the step
     const BodyInertia* inertias;
-    const u32* solver_index; // gövde numarasından çözücü gövdesine
+    const u32* solver_index; // from the body number to the solver body
     Softness softness;
-    f32 dt; // alt adım
+    f32 dt; // substep
 };
 
-// begin ve end, JointSet'in grup numaraları; batches 0. grubunkidir. Aynı anda çalışan aralıklar aynı renkten olmalı.
+// begin and end are group numbers of JointSet; batches is that of group 0. Ranges running at the same time must be of
+// the same color.
 template <class W>
 void prepare_joints(const JointSources& sources, const JointSet& joints, JointBatch<W>* batches, u32 begin, u32 end);
 template <class W>
 void warm_start_joints(const JointBatch<W>* batches, SolverBody* bodies, u32 begin, u32 end);
-// use_bias: sınırlar ve bağlantı noktası, hatayı gidererek. Değilse yalnızca hız, sürtünmeyle birlikte.
+// use_bias: limits and the connection point, removing the error. Otherwise only the velocity, together with friction.
 template <class W>
 void solve_joints(const JointSources& sources, JointBatch<W>* batches, SolverBody* bodies, u32 begin, u32 end,
                   bool use_bias);

@@ -8,8 +8,8 @@ param(
     [switch]$Clean
 )
 
-# PowerShell 5.1, yerel programin stderr satirini hataya cevirebiliyor.
-# Bu yuzden basariya yalnizca $LASTEXITCODE ile karar verilir.
+# PowerShell 5.1 can turn a stderr line of a native program into an error.
+# So success is decided only by $LASTEXITCODE.
 $ErrorActionPreference = 'Continue'
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -37,7 +37,7 @@ function Import-VisualStudio {
         throw "Visual Studio with the $arch C++ tools was not found (component $component)."
     }
     $bat = Join-Path $install 'Common7\Tools\VsDevCmd.bat'
-    # Ayni oturumda baska bir mimari yuklenmisse onun PATH, LIB ve INCLUDE degerleri once temizlenir.
+    # If another architecture was loaded in the same session its PATH, LIB and INCLUDE values are cleared first.
     $reset = ''
     if ($env:VSCMD_ARG_TGT_ARCH) {
         $reset = "`"$bat`" -clean_env -no_logo >nul 2>nul & "
@@ -49,7 +49,7 @@ function Import-VisualStudio {
             throw "$tool is not on PATH after loading $bat for $arch"
         }
     }
-    # Derleyici ...\bin\Hostx64\<hedef mimari>\cl.exe yolunda durur.
+    # The compiler is at ...\bin\Hostx64\<target architecture>\cl.exe.
     $compiler = (Get-Command cl.exe).Source
     if ((Split-Path -Leaf (Split-Path -Parent $compiler)) -ne $arch) {
         throw "The $arch compiler is not installed: PATH has $compiler"
@@ -62,12 +62,13 @@ function Assert-LastExit([string]$Step) {
     }
 }
 
-# Yeni derlenen programi ilk okuyan dakikalarca bekliyor, buyuk olasilikla virus taramasindan. Calistirmak beklemez,
-# ama DX12 debug layer programin dosyasini okur ve testler gozcuye takilirdi. Bir kez okununca sorun kalmiyor.
+# The first one to read a newly built program waits for minutes, most likely because of the virus scan. Running it does
+# not wait, but the DX12 debug layer reads the program's file and the tests would be stopped by the watchdog. Once it
+# has been read there is no problem.
 function Wait-ProgramsReadable([string[]]$Paths) {
     $noticeSeconds = 5
     $limitSeconds = 360
-    # Dosyayi acmak da bekleyebilir, bu yuzden sure siniri ancak ayri bir surecle konabilir.
+    # Opening the file can wait too, so a time limit can only be set with a separate process.
     $jobs = @(foreach ($path in $Paths) {
         Start-Job -Name (Split-Path -Leaf $path) -ArgumentList $path -ScriptBlock {
             param([string]$File)
@@ -84,7 +85,8 @@ function Wait-ProgramsReadable([string[]]$Paths) {
         $null = Wait-Job -Job $jobs -Timeout ($limitSeconds - $noticeSeconds)
         $waiting = @($jobs | Where-Object { $_.State -notin 'Completed', 'Failed' })
         if ($waiting) {
-            # Isler durdurulmaz: dosyada bekleyen surec kapatilamiyor, Stop-Job da onunla takilirdi.
+            # The jobs are not stopped: a process waiting on the file cannot be ended, and Stop-Job would get stuck with
+            # it.
             throw "$($waiting.Name -join ', ') could not be read in $($limitSeconds / 60) minutes, tests were not started."
         }
     }
@@ -137,7 +139,7 @@ catch {
     $exitCode = 1
 }
 finally {
-    # Oturumda kalirsa sonraki elle calistirmaya eski commit yazilir.
+    # If it stays in the session the next run by hand gets the old commit.
     Remove-Item Env:WIMBLE_COMMIT -ErrorAction SilentlyContinue
     Pop-Location
 }

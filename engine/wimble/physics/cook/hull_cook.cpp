@@ -6,7 +6,7 @@ namespace wimble::physics {
 
 namespace {
 
-constexpr u32 work_vertices = 64; // sonradan yüzün içinde kalıp elenenler dahil
+constexpr u32 work_vertices = 64; // including those that later end up inside a face and are dropped
 constexpr u32 work_faces = 2 * work_vertices;
 constexpr u8 no_face = 0xFF;
 constexpr f64 grid_half_size = 524288.0; // 2^19
@@ -44,8 +44,8 @@ bool is_finite(const Vec3& v) {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 }
 
-// Noktalar 2^20 adımlı bir ızgaraya oturur. Farkların üçlü çarpımı 2^63'e sığar: noktanın yüzün hangi yanında olduğu
-// tam sayıyla, hatasız bulunur ve gövde yuvarlamadan bozulmaz.
+// The points snap to a grid of 2^20 steps. The triple product of the differences fits in 2^63: which side of a face a
+// point is on is found with integers, without error, and rounding cannot break the hull.
 struct Grid {
     i64 x;
     i64 y;
@@ -77,7 +77,7 @@ public:
           scale_(grid_half_size / half_size) {
         const f64 relative = 2.0 * half_size * relative_tolerance;
         const f64 tolerance = (relative < max_tolerance ? relative : max_tolerance) * scale_;
-        tolerance_ = tolerance > 2.0 ? tolerance : 2.0; // ızgaranın kendi yuvarlaması
+        tolerance_ = tolerance > 2.0 ? tolerance : 2.0; // the grid's own rounding
         for (auto& row : face_of_) {
             for (u8& face : row) {
                 face = no_face;
@@ -93,7 +93,7 @@ private:
     struct Face {
         u8 vertices[3];
         bool alive;
-        Grid normal; // birim değil
+        Grid normal; // not unit
         f64 length;
     };
 
@@ -103,7 +103,8 @@ private:
                 static_cast<i64>(std::floor(p.z + 0.5))};
     }
 
-    // Puanı en yüksek nokta. Eşitlerden ortaya en uzağı: bir kenarın ya da yüzün ortasındaki nokta köşe olmasın.
+    // The point with the highest score. Of equals, the one farthest from the middle: a point in the middle of an edge
+    // or face must not become a corner.
     template <class Score>
     [[nodiscard]] u32 farthest(const Score& score, f64& best) const {
         best = score(grid(0));
@@ -164,9 +165,9 @@ private:
     u32 sources_[work_vertices] = {};
     u32 vertex_count_ = 0;
     Face faces_[work_faces] = {};
-    u8 face_of_[work_vertices][work_vertices]; // yönlü kenarın yüzü
+    u8 face_of_[work_vertices][work_vertices]; // the face of a directed edge
 
-    // Birleşmiş yüzlerin köşeleri, arka arkaya.
+    // The corners of the merged faces, one after another.
     u8 loops_[3 * work_faces] = {};
     u32 loop_first_[work_faces + 1] = {};
     u32 loop_count_ = 0;
@@ -231,7 +232,7 @@ bool HullCooker::expand() {
     }
 }
 
-// Noktanın gördüğü yüzler çıkar, onların sınırındaki her kenar noktayla yeni bir yüz kurar.
+// The faces the point sees are removed, each edge on their boundary makes a new face with the point.
 void HullCooker::insert(u32 point) {
     const u32 vertex = add_vertex(point);
     bool visible[work_faces] = {};
@@ -266,7 +267,7 @@ void HullCooker::insert(u32 point) {
     }
 }
 
-// Yüzü, düzleminden sapmayan komşularla büyütür. Sınır hep tek bir halka kalır.
+// Grows the face with neighbors that do not deviate from its plane. The boundary always stays a single ring.
 void HullCooker::grow_loop(u32 seed, u8* loop, u32& size, bool* taken) const {
     const Face& base = faces_[seed];
     taken[seed] = true;
@@ -297,7 +298,7 @@ void HullCooker::grow_loop(u32 seed, u8* loop, u32& size, bool* taken) const {
         }
         u32 removed = size;
         if (place != size) {
-            // Karşı köşe zaten halkada: ancak bitişikse aradaki köşe içeride kalır.
+            // The opposite corner is already in the ring: only if it is adjacent does the corner between stay inside.
             if (size > 3 && place == (i + size - 1) % size) {
                 removed = i;
             } else if (size > 3 && place == (next + 1) % size) {
@@ -351,7 +352,7 @@ void HullCooker::merge_faces() {
 }
 
 bool HullCooker::write(Hull& hull) const {
-    // Birleşen yüzlerin içinde kalan köşeler elenir.
+    // Corners left inside merged faces are dropped.
     bool used[work_vertices] = {};
     for (u32 i = 0; i < loop_first_[loop_count_]; ++i) {
         used[loops_[i]] = true;
@@ -421,7 +422,7 @@ bool HullCooker::write(Hull& hull) const {
     if (!(volume > 0.0)) {
         return false;
     }
-    const Point center = moment * (1.0 / (4.0 * six_volumes)); // center_'a göre
+    const Point center = moment * (1.0 / (4.0 * six_volumes)); // relative to center_
     const f64 xx = squares[0] / 120.0 - volume * center.x * center.x;
     const f64 yy = squares[1] / 120.0 - volume * center.y * center.y;
     const f64 zz = squares[2] / 120.0 - volume * center.z * center.z;
@@ -454,7 +455,7 @@ bool HullCooker::write(Hull& hull) const {
         const f32 distance_to_root = wimble::length(points_[i]);
         hull.radius = distance_to_root > hull.radius ? distance_to_root : hull.radius;
     }
-    // Çok küçük ya da çok büyük ölçülerde f32'nin sınırı aşılır.
+    // With very small or very large sizes the limit of f32 is exceeded.
     return inner >= min_inner_radius && hull.volume > 0.0f && std::isfinite(hull.volume) &&
            std::isfinite(hull.radius) && is_finite(hull.center) && hull.inertia.cx.x > 0.0f &&
            hull.inertia.cy.y > 0.0f && hull.inertia.cz.z > 0.0f && is_finite(hull.inertia.cx) &&

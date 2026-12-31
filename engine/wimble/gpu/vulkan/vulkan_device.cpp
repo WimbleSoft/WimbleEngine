@@ -13,7 +13,7 @@ namespace {
 
 constexpr const char* validation_layer = "VK_LAYER_KHRONOS_validation";
 
-// bindless.hlsli ile birebir.
+// Exactly as in bindless.hlsli.
 enum Binding : u32 { binding_buffers, binding_textures, binding_samplers, binding_count };
 
 template <class T>
@@ -49,7 +49,7 @@ VkFormat to_vulkan(Format format) {
     return VK_FORMAT_UNDEFINED;
 }
 
-// Vulkan türleri hızlıdan yavaşa sıralar, ilk uyan alınır. Yoksa VK_MAX_MEMORY_TYPES.
+// Vulkan sorts the types from fast to slow, the first match is taken. VK_MAX_MEMORY_TYPES if there is none.
 u32 find_memory_type(const VkPhysicalDeviceMemoryProperties& memory, u32 allowed, VkMemoryPropertyFlags wanted) {
     for (u32 i = 0; i < memory.memoryTypeCount; ++i) {
         if ((allowed & (1u << i)) != 0 && (memory.memoryTypes[i].propertyFlags & wanted) == wanted) {
@@ -66,7 +66,7 @@ void require(VkResult result, const char* operation) {
 
 } // namespace
 
-// --- Kurulum ---
+// --- Setup ---
 
 bool VulkanDevice::init(const DeviceDesc& desc, Arena& storage) {
     storage_ = &storage;
@@ -99,7 +99,7 @@ bool VulkanDevice::init(const DeviceDesc& desc, Arena& storage) {
 bool VulkanDevice::find_validation_layer([[maybe_unused]] Arena& scratch,
                                          [[maybe_unused]] bool& sync_validation) const {
 #if defined(WIMBLE_ASSERTS)
-    // Yükleyici katmanı ters bölüyle verilen yoldan yükler.
+    // The loader loads the layer from the path given with backslashes.
     char path[] = WIMBLE_VULKAN_LAYER_PATH;
     for (char& c : path) {
         c = c == '/' ? '\\' : c;
@@ -186,7 +186,7 @@ bool VulkanDevice::create_instance(Arena& scratch) {
         instance.enabledLayerCount = 1;
         instance.ppEnabledLayerNames = &validation_layer;
         extensions[instance.enabledExtensionCount++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
-        // Instance'ın kendi kurulumu ve silinmesi sırasındaki mesajlar zincirdeki kopyaya gelir.
+        // Messages during the instance's own creation and destruction come to the copy in the chain.
         instance.pNext = &messenger;
     }
     if (sync_validation) {
@@ -198,7 +198,7 @@ bool VulkanDevice::create_instance(Arena& scratch) {
         return false;
     }
     if (!load_instance_functions(context_, validation_enabled_)) {
-        // Bırakacak fonksiyon da eksik olabilir.
+        // The function that would release it can be missing too.
         context_.instance = VK_NULL_HANDLE;
         return false;
     }
@@ -217,7 +217,8 @@ VKAPI_ATTR VkBool32 VKAPI_CALL VulkanDevice::on_message(VkDebugUtilsMessageSever
                                                         VkDebugUtilsMessageTypeFlagsEXT types,
                                                         const VkDebugUtilsMessengerCallbackDataEXT* data,
                                                         void* context) {
-    // Yalnızca genel türdekiler yükleyiciden gelir ve başka programların katmanlarını anlatır, bizim hatamız değildir.
+    // Only those of the general type come from the loader and describe layers of other programs, they are not our
+    // errors.
     constexpr VkDebugUtilsMessageTypeFlagsEXT general = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT;
     const char* const text = data->pMessage != nullptr ? data->pMessage : "(no text)";
     if (types == general) {
@@ -288,7 +289,7 @@ bool VulkanDevice::create_descriptors() {
         {binding_textures, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, max_textures, shader_stages, nullptr},
         {binding_samplers, VK_DESCRIPTOR_TYPE_SAMPLER, sampler_count, shader_stages, nullptr},
     };
-    // Liste kaydedildikten sonra ve GPU çalışırken, onun kullanmadığı yerlere yazılabilir.
+    // Places the list does not use can be written after it is recorded and while the GPU runs.
     constexpr VkDescriptorBindingFlags updated_anytime = VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT |
                                                          VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT |
                                                          VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
@@ -368,7 +369,7 @@ bool VulkanDevice::create_upload_buffers(usize bytes) {
     return true;
 }
 
-// --- Kaynaklar ---
+// --- Resources ---
 
 bool VulkanDevice::allocate(Memory kind, const VkMemoryRequirements& needs, VkDeviceMemory& memory,
                             bool& coherent) const {
@@ -376,7 +377,7 @@ bool VulkanDevice::allocate(Memory kind, const VkMemoryRequirements& needs, VkDe
     constexpr VkMemoryPropertyFlags visible = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
     constexpr VkMemoryPropertyFlags shared = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     constexpr VkMemoryPropertyFlags cached = VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-    // Tercih sırasıyla, Memory'nin sırasında. Önbelleksiz bellekten okumak çok yavaştır.
+    // In order of preference, in the order of Memory. Reading from uncached memory is very slow.
     constexpr VkMemoryPropertyFlags choices[][3] = {
         {local, local, local},
         {visible | shared, visible | shared, visible | shared},
@@ -433,7 +434,7 @@ BufferHandle VulkanDevice::add_buffer_resource(Memory kind, u64 bytes, const cha
     void* mapped = nullptr;
     const bool ok = create_buffer_resource(created, kind, bytes, mapped);
     if (created.needs_invalidate) {
-        ++noncoherent_buffers_; // release azaltır
+        ++noncoherent_buffers_; // release decrements it
     }
     if (!ok) {
         log_error("vulkan: buffer '%s', %llu bytes", name, bytes);
@@ -539,7 +540,7 @@ TextureHandle VulkanDevice::create_texture(const TextureDesc& desc) {
 
 VkShaderModule VulkanDevice::create_shader_module(const ShaderBytes& code) {
     WIMBLE_ASSERT(code.bytes != 0 && code.bytes % 4 == 0, "SPIR-V is made of 32 bit words");
-    // Gömülü baytların hizası garanti değil, Vulkan ise 4 bayt ister.
+    // The alignment of embedded bytes is not guaranteed, while Vulkan wants 4 bytes.
     const ArenaMark mark = storage_->mark();
     u32* const words = storage_->alloc_array<u32>(code.bytes / 4);
     if (words == nullptr) {
@@ -583,7 +584,7 @@ PipelineHandle VulkanDevice::create_pipeline(const PipelineDesc& desc) {
     VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
     raster.polygonMode = VK_POLYGON_MODE_FILL;
     raster.cullMode = desc.cull_back ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
-    // Yön, eksi yükseklikli viewport uygulandıktan sonra ekranda ölçülür.
+    // The winding is measured on the screen after the viewport with negative height is applied.
     raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     raster.lineWidth = 1.0f;
     VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
@@ -650,7 +651,7 @@ void VulkanDevice::release(Buffer& released) {
         --noncoherent_buffers_;
     }
     context_.vk.vkDestroyBuffer(context_.device, released.buffer, nullptr);
-    // Eşlemeyi de kaldırır.
+    // Also removes the mapping.
     context_.vk.vkFreeMemory(context_.device, released.memory, nullptr);
     released = {};
 }
@@ -682,7 +683,7 @@ void VulkanDevice::bind_descriptors(VkCommandBuffer commands) const {
                                         &descriptor_set_, 0, nullptr);
 }
 
-// --- Kare ---
+// --- Frame ---
 
 void VulkanDevice::begin_frame() {
     const u64 finished = open_frame();
@@ -714,8 +715,8 @@ bool VulkanDevice::acquire_window_image() {
 void VulkanDevice::end_frame() {
     close_frame();
 
-    // İlki sahne, ikincisi pencereye kopya. Semafor bir gönderimin bütün komutlarını bekletebildiği için ayrılar:
-    // yalnızca kopya ekranı bekler.
+    // The first is the scene, the second the copy to the window. They are separate because a semaphore can hold back
+    // all commands of a submission: only the copy waits for the screen.
     VkSubmitInfo2 submits[2] = {};
     VkCommandBufferSubmitInfo commands[2] = {};
     for (u32 i = 0; i < 2; ++i) {
@@ -750,14 +751,15 @@ void VulkanDevice::end_frame() {
         signals[1].semaphore = swapchain_.submit_semaphore();
         signals[1].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     }
-    // Karenin semaforunu son gönderim tetikler. Tetikleme kuyrukta önce gelen her şeyi, yani ilkini de bekler.
+    // The last submission signals the frame's semaphore. The signal also waits for everything earlier in the queue,
+    // that is the first one too.
     const u32 submit_count = has_image ? 2u : 1u;
     VkSubmitInfo2& last = submits[submit_count - 1];
     last.signalSemaphoreInfoCount = submit_count;
     last.pSignalSemaphoreInfos = signals;
     require(context_.vk.vkQueueSubmit2(context_.queue, submit_count, submits, VK_NULL_HANDLE), "vkQueueSubmit2");
     if (has_image) {
-        // DX12'deki gibi, ekrana verme çağrısının tamamı bekleme sayılır.
+        // As in DX12, the whole present call counts as waiting.
         VkResult result = VK_SUCCESS;
         timed_wait([this, &result] { result = swapchain_.present(); });
         if (result != VK_ERROR_OUT_OF_DATE_KHR) {
@@ -793,13 +795,14 @@ void VulkanDevice::read_timings(u64 finished) {
         require(context_.vk.vkGetQueryPoolResults(context_.device, query_pool_, index * max_queries, count,
                                                   count * sizeof(u64), ticks, sizeof(u64), VK_QUERY_RESULT_64_BIT),
                 "vkGetQueryPoolResults");
-        // Sayaç geçerli bitleri dolunca sıfırdan başlar. Karenin başına göre fark, taşma olsa da doğru çıkar.
+        // The counter restarts from zero when its valid bits are full. The difference from the start of the frame comes
+        // out right even with an overflow.
         const u32 bits = context_.timestamp_valid_bits;
         const u64 mask = bits >= 64 ? UINT64_MAX : (u64{1} << bits) - 1;
         const u64 start = ticks[0];
         for (u32 i = 0; i < count; ++i) {
             const u64 elapsed = (ticks[i] - start) & mask;
-            // Yarıdan büyük fark, başlangıçtan biraz önceye düşen bir damgadır.
+            // A difference larger than half is a timestamp that falls a little before the start.
             ticks[i] = elapsed > mask / 2 ? 0 : elapsed;
         }
     }
@@ -812,7 +815,7 @@ void VulkanDevice::invalidate_readback_buffers() const {
     }
     for (u32 i = 0; i < max_buffers; ++i) {
         if (buffers_[i].needs_invalidate) {
-            // Belleğin tamamı olduğu için nonCoherentAtomSize'a yuvarlamak gerekmez.
+            // It is the whole memory, so no rounding to nonCoherentAtomSize is needed.
             VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
             range.memory = buffers_[i].memory;
             range.size = VK_WHOLE_SIZE;
@@ -843,7 +846,7 @@ void VulkanDevice::shutdown() {
     WIMBLE_ASSERT(!frame_is_open(), "the device is destroyed between frames");
     const Functions& vk = context_.vk;
     if (context_.device != VK_NULL_HANDLE) {
-        // Ekrana verilenleri de bekler, karenin semaforu onları kapsamaz.
+        // Also waits for the presented ones, the frame's semaphore does not cover them.
         require(vk.vkDeviceWaitIdle(context_.device), "vkDeviceWaitIdle");
         swapchain_.destroy();
         for (u32 i = 0; i < max_pipelines; ++i) {
@@ -875,7 +878,7 @@ void VulkanDevice::shutdown() {
     if (library_ != nullptr) {
         FreeLibrary(library_);
     }
-    // Bellek arena'nın, delete çağrılmaz.
+    // The memory belongs to the arena, delete is not called.
     this->~VulkanDevice();
 }
 

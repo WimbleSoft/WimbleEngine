@@ -4,7 +4,7 @@
 #include "wimble/core/types.h"
 #include "wimble/math/vec.h"
 
-// Sekiz cismi yan yana işleyen çekirdeklerin ortak parçaları. W, f32x8 ya da f32x8_ref.
+// The shared pieces of the kernels that process eight bodies side by side. W is f32x8 or f32x8_ref.
 namespace wimble::physics {
 
 template <class W>
@@ -54,7 +54,7 @@ template <class W>
     return {fnma(b.x, scale, a.x), fnma(b.y, scale, a.y), fnma(b.z, scale, a.z)};
 }
 
-// q birim olmalı.
+// q must be unit.
 template <class W>
 [[nodiscard]] Mat3W<W> matrix_from(const QuatW<W>& q) {
     const W one = splat<W>(1.0f);
@@ -73,7 +73,7 @@ template <class W>
     return {{one - (yy + zz), xy + wz, xz - wy}, {xy - wz, one - (xx + zz), yz + wx}, {xz + wy, yz - wx, one - (xx + yy)}};
 }
 
-// Önce b, sonra a döndürür.
+// Rotates by b first, then by a.
 template <class W>
 [[nodiscard]] QuatW<W> operator*(const QuatW<W>& a, const QuatW<W>& b) {
     return {fnma(a.z, b.y, fma(a.y, b.z, fma(a.x, b.w, a.w * b.x))),
@@ -81,7 +81,7 @@ template <class W>
             fma(a.z, b.w, fnma(a.y, b.x, fma(a.x, b.y, a.w * b.z))),
             fnma(a.z, b.z, fnma(a.y, b.y, fnma(a.x, b.x, a.w * b.w)))};
 }
-// q birim olmalı.
+// q must be unit.
 template <class W>
 [[nodiscard]] Vec3W<W> rotate(const QuatW<W>& q, const Vec3W<W>& v) {
     const Vec3W<W> axis{q.x, q.y, q.z};
@@ -90,7 +90,7 @@ template <class W>
     return add_scaled(v, twice, q.w) + cross(axis, twice);
 }
 
-// value sıfırsa ya da eksiyse 0: iki tarafı da itilemeyen boş şerit.
+// 0 if value is zero or negative: an empty lane where neither side can be pushed.
 template <class W>
 [[nodiscard]] W inverse_or_zero(const W& value) {
     const W zero = splat<W>(0.0f);
@@ -106,7 +106,7 @@ template <class T>
     return reinterpret_cast<f32*>(&value);
 }
 
-// address(şerit), o şeridin sekiz ardışık float'ının adresi. rows[k], bütün şeritlerin k. float'ı olur.
+// address(lane) is the address of eight consecutive floats of that lane. rows[k] becomes the k-th float of all lanes.
 template <class W, class Address>
 void load_rows(W (&rows)[8], const Address& address) {
     rows[0] = load<W>(address(0));
@@ -119,7 +119,7 @@ void load_rows(W (&rows)[8], const Address& address) {
     rows[7] = load<W>(address(7));
     transpose8x8(rows);
 }
-// load_rows'un tersi. rows bozulur.
+// The inverse of load_rows. rows is overwritten.
 template <class W, class Address>
 void store_rows(W (&rows)[8], const Address& address) {
     transpose8x8(rows);
@@ -133,12 +133,12 @@ void store_rows(W (&rows)[8], const Address& address) {
     store(address(7), rows[7]);
 }
 
-// Sekiz gövdenin hızı.
+// The velocities of eight bodies.
 template <class W>
 struct Motion {
     Vec3W<W> linear;
     Vec3W<W> angular;
-    W kept[2]; // SolverBody'nin aynı sekizlideki öbür alanları
+    W kept[2]; // the other fields of SolverBody in the same 8-wide register
 };
 
 template <class W>
@@ -148,7 +148,7 @@ template <class W>
     return {{rows[0], rows[1], rows[2]}, {rows[3], rows[4], rows[5]}, {rows[6], rows[7]}};
 }
 
-// Yalnızca lanes'teki şeritlerin gövdeleri yazılır.
+// Only the bodies of the lanes in lanes are written.
 template <class W>
 void store_motion(SolverBody* bodies, const u32 (&index)[8], u32 lanes, const Motion<W>& motion) {
     if (lanes == 0) {

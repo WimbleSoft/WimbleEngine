@@ -9,7 +9,7 @@ using viewer::Vec3;
 
 namespace {
 
-// Kırpma uzayından ekrana: x sağa, y yukarı, ikisi de [-1, 1]. w kameranın önündeki uzaklıktır.
+// From clip space to the screen: x to the right, y up, both [-1, 1]. w is the distance in front of the camera.
 struct Projected {
     f32 x;
     f32 y;
@@ -35,7 +35,7 @@ constexpr f32 right_angle = 1.57079633f;
 } // namespace
 
 TEST_CASE(camera_projects_known_points) {
-    // Dikey görüş açısı 90 derece: 10 m ötede ekranın yarı yüksekliği 10 m, yarı genişliği 20 m.
+    // The vertical field of view is 90 degrees: at 10 m the half height of the screen is 10 m, the half width 20 m.
     const Camera camera = viewer::make_camera({.position = {3.0f, 4.0f, 5.0f},
                                                .forward = {0.0f, 0.0f, -1.0f},
                                                .vertical_fov = right_angle,
@@ -47,7 +47,7 @@ TEST_CASE(camera_projects_known_points) {
     const Projected up_right = project(camera, {13.0f, 9.0f, -5.0f});
     REQUIRE(is_close(up_right.x, 0.5f) && is_close(up_right.y, 0.5f));
 
-    // +X'e bakarken sağ taraf +Z'dir.
+    // When looking toward +X the right side is +Z.
     const Camera turned = viewer::make_camera({.position = {3.0f, 4.0f, 5.0f},
                                                .forward = {1.0f, 0.0f, 0.0f},
                                                .vertical_fov = right_angle,
@@ -75,7 +75,7 @@ TEST_CASE(camera_circles_above_the_crowd) {
         for (const u64 step : {u64{0}, u64{1000}, u64{5000}, u64{14'399}}) {
             const Camera camera = viewer::crowd_camera(side, step, 16.0f / 9.0f);
             REQUIRE(camera.position.y >= 12.0f && camera.position.y <= 20.0f);
-            // Alanın ortası karenin içinde, ortadan yukarı bakınca ekranda da yukarı.
+            // The middle of the area is inside the frame, and looking up from the middle is up on the screen too.
             const Projected ground = project(camera, {side * 0.5f, 0.0f, side * 0.5f});
             const Projected above = project(camera, {side * 0.5f, 2.0f, side * 0.5f});
             REQUIRE_GT(ground.w, 0.0f);

@@ -7,13 +7,13 @@
 namespace wimble {
 
 struct FrameMemoryDesc {
-    u32 slot_count; // genellikle worker sayısı
-    usize initial_commit = 256 * kib; // arena başına, her yuvada iki arena var
+    u32 slot_count; // usually the worker count
+    usize initial_commit = 256 * kib; // per arena, each slot has two arenas
 };
 
-// N. karede alınan bellek N+1. karenin sonuna kadar geçerlidir. Bir yuvayı aynı anda tek thread kullanır.
-// Geri sarma bilerek yok: wait aynı worker'da başka işleri de çalıştırır, geri sarma onların belleğini silerdi.
-// Bellek yetmezse WIMBLE_CHECK.
+// Memory taken in frame N is valid until the end of frame N+1. Only one thread uses a slot at a time.
+// There is no rewind on purpose: wait also runs other jobs on the same worker, and a rewind would delete their memory.
+// WIMBLE_CHECK if memory runs out.
 class FrameMemory {
 public:
     FrameMemory() = default;
@@ -33,11 +33,11 @@ public:
         return result;
     }
 
-    // Hiçbir yuva kullanılmıyorken çağrılır.
+    // Called while no slot is in use.
     void next_frame();
 
 private:
-    // Komşu worker'ların arenaları aynı önbellek satırına düşmesin.
+    // The arenas of neighboring workers must not fall on the same cache line.
     struct alignas(64) Slot {
         Arena arenas[2];
     };

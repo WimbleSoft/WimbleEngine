@@ -5,7 +5,7 @@
 #include "wimble/physics/hull.h"
 #include "wimble/physics/mesh.h"
 
-// İki gövdenin teması. Bütün hesap A'nın ekseninde: rotation ve position, B'nin A'ya göre duruşudur.
+// The contact of two hulls. All math is in A's axes: rotation and position are the pose of B relative to A.
 namespace wimble::physics {
 
 struct FaceQuery {
@@ -18,23 +18,23 @@ struct EdgeQuery {
     u32 edge_b;
 };
 
-// Bakılmayan ya da bulunmayan eksenin uzaklığı.
+// The distance of an axis not looked at or not found.
 inline constexpr f32 no_separation = -1e30f;
 
-// Ayıran eksenler: A'nın yüzleri, B'nin yüzleri, kenar çiftleri. Eksi uzaklık iç içeliktir.
+// Separating axes: A's faces, B's faces, edge pairs. A negative distance is overlap.
 struct HullSeparation {
     FaceQuery face_a;
     FaceQuery face_b;
     EdgeQuery edge;
 };
 
-// margin'den uzak bir eksen bulununca kalanlara bakmaz.
+// Once an axis farther than margin is found it does not look at the rest.
 [[nodiscard]] HullSeparation find_separation(const Hull& a, const Hull& b, const Quat& rotation, const Vec3& position,
                                              f32 margin);
 
-// face_a, face_b ve edge ayrık çiftin ekseni, sonraki hesapta önce o denenir. reference_b: temas B'nin yüzüne göre
-// kuruldu. touching_*: değen çiftin ekseni, yalnızca araması pahalı gövdelerde. mesh: A üçgen modeldir, a ve b
-// yüzey sayılarıdır (ContactPair).
+// face_a, face_b and edge are the axis of a separated pair, tried first in the next computation. reference_b: the
+// contact was built on B's face. touching_*: the axis of a touching pair, only for hulls that are expensive to search.
+// mesh: A is a triangle mesh, a and b are surface counts (ContactPair).
 enum class SatAxis : u8 { none, face_a, face_b, edge, reference_b, touching_a, touching_b, touching_edge, mesh };
 struct SatCache {
     SatAxis axis = SatAxis::none;
@@ -42,45 +42,47 @@ struct SatCache {
     u8 b = 0;
 };
 
-// Kimliğinde bu bit olan nokta, çaprazlaşan iki kenarın arasındadır.
+// A point with this bit in its id lies between two crossing edges.
 inline constexpr u32 edge_point_id = 1u << 19;
 
 struct HullContactPoint {
-    Vec3 on_a; // A'nın ekseninde
-    Vec3 on_b; // B'nin ekseninde
+    Vec3 on_a; // in A's axes
+    Vec3 on_b; // in B's axes
     f32 separation;
-    u32 id; // noktayı oluşturan kenarlar, cisimler az oynayınca değişmez
+    u32 id; // the edges that make the point, does not change when the bodies move a little
 };
 struct HullContact {
-    Vec3 normal; // A'dan B'ye, A'nın ekseninde
-    f32 separation; // seçilen eksende
+    Vec3 normal; // from A to B, in A's axes
+    f32 separation; // along the chosen axis
     u32 point_count;
     HullContactPoint points[4];
-    u32 triangles[4]; // noktanın üçgeni, yalnızca collide_mesh ve collide_terrain yazar
+    u32 triangles[4]; // the point's triangle, written only by collide_mesh and collide_terrain
 };
 
-// contact_margin'e kadar temas kurar. reach daha uzaksa, değen yüzeyde boş kalan yerlere o uzaklığa kadar olan noktalar
-// da girer.
+// Makes contacts up to contact_margin. If reach is farther, points up to that distance also enter the places left empty
+// on a touching surface.
 [[nodiscard]] HullContact collide_hulls(const Hull& a, const Hull& b, const Quat& rotation, const Vec3& position,
                                         SatCache& cache, f32 reach = contact_margin);
 
-// collide_hulls'un ayrık bulduğu çiftin ekseni, A'dan B'ye bakan birim vektör. cache ayrık bir eksen tutmuyorsa sıfır.
+// The axis of a pair collide_hulls found separated, a unit vector pointing from A to B. Zero if cache holds no
+// separating axis.
 [[nodiscard]] Vec3 separating_axis(const Hull& a, const Hull& b, const Quat& rotation, const SatCache& cache);
 
-// Bir gövdeyi bir modelin üçgenleriyle sırayla dener. Üçgen A'dır.
+// Tries one hull against the triangles of a mesh in turn. The triangle is A.
 class TriangleHullCollider {
 public:
-    // rotation ve position, gövdenin modele göre duruşu.
+    // rotation and position are the pose of the hull relative to the mesh.
     TriangleHullCollider(const Hull& hull, const Mat3& rotation, const Vec3& position);
-    // Noktasız temasın separation'ı gerçek uzaklığı aşmaz. beyond dönerse temas komşu üçgenindir.
+    // The separation of a contact without points does not exceed the true distance. If it returns beyond, the contact
+    // belongs to the neighboring triangle.
     NormalUse collide(const TriangleView& triangle, u32 number, HullContact& contact);
 
 private:
     const Hull& hull_;
     Mat3 rotation_;
     Vec3 position_;
-    alignas(64) f32 points_[3][Hull::vertex_capacity]; // gövdenin köşeleri, modelin ekseninde
-    Hull triangle_; // yalnızca ön yüzü olan, alansız kalınlıkta gövde
+    alignas(64) f32 points_[3][Hull::vertex_capacity]; // the hull's corners in the mesh's axes
+    Hull triangle_; // a hull of zero thickness with only a front face
 };
 
 } // namespace wimble::physics

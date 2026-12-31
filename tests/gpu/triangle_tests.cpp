@@ -22,7 +22,7 @@ Image draw_triangle_scene(gpu::Api api, u32 adapter, u32 width, u32 height) {
 void require_same_on_both_apis(u32 adapter) {
     const Image dx12 = draw_triangle_scene(gpu::Api::dx12, adapter, 1280, 720);
     const Image vulkan = draw_triangle_scene(gpu::Api::vulkan, adapter, 1280, 720);
-    // İki boş görüntü de aynı olurdu.
+    // Two empty images would be the same too.
     REQUIRE_GT(test::largest_difference(dx12.at(640, 450), dx12.at(0, 0)), 50);
     test::require_similar(dx12, vulkan);
 }
@@ -35,7 +35,7 @@ void require_expected_pixels(u32 adapter) {
         viewer::TriangleScene scene;
         REQUIRE(scene.init(*device));
 
-        // İlk kare köşeleri de yükler, ikincisi yalnızca çizer.
+        // The first frame also uploads the vertices, the second only draws.
         for (int turn = 0; turn < 2; ++turn) {
             REQUIRE_EQ(scene.advance(1, 1.0f), 0);
             const Image image = test::capture(*device, target, size, size, [&](gpu::CommandList& list) {
@@ -43,7 +43,7 @@ void require_expected_pixels(u32 adapter) {
                 REQUIRE_EQ(scene.record(list, target), 0);
             });
 
-            // Köşeler piksel olarak: üst (32; 6,4), sol alt (6,4; 57,6), sağ alt (57,6; 57,6).
+            // The vertices in pixels: top (32, 6.4), bottom left (6.4, 57.6), bottom right (57.6, 57.6).
             const Pixel top = image.at(32, 9);
             REQUIRE(top.r > 200 && top.g < 100 && top.b < 100);
             const Pixel left = image.at(8, 56);

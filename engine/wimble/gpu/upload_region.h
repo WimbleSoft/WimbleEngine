@@ -11,7 +11,7 @@ namespace wimble::gpu {
 
 struct UploadBuffer {
     BufferHandle buffer;
-    // Sürekli eşlenmiş. DX12'de 64 KB hizalı, Vulkan yalnızca 64 baytı garanti eder.
+    // Persistently mapped. In DX12 it is 64 KB aligned, Vulkan guarantees only 64 bytes.
     u8* data = nullptr;
 };
 
@@ -24,13 +24,13 @@ public:
         capacity_ = capacity;
     }
 
-    // Yuvanın önceki karesi GPU'da bitmiş olmalı.
+    // The slot's previous frame must have finished on the GPU.
     void begin_frame(u32 slot) {
         current_ = slot;
         used_.store(0, std::memory_order_relaxed);
     }
 
-    // Her thread'den. Yazılanların GPU'ya görünmesini karenin gönderilmesi sağlar, bu yüzden relaxed yeter.
+    // From any thread. Submitting the frame makes the writes visible to the GPU, so relaxed is enough.
     [[nodiscard]] UploadAllocation allocate(usize bytes, usize alignment) {
         WIMBLE_ASSERT(std::has_single_bit(alignment) && alignment <= 64 * kib);
         usize used = used_.load(std::memory_order_relaxed);
@@ -48,7 +48,7 @@ private:
     UploadBuffer buffers_[frames_in_flight];
     usize capacity_ = 0;
     u32 current_ = 0;
-    // Diğer alanlar yalnızca okunur, yazılan sayaç onların önbellek satırını düşürmesin.
+    // The other fields are only read, the counter being written must not evict their cache line.
     alignas(64) std::atomic<usize> used_{0};
 };
 

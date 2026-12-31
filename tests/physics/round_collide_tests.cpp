@@ -28,7 +28,8 @@ Shape hull_shape(const Hull& hull) {
     return shape;
 }
 
-// Şeklin normal yönündeki en uç noktasının uzaklığı, 64 bitte. Motorun temas koduyla ortak parçası yok.
+// The distance of the shape's extreme point along the normal, in 64 bits. It shares nothing with the engine's contact
+// code.
 struct Wide {
     f64 x;
     f64 y;
@@ -50,13 +51,14 @@ f64 reach(const Shape& shape, const Quat& rotation, const Vec3& position, const 
     return farthest;
 }
 
-// normal, A'dan B'ye. Bütün yönlerin en büyüğü gerçek uzaklıktır, iç içelerse eksi derinlik.
+// normal is from A to B. The largest over all directions is the true distance, or minus the depth if they overlap.
 f64 separation_along(const Shape& a, const Shape& b, const Quat& rotation, const Vec3& position, const Wide& normal) {
     return -reach(b, rotation, position, {-normal.x, -normal.y, -normal.z}) -
            reach(a, test::no_rotation, {0.0f, 0.0f, 0.0f}, normal);
 }
 
-// Yönleri küreye dağıtır, en iyinin çevresinde daralarak arar. Bulduğu, gerçek değeri hiç aşmaz.
+// Spreads directions over the sphere and searches around the best, narrowing down. What it finds never exceeds the true
+// value.
 f64 sampled_separation(const Shape& a, const Shape& b, const Quat& rotation, const Vec3& position,
                        std::mt19937& random) {
     const auto unit = [](f64 x, f64 y, f64 z) {
@@ -85,8 +87,8 @@ f64 sampled_separation(const Shape& a, const Shape& b, const Quat& rotation, con
     return best;
 }
 
-// Yuvarlak şeklin ekseni ile öbür şeklin (yuvarlaksa ekseninin, kutuysa kendisinin) gerçek uzaklığı. Uzaklık eksen
-// boyunca dışbükeydir, aralık daraltılarak bulunur. extents kutunun yarı boyları.
+// The true distance between the axis of the round shape and the other shape (its axis if round, itself if a box). The
+// distance is convex along the axis, it is found by narrowing the range. extents are the half sizes of the box.
 f64 core_distance(const Shape& a, const Shape& b, const Quat& rotation, const Vec3& position, const Vec3& extents) {
     const bool a_is_box = a.type == ShapeType::hull;
     const bool b_is_box = b.type == ShapeType::hull;
@@ -118,7 +120,7 @@ f64 core_distance(const Shape& a, const Shape& b, const Quat& rotation, const Ve
 }
 
 struct PairCounts {
-    u32 deep = 0; // eksenler ya da eksen ile gövde iç içe
+    u32 deep = 0; // the axes, or an axis and a hull, overlap
     u32 touching = 0;
     u32 apart = 0;
 };
@@ -133,20 +135,20 @@ void require_matches(const Shape& a, const Shape& b, const Vec3& extents, std::m
                       (b.type == ShapeType::hull ? 0.0 : static_cast<f64>(b.round.radius));
     constexpr f64 tolerance = 0.001;
     if (contact.separation > contact_margin) {
-        // Uzak çiftte erken bırakılır: verilen, gerçek uzaklığı aşmaz.
+        // For a distant pair it stops early: what it gives does not exceed the true distance.
         REQUIRE_EQ(contact.point_count, 0u);
         REQUIRE_LE(separation, cores - radii + tolerance);
         ++counts.apart;
         return;
     }
-    // Normal verilen uzaklığı gerçekten sağlar.
+    // The normal really provides the given distance.
     const Vec3& n = contact.normal;
     REQUIRE_LE(std::abs(length(n) - 1.0f), 1e-4f);
     REQUIRE_LE(std::abs(separation_along(a, b, rotation, position, {n.x, n.y, n.z}) - separation), tolerance);
     if (cores > tolerance) {
         REQUIRE_LE(std::abs(cores - radii - separation), tolerance);
     } else {
-        // Eksen öbür şeklin içinde, uzaklık tanımsız: hiçbir yön daha kısa çıkış vermez.
+        // The axis is inside the other shape, the distance is undefined: no direction gives a shorter way out.
         REQUIRE_LE(sampled_separation(a, b, rotation, position, random), separation + tolerance);
     }
 
@@ -167,7 +169,7 @@ void require_matches(const Shape& a, const Shape& b, const Vec3& extents, std::m
         ++counts.deep;
     } else {
         ++counts.touching;
-        // Sığ temasta en yakın nokta listededir.
+        // In a shallow contact the closest point is in the list.
         REQUIRE_LE(nearest, contact.separation + 0.002f);
     }
 }
@@ -195,7 +197,7 @@ TEST_CASE(round_shapes_match_sampling) {
         require_matches(hull_shape(box), a, extents, random, with_hull);
         require_matches(b, hull_shape(box), extents, random, with_hull);
     }
-    // Rastgele çiftler üç durumu da gerçekten denedi.
+    // The random pairs really tried all three cases.
     REQUIRE_GT(round_only.touching, count / 20);
     REQUIRE_GT(round_only.apart, count / 20);
     REQUIRE_GT(with_hull.touching, count / 20);
@@ -208,7 +210,7 @@ TEST_CASE(lying_capsule_has_two_points) {
     const Shape floor = hull_shape(ground);
     const Shape capsule = round_shape(0.1f, 0.4f);
     const Quat lying = test::rotation_about({0.0f, 0.0f, 1.0f}, 1.57079633f);
-    // Zeminin ortasından uzakta: büyük yüz, küçük kapsül.
+    // Far from the middle of the ground: a large face, a small capsule.
     const HullContact contact = collide_round_shapes(floor, capsule, lying, {40.0f, 0.599f, -30.0f});
     REQUIRE_EQ(contact.point_count, 2u);
     REQUIRE_EQ(contact.normal.y, 1.0f);
@@ -218,7 +220,8 @@ TEST_CASE(lying_capsule_has_two_points) {
     }
     REQUIRE_LE(std::abs(std::abs(contact.points[0].on_a.x - contact.points[1].on_a.x) - 0.8f), 1e-4f);
 
-    // Üst üste, eksenleri paralel ve 0,3 m kaymış iki kapsül: ortak uzunluk 0,5 m. Biri ters dönünce de aynı.
+    // Two capsules on top of each other, axes parallel and shifted by 0.3 m: the shared length is 0.5 m. The same when
+    // one is reversed.
     for (const f32 turn : {0.0f, 3.14159265f}) {
         const Quat rotation = test::rotation_about({0.0f, 0.0f, 1.0f}, turn);
         const HullContact stacked = collide_round_shapes(capsule, capsule, rotation, {0.199f, 0.3f, 0.0f});
@@ -228,7 +231,7 @@ TEST_CASE(lying_capsule_has_two_points) {
         REQUIRE_LE(std::abs(stacked.points[1].on_a.y - 0.4f), 1e-5f);
     }
 
-    // Kutudan iki yana taşan kapsül kutunun kenarlarına kırpılır.
+    // A capsule that sticks out of the box on both sides is clipped to the box's edges.
     const Hull box = make_box({0.2f, 0.2f, 0.2f});
     const HullContact bridge = collide_round_shapes(hull_shape(box), capsule, lying, {0.0f, 0.3f, 0.0f});
     REQUIRE_EQ(bridge.point_count, 2u);
@@ -238,7 +241,8 @@ TEST_CASE(lying_capsule_has_two_points) {
 }
 
 TEST_CASE(capsule_along_an_edge_has_two_points) {
-    // Kutunun kenarına çapraz dayanmış, ucu kutudan 0,2 m taşan kapsül: iki kutunun arasındaki boşlukta yatan gibi.
+    // A capsule leaning diagonally on the edge of the box, its end sticking out 0.2 m: like one lying in the gap
+    // between two boxes.
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
     const Shape capsule = round_shape(0.1f, 0.4f);
     for (const f32 turn : {-1.57079633f, 1.57079633f}) {
@@ -259,8 +263,8 @@ TEST_CASE(capsule_along_an_edge_has_two_points) {
 }
 
 TEST_CASE(crossed_capsules_touch_near_the_crossing) {
-    // 2 m'lik iki çubuk 5,5 dereceyle çaprazlanıyor, üsttekinin ortası kesişmeden 0,5 m uzakta. Uçlarda eksenler yana
-    // kaçar, orada temas yoktur.
+    // Two 2 m rods cross at 5.5 degrees, the middle of the upper one is 0.5 m from the crossing. At the ends the axes
+    // slip sideways, there is no contact there.
     const Shape rod = round_shape(0.05f, 1.0f);
     const Quat turn = test::rotation_about({1.0f, 0.0f, 0.0f}, 0.0959931f);
     const Vec3 position = Vec3{0.0999f, 0.0f, 0.0f} + rotate(turn, {0.0f, 0.5f, 0.0f});

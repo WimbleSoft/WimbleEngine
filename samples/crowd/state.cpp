@@ -12,11 +12,11 @@ namespace {
 constexpr f64 tolerance = 0.001;
 constexpr usize allowed_percent = 1;
 
-// Eksenlerdeki farkların büyüğü.
+// The larger of the differences on the axes.
 f64 distance(f32 ax, f32 az, f32 bx, f32 bz) {
     const f64 dx = std::fabs(static_cast<f64>(ax) - static_cast<f64>(bx));
     const f64 dz = std::fabs(static_cast<f64>(az) - static_cast<f64>(bz));
-    // NaN bütün karşılaştırmalardan kaçar ve bozuk ajan geçerli sayılırdı.
+    // NaN escapes all comparisons and a broken agent would count as valid.
     if (std::isnan(dx) || std::isnan(dz)) {
         return std::numeric_limits<f64>::infinity();
     }

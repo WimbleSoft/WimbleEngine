@@ -9,17 +9,18 @@
 
 namespace wimble::viewer {
 
-// 1. aşamanın kalabalığı. Dönüşümler her kare worker'larla yükleme belleğine yazılır, sonra GPU belleğine kopyalanır
-// ve tek bir örnekli çizimle çizilir. Örnek sırası ajanların dünyadaki sırasıdır, worker sayısına bağlı değildir.
+// The crowd of stage 1. The transforms are written to upload memory by the workers every frame, then copied to GPU
+// memory and drawn with a single instanced draw. The instance order is the order of the agents in the world, it does
+// not depend on the worker count.
 class CrowdScene final : public Scene {
 public:
-    // Hedef bu renge temizlenmeli.
+    // The target must be cleared to this color.
     static constexpr gpu::Color sky_color = outdoor_sky_color;
 
-    // Aygıtın kare başına yükleme bölgesi en az bu kadar olmalı.
+    // The device's upload region per frame must be at least this large.
     [[nodiscard]] static usize upload_bytes(u32 agent_count);
 
-    // jobs bundan uzun yaşamalı. advance ve record onun bir worker'ından çağrılır.
+    // jobs must outlive this. advance and record are called from one of its workers.
     CrowdScene(JobSystem& jobs, u32 agent_count) : jobs_(&jobs), agent_count_(agent_count) {}
 
     [[nodiscard]] bool init(gpu::Device& device) override;
@@ -29,7 +30,7 @@ public:
     [[nodiscard]] u64 record(gpu::CommandList& list, gpu::TextureHandle target) override;
 
     [[nodiscard]] crowd::Simulation& simulation() { return simulation_; }
-    // Örnek sırasıyla crowd::Transform ve crowd::AgentId dizileri, kareler arasında shader_read kullanımında.
+    // Arrays of crowd::Transform and crowd::AgentId in instance order, in shader_read use between frames.
     [[nodiscard]] gpu::BufferHandle transform_buffer() const { return transforms_; }
     [[nodiscard]] gpu::BufferHandle agent_buffer() const { return agents_; }
 
@@ -39,9 +40,10 @@ private:
     JobSystem* jobs_;
     u32 agent_count_;
     crowd::Simulation simulation_;
-    // Simülasyonun dünyasını okuyan tek sistem. Dünyadan önce yok edilmeli, bu yüzden ondan sonra durur.
+    // The only system that reads the simulation's world. It must be destroyed before the world, so it comes after it.
     Schedule upload_schedule_;
-    // Sistemin bu karedeki hedefleri. Ajan numaraları değişmez, yalnızca ilk karede yazılır, sonra null.
+    // The targets of the system in this frame. Agent numbers do not change, they are written only in the first frame,
+    // then it is null.
     crowd::Transform* upload_transforms_ = nullptr;
     crowd::AgentId* upload_agents_ = nullptr;
 

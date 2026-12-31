@@ -50,15 +50,15 @@ Vec3 along_surface(const Vec3& velocity, const Vec3& normal) {
     return velocity - normal * dot(normal, velocity);
 }
 
-// Güçlü olan büyük, eşitlikte küçük numaralı çift büyük.
+// The stronger is larger, on a tie the pair with the smaller number is larger.
 u64 candidate_key(f32 strength, u32 pair) {
     return (static_cast<u64>(std::bit_cast<u32>(strength)) << 32) | (pair ^ 0xFFFFFFFFu);
 }
 
-// En büyük limit anahtarı başa alır, sırasız; count limit'ten büyük olmalı. Hepsini sıralamak tek çekirdekte bunun birkaç
-// katı iş olurdu: yalnızca sınırın düştüğü kova sıralanır.
+// Brings the largest limit keys to the front, unordered; count must be larger than limit. Sorting all of them on one
+// core would be several times this work: only the bucket the limit falls in is sorted.
 void keep_strongest(u64* keys, u64* scratch, u32 count, u32 limit) {
-    constexpr u32 shift = 52; // gücün işareti (hep 0), üssü ve ilk üç kesir biti
+    constexpr u32 shift = 52; // the sign of the strength (always 0), its exponent and the first three fraction bits
     u32 sizes[4096] = {};
     for (u32 i = 0; i < count; ++i) {
         ++sizes[keys[i] >> shift];
@@ -87,7 +87,7 @@ void keep_strongest(u64* keys, u64* scratch, u32 count, u32 limit) {
 
 } // namespace
 
-// Sekizyüzlünün açılımı.
+// The unfolding of the octahedron.
 u32 pack_direction(const Vec3& direction) {
     const f32 sum = std::abs(direction.x) + std::abs(direction.y) + std::abs(direction.z);
     if (!(sum > 0.0f)) {
@@ -132,7 +132,7 @@ void World::init_events(u32 body_count) {
 }
 
 void World::begin_events() {
-    // Öncekinin listesi durur: süren sürtünmenin süresi oradan okunur.
+    // The previous one's list stays: the duration of ongoing friction is read from there.
     friction_side_ ^= 1;
     previous_friction_count_ = events_.friction_count;
     events_ = {};
@@ -140,7 +140,7 @@ void World::begin_events() {
     events_.frictions = frictions_[friction_side_];
 }
 
-// finish_bodies'ten sonra ve ağaçlardan önce: grupların belleği ağaç kurulumunun çalışma alanıdır.
+// After finish_bodies and before the trees: the memory of the groups is the workspace of the tree build.
 void World::add_event_stages() {
     impact_candidates_.count.store(0, std::memory_order_relaxed);
     friction_candidates_.count.store(0, std::memory_order_relaxed);
@@ -154,7 +154,7 @@ bool World::measure_contact(const ContactPair& pair, ContactMeasure& result) con
     if (pair.point_count == 0 || !(lively_.test(pair.body_a) || lively_.test(pair.body_b))) {
         return false;
     }
-    // Referans çözücünün grupları da aynı düzendedir.
+    // The reference solver's groups have the same layout.
     const auto* const batches = static_cast<const ContactBatch<f32x8>*>(batches_);
     u32 strongest = no_index;
     f32 most = 0.0f;
@@ -183,12 +183,12 @@ bool World::measure_contact(const ContactPair& pair, ContactMeasure& result) con
 
     const Manifold& surface = contacts_.manifold(strongest);
     f32 weight = 0.0f;
-    u32 loaded = 0; // en çok yük taşıyan nokta
+    u32 loaded = 0; // the point carrying the most load
     for (u32 i = 0; i < surface.point_count; ++i) {
         weight += surface.points[i].normal_impulse;
         loaded = surface.points[i].normal_impulse > surface.points[loaded].normal_impulse ? i : loaded;
     }
-    // Seken cisim son alt adımda artık itilmiyordur, o zaman noktalar eşit sayılır.
+    // A bouncing body is no longer pushed in the last substep, then the points count as equal.
     const bool pressed = weight > 0.0f;
     weight = pressed ? weight : static_cast<f32>(surface.point_count);
     Vec3 local{};
@@ -203,7 +203,8 @@ bool World::measure_contact(const ContactPair& pair, ContactMeasure& result) con
     const DVec3 position = a.position + arm_a;
     const Vec3 arm_b = to_vec3(position - b.position);
     const Vec3 normal = rotate(a.rotation, surface.normal);
-    // Askıdaki ve uyanmaya yer bekleyen gövdeyi çözücü yerinde tutar, kayıttaki hız ise sonrası için saklanmıştır.
+    // The solver keeps a suspended body and one waiting for space to wake in place, and the velocity in the record is
+    // stored for later.
     const auto stays = [this](u32 body) { return solver_index_[body] == 0 || bodies_[body].suspended; };
     const bool a_stays = stays(pair.body_a);
     const bool b_stays = stays(pair.body_b);
@@ -213,8 +214,9 @@ bool World::measure_contact(const ContactPair& pair, ContactMeasure& result) con
     const BodyMotion a_after = motion_of(after[pair.body_a], a_stays);
     const BodyMotion b_after = motion_of(after[pair.body_b], b_stays);
     const Vec3 slide = along_surface(velocity_at(b_after, arm_b) - velocity_at(a_after, arm_a), normal);
-    // Temas yerinin yuvarlanan cisimle ilerlemesi. Birlikte dönenler yuvarlanmaz, bu yüzden dönüşlerin farkı sayılır.
-    // İkisi de hareketliyse hangisinin yuvarlandığı bilinmez, yavaşı alınır: öbürü uzun kolu yüzünden hızlı görünür.
+    // How fast the contact place moves with the rolling body. Bodies turning together do not roll, so the difference of
+    // the rotations counts. If both move it is unknown which one rolls and the slower is taken: the other looks fast
+    // because of its long arm.
     const Vec3 turn = b_after.angular_velocity - a_after.angular_velocity;
     const Vec3 a_advance = slide - along_surface(cross(turn, arm_a), normal);
     const Vec3 b_advance = slide - along_surface(cross(turn, arm_b), normal);
@@ -273,13 +275,13 @@ void World::gather_events(u32 begin, u32 end, u32) {
     }
 }
 
-// Listede en güçlü limit çiftin numarası kalır, sırayla. Dönen, onların sayısıdır.
+// The numbers of the limit strongest pairs stay in the list, in order. Returns how many there are.
 u32 World::choose_events(EventCandidates& list, bool impacts, u32 limit, u32& dropped) {
     u64* const keys = list.keys;
     u32 found = list.count.load(std::memory_order_relaxed);
     u32 kept = found;
     if (found > event_candidates) {
-        // Hangilerinin sığdığı zamanlamaya bağlı kaldı. Tek çekirdekte, sabit sırayla yeniden.
+        // Which ones fit depended on timing. Again on one core, in a fixed order.
         found = 0;
         kept = 0;
         for (u32 i = 0; i < contacts_.live_count(); ++i) {
@@ -302,7 +304,7 @@ u32 World::choose_events(EventCandidates& list, bool impacts, u32 limit, u32& dr
         kept = limit;
     }
     dropped = found - kept;
-    // Numara üst yarıya alınır: sıralama yalnızca o dört bayta bakar.
+    // The number is moved to the upper half: the sort only looks at those four bytes.
     for (u32 i = 0; i < kept; ++i) {
         keys[i] = ~keys[i] << 32;
     }
@@ -320,7 +322,7 @@ void World::select_events(u32, u32, u32) {
         end_step(0, 1, 0);
         return;
     }
-    // Adımın başında uyanık cisim olmayabilir, bu yüzden başlangıç ilk kaydın hareketli gövdesidir.
+    // There may be no awake body at the start of the step, so the origin is the moving body of the first record.
     const u64 first = events_.impact_count != 0 ? impact_candidates_.keys[0] : friction_candidates_.keys[0];
     const ContactPair& pair = contacts_.pair(static_cast<u32>(first));
     events_.origin = records()[is_dynamic(pair.body_a) ? pair.body_a : pair.body_b].position;
@@ -380,7 +382,7 @@ void World::fill_frictions(u32 begin, u32 end, u32) {
         const auto same_body = [](const BodyId& a, const BodyId& b) {
             return a.index == b.index && a.generation == b.generation;
         };
-        // Çiftin, şekillerin ve gövdelerin numaraları bu arada başkalarına geçmiş olabilir.
+        // The numbers of the pair, the shapes and the bodies may have passed to others meanwhile.
         const bool lasts = lower < previous_friction_count_ && old_sources[lower].pair == number &&
                            old_events[lower].contact == contact && same_body(old_sources[lower].body_a, source.body_a) &&
                            same_body(old_sources[lower].body_b, source.body_b);

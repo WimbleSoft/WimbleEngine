@@ -16,19 +16,19 @@
 #include <arm_neon.h>
 #endif
 
-// Sekizli float. f32x8 işlemcinin yazmaçlarını, f32x8_ref düz diziyi kullanır. İkisinin serbest fonksiyonları
-// aynı adlıdır, çekirdekler template <class W> ile yazılır: load<W>(p), splat<W>(v), typename W::Mask.
-// x64'te iki tip bit bit aynı sonucu verir (NaN'ın bitleri dışında).
+// Eight floats. f32x8 uses the processor's registers, f32x8_ref a plain array. The free functions of both have the same
+// names, kernels are written with template <class W>: load<W>(p), splat<W>(v), typename W::Mask.
+// On x64 the two types give the same result bit for bit (except for the bits of a NaN).
 namespace wimble {
 
-// AVX2, FMA ya da işletim sisteminin YMM desteği yoksa WIMBLE_CHECK ile durur. ARM64'te her zaman geçer.
+// Stops with WIMBLE_CHECK if AVX2, FMA or the operating system's YMM support is missing. Always passes on ARM64.
 void check_cpu_features();
 
 inline constexpr usize simd_alignment = 32;
 
 template <class W>
 [[nodiscard]] W load(const f32* source);
-// source simd_alignment'a hizalı olmalı.
+// source must be aligned to simd_alignment.
 template <class W>
 [[nodiscard]] W load_aligned(const f32* source);
 template <class W>
@@ -42,10 +42,10 @@ namespace detail {
 
 } // namespace detail
 
-// --- Düz dizi ---
+// --- Plain array ---
 
 struct alignas(simd_alignment) m32x8_ref {
-    u32 lane[8]; // 0 ya da bütün bitler 1
+    u32 lane[8]; // 0 or all bits 1
 };
 
 struct alignas(simd_alignment) f32x8_ref {
@@ -112,7 +112,7 @@ inline void store(f32* target, f32x8_ref value) {
 [[nodiscard]] inline f32x8_ref abs(f32x8_ref a) {
     return detail::make_lanes([&](usize i) { return std::bit_cast<f32>(std::bit_cast<u32>(a.lane[i]) & 0x7FFFFFFFu); });
 }
-// min ve max AVX kuralına uyar: karşılaştırma yanlışsa (NaN, eşit sıfırlar) ikinci girdi.
+// min and max follow the AVX rule: the second input if the comparison is false (NaN, equal zeros).
 [[nodiscard]] inline f32x8_ref min(f32x8_ref a, f32x8_ref b) {
     return detail::make_lanes([&](usize i) { return a.lane[i] < b.lane[i] ? a.lane[i] : b.lane[i]; });
 }
@@ -122,11 +122,11 @@ inline void store(f32* target, f32x8_ref value) {
 [[nodiscard]] inline f32x8_ref sqrt(f32x8_ref a) {
     return detail::make_lanes([&](usize i) { return std::sqrt(a.lane[i]); });
 }
-// a * b + c, tek yuvarlama.
+// a * b + c, a single rounding.
 [[nodiscard]] inline f32x8_ref fma(f32x8_ref a, f32x8_ref b, f32x8_ref c) {
     return detail::make_lanes([&](usize i) { return std::fma(a.lane[i], b.lane[i], c.lane[i]); });
 }
-// c - a * b, tek yuvarlama.
+// c - a * b, a single rounding.
 [[nodiscard]] inline f32x8_ref fnma(f32x8_ref a, f32x8_ref b, f32x8_ref c) {
     return detail::make_lanes([&](usize i) { return std::fma(-a.lane[i], b.lane[i], c.lane[i]); });
 }
@@ -149,11 +149,11 @@ inline void store(f32* target, f32x8_ref value) {
 [[nodiscard]] inline m32x8_ref mask_not(m32x8_ref a) {
     return detail::make_mask([&](usize i) { return a.lane[i] == 0; });
 }
-// Maskenin açık olduğu yerde a, kapalı olduğu yerde b.
+// a where the mask is on, b where it is off.
 [[nodiscard]] inline f32x8_ref select(m32x8_ref mask, f32x8_ref a, f32x8_ref b) {
     return detail::make_lanes([&](usize i) { return mask.lane[i] != 0 ? a.lane[i] : b.lane[i]; });
 }
-// i. bit, i. şerit.
+// Bit i is lane i.
 [[nodiscard]] inline u32 bits(m32x8_ref mask) {
     u32 result = 0;
     for (u32 i = 0; i < 8; ++i) {
@@ -300,7 +300,8 @@ inline void transpose8x8(f32x8 (&rows)[8]) {
 
 // --- NEON ---
 
-// Hizalama AVX2 ile aynı kalsın diye verilir: bu tipleri içeren yapıların yerleşimi platformla değişmez.
+// Alignment is given so it stays the same as with AVX2: the layout of structs containing these types does not change
+// with the platform.
 struct alignas(simd_alignment) m32x8 {
     uint32x4_t lo;
     uint32x4_t hi;
@@ -351,7 +352,7 @@ inline void store(f32* target, f32x8 value) {
 [[nodiscard]] inline f32x8 sqrt(f32x8 a) {
     return {vsqrtq_f32(a.lo), vsqrtq_f32(a.hi)};
 }
-// NEON'da toplanan ilk girdidir.
+// In NEON the addend is the first input.
 [[nodiscard]] inline f32x8 fma(f32x8 a, f32x8 b, f32x8 c) {
     return {vfmaq_f32(c.lo, a.lo, b.lo), vfmaq_f32(c.hi, a.hi, b.hi)};
 }
@@ -380,7 +381,7 @@ inline void store(f32* target, f32x8 value) {
 [[nodiscard]] inline f32x8 select(m32x8 mask, f32x8 a, f32x8 b) {
     return {vbslq_f32(mask.lo, a.lo, b.lo), vbslq_f32(mask.hi, a.hi, b.hi)};
 }
-// vminq ve vmaxq NaN'da ve eşit sıfırlarda AVX'ten ayrılır.
+// vminq and vmaxq differ from AVX for NaN and equal zeros.
 [[nodiscard]] inline f32x8 min(f32x8 a, f32x8 b) {
     return select(less(a, b), a, b);
 }
@@ -417,7 +418,7 @@ inline void transpose8x8(f32x8 (&rows)[8]) {
     detail::transpose4x4(rows[0].hi, rows[1].hi, rows[2].hi, rows[3].hi);
     detail::transpose4x4(rows[4].lo, rows[5].lo, rows[6].lo, rows[7].lo);
     detail::transpose4x4(rows[4].hi, rows[5].hi, rows[6].hi, rows[7].hi);
-    // Sağ üst ve sol alt 4x4 parçalar yer değiştirir.
+    // The upper right and lower left 4x4 parts are swapped.
     for (usize i = 0; i < 4; ++i) {
         const float32x4_t kept = rows[i].hi;
         rows[i].hi = rows[i + 4].lo;

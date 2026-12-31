@@ -52,14 +52,14 @@ void TaskGraph::build() {
     for (u32 i = 0; i < task_count_; ++i) {
         tasks_[i].first_successor = offset;
         offset += tasks_[i].successor_count;
-        tasks_[i].successor_count = 0; // aşağıda doldurma imleci olarak yeniden sayılır
+        tasks_[i].successor_count = 0; // counted again below as a fill cursor
     }
     for (u32 i = 0; i < dependency_count_; ++i) {
         Task& before = tasks_[dependencies_[i].before];
         successors_[before.first_successor + before.successor_count++] = dependencies_[i].after;
     }
 
-    // Topolojik sıralama: döngüdeki düğümler hiç hazır olmaz.
+    // Topological sort: nodes in a cycle never become ready.
     u32 ready = none;
     for (u32 i = 0; i < task_count_; ++i) {
         Task& task = tasks_[i];
@@ -94,17 +94,18 @@ void TaskGraph::run(JobSystem& system) {
     if (task_count_ == 0) {
         return;
     }
-    // Acquire, önceki run'ın sonundaki release ile eşleşir.
+    // Acquire pairs with the release at the end of the previous run.
     const u32 was_running = running_.exchange(1, std::memory_order_acquire);
     WIMBLE_CHECK(was_running == 0, "task graph is already running");
 
-    // Hepsi ilk düğümden önce kurulur. Relaxed yeter: diğer worker'lara kuyruğun release çiti taşır.
+    // All are set up before the first node. Relaxed is enough: the queue's release fence carries it to the other
+    // workers.
     for (u32 i = 0; i < task_count_; ++i) {
         tasks_[i].pending.store(tasks_[i].predecessor_count, std::memory_order_relaxed);
     }
 
-    // Gönderilmiş ve bitmemiş düğümleri sayar. Ardıllar, gönderenin kendi payı düşmeden eklenir; bu yüzden
-    // çağıran wait'teyken sayaç ancak son düğümde sıfırlanır.
+    // Counts submitted, unfinished nodes. Successors are added before the submitter's own share drops, so while the
+    // caller is in wait the counter reaches zero only at the last node.
     JobCounter counter;
     u32 ready = none;
     for (u32 i = 0; i < root_count_; ++i) {
@@ -115,11 +116,12 @@ void TaskGraph::run(JobSystem& system) {
     running_.store(0, std::memory_order_release);
 }
 
-// Hazır düğümü gönderir ya da çağıranın listesine koyar. Liste boşsa ilk düğüm gönderilmez, çağıran birazdan
-// kendisi çalıştırır. Kuyruğa sığmayanlar da listeye girer, böylece uzun zincirler yığını büyütmez.
+// Submits the ready node or puts it on the caller's list. If the list is empty the first node is not submitted, the
+// caller runs it itself shortly. Those that do not fit in the queue go on the list too, so long chains do not grow the
+// stack.
 void TaskGraph::offer(JobSystem& system, JobCounter& counter, u32 index, u32& ready) {
     Task& task = tasks_[index];
-    // Gönderilen düğüme bir daha dokunulamaz, bağ önce yazılır.
+    // A submitted node cannot be touched again, so the link is written first.
     task.next_ready = none;
     if (ready != none) {
         JobSystem* const jobs = &system;
@@ -135,7 +137,7 @@ void TaskGraph::offer(JobSystem& system, JobCounter& counter, u32 index, u32& re
     ready = index;
 }
 
-// Döndükten sonra grafın belleğine dokunulmaz, sayacı iş sistemi azaltır.
+// The graph's memory is not touched after returning, the job system decrements the counter.
 void TaskGraph::run_ready(JobSystem& system, JobCounter& counter, u32 worker, u32 ready) {
     while (ready != none) {
         const Task& task = tasks_[ready];
@@ -144,7 +146,8 @@ void TaskGraph::run_ready(JobSystem& system, JobCounter& counter, u32 worker, u3
         for (u32 i = 0; i < task.successor_count; ++i) {
             const u32 index = successors_[task.first_successor + i];
             WIMBLE_RACE_POINT();
-            // Release: bu düğümün yazdıkları ardıla görünür. Acquire: son azaltan, diğer öncüllerinkini de görür.
+            // Release: what this node wrote is visible to the successor. Acquire: the last one to decrement sees what
+            // the other predecessors wrote too.
             if (tasks_[index].pending.fetch_sub(1, std::memory_order_acq_rel) == 1) {
                 offer(system, counter, index, ready);
             }

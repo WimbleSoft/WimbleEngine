@@ -6,7 +6,7 @@
 
 #include <limits>
 
-// Üçgen modelin ve karonun, değişmeyen kutulardan bir kez kurulan ağacı.
+// The tree of a triangle mesh and of a tile, built once from boxes that do not change.
 namespace wimble::physics {
 
 struct Bounds {
@@ -36,7 +36,8 @@ inline void include(Bounds& bounds, const Vec3& p) {
     return step > 0.0f ? (step < 1023.0f ? static_cast<u32>(step) : 1023u) : 0u;
 }
 
-// Yakın kutular ağaçta yan yana dursun: üst yarısı kutunun ortasının uzaydaki sırası, alt yarısı index.
+// So that nearby boxes sit side by side in the tree: the upper half is the spatial order of the box's middle, the lower
+// half the index.
 [[nodiscard]] inline u64 leaf_key(const Bounds& box, const Bounds& all, u32 index) {
     const Vec3 middle = box.lower * 0.5f + box.upper * 0.5f;
     const u32 code = spread_bits(grid_step(middle.x, all.lower.x, all.upper.x)) |
@@ -45,7 +46,7 @@ inline void include(Bounds& bounds, const Vec3& p) {
     return (static_cast<u64>(code) << 32) | index;
 }
 
-// leaf_count 0 olamaz.
+// leaf_count cannot be 0.
 [[nodiscard]] inline u32 tree_node_count(u32 leaf_count) {
     u32 total = 0;
     u32 level_nodes = leaf_count;
@@ -56,7 +57,7 @@ inline void include(Bounds& bounds, const Vec3& p) {
     return total;
 }
 
-// visit_tree'nin düzeniyle. leaf_bounds(yaprak) sınırları verir, dönen düzey sayısıdır.
+// In visit_tree's layout. leaf_bounds(leaf) gives the bounds, the return value is the number of levels.
 template <class F>
 u32 build_tree(TreeNode* nodes, u32 (&level_first)[max_tree_levels], u32 leaf_count, const F& leaf_bounds) {
     u32 level = 0;

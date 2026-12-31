@@ -64,7 +64,7 @@ D3D12_TEXTURE_BARRIER texture_barrier(ID3D12Resource* resource, const TextureSco
     barrier.LayoutBefore = before.layout;
     barrier.LayoutAfter = after.layout;
     barrier.pResource = resource;
-    barrier.Subresources.IndexOrFirstMipLevel = 0xFFFFFFFFu; // hepsi
+    barrier.Subresources.IndexOrFirstMipLevel = 0xFFFFFFFFu; // all
     return barrier;
 }
 
@@ -160,7 +160,8 @@ void Dx12CommandList::copy_to_window(TextureHandle source) {
                                    D3D12_BARRIER_LAYOUT_PRESENT};
     constexpr TextureScope copy_dest{D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_ACCESS_COPY_DEST,
                                      D3D12_BARRIER_LAYOUT_COPY_DEST};
-    // Pencereye kopya Vulkan'da ayrı gönderilir ve ölçülmez, burada da karenin süresi ondan önce biter.
+    // In Vulkan the copy to the window is submitted separately and not measured, so here too the frame's time ends
+    // before it.
     write_timestamp(1);
     ID3D12Resource* const back_buffer = swapchain.back_buffer();
     barrier(texture_barrier(back_buffer, present, copy_dest));
@@ -179,7 +180,7 @@ void Dx12CommandList::barrier(const D3D12_TEXTURE_BARRIER& texture) {
 
 void Dx12CommandList::transition(BufferHandle buffer, BufferUse before, BufferUse after) {
     WIMBLE_ASSERT(can_record());
-    // İşlemcinin okuması karenin fence'iyle sıralanır, DX12 ayrıca geçiş istemez.
+    // The CPU's read is ordered by the frame's fence, DX12 does not want a transition as well.
     if (before == BufferUse::host_read || after == BufferUse::host_read) {
         return;
     }
@@ -192,7 +193,7 @@ void Dx12CommandList::transition(BufferHandle buffer, BufferUse before, BufferUs
     buffer_barrier.AccessAfter = to.access;
     buffer_barrier.pResource = device_->resource(buffer);
     buffer_barrier.Offset = 0;
-    buffer_barrier.Size = UINT64_MAX; // DX12 yalnızca buffer'ın tamamını kabul eder
+    buffer_barrier.Size = UINT64_MAX; // DX12 accepts only the whole buffer
     D3D12_BARRIER_GROUP group{};
     group.Type = D3D12_BARRIER_TYPE_BUFFER;
     group.NumBarriers = 1;

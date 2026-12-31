@@ -65,7 +65,7 @@ TEST_CASE(bridge_pose_is_exact) {
     for (u32 i = 0; i < 100; ++i) {
         all.push_back(scene.add({(i % 10) * 1.5 - 7.0, 0.6 + 0.01 * i, (i / 10) * 1.5 - 7.0}));
     }
-    // Düşer, durur ve uyurlar: uyudukları adımın konumu da yazılmış olmalı.
+    // They fall, come to rest and sleep: the position of the step in which they fell asleep must have been written too.
     for (u32 i = 0; i < 150; ++i) {
         if (i == 100) {
             const physics::BodyId ground = scene.entities.get<BodyRef>(all[0]).id();
@@ -96,7 +96,7 @@ TEST_CASE(dead_entity_removes_body) {
     scene.entities.destroy_entity(all[3]);
     scene.entities.destroy_entity(all[11]);
     scene.entities.remove<BodyRef>(all[5]);
-    // Aynı adımda doğan, ölenin yerini kapatmamalı.
+    // One created in the same step must not hide the place of the one that died.
     const Entity born = scene.add({0.0, 50.0, 0.0});
     scene.step(*jobs);
     for (u32 i = 0; i < 20; ++i) {
@@ -105,7 +105,7 @@ TEST_CASE(dead_entity_removes_body) {
     REQUIRE(scene.bodies.is_valid(scene.entities.get<BodyRef>(born).id()));
     REQUIRE_EQ(scene.bodies.awake_count(), 18u);
 
-    // BodyDesc'i yeniden eklemek gövdeyi baştan kurar.
+    // Adding BodyDesc again creates the body anew.
     physics::BodyDesc desc;
     desc.position = {0.0, 80.0, 0.0};
     desc.shapes = &scene.shape;
@@ -117,7 +117,7 @@ TEST_CASE(dead_entity_removes_body) {
     REQUIRE_EQ(scene.bodies.awake_count(), 18u);
 }
 
-// Gövdesi hiç kurulmamış entity'ler, eksilen gövdeleri sayıda kapatmamalı.
+// Entities whose body was never created must not make up for the missing bodies in the count.
 TEST_CASE(empty_body_refs_do_not_hide_missing_bodies) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 2});
     Scene scene(test::small_world());
@@ -165,7 +165,7 @@ TEST_CASE(body_desc_creates_in_row_order) {
     }
     REQUIRE(physics_ecs::entity_of(scene.bodies.user({7, 1})) == all[7]);
 
-    // Yer açılınca bekleyenlerden biri girer.
+    // When there is space one of those waiting gets in.
     scene.entities.destroy_entity(all[4]);
     scene.step(*jobs);
     u32 placed = 0;

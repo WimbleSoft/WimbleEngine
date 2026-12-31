@@ -6,7 +6,7 @@
 namespace wimble {
 
 void log_error(const char* format, ...) {
-    // Tek fputs: thread'lerin mesajları birbirine karışmasın.
+    // A single fputs: messages of different threads must not mix.
     constexpr int capacity = 2048;
     char text[capacity];
     va_list arguments;

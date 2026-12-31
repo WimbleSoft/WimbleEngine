@@ -13,7 +13,8 @@ bool Swapchain::init(IDXGIFactory6* factory, ID3D12CommandQueue* queue, HWND win
     DXGI_SWAP_CHAIN_DESC1 desc{};
     desc.Width = width;
     desc.Height = height;
-    // Flip model sRGB biçim kabul etmez. Sahne sRGB ara hedefte zaten kodlanmış, baytlar olduğu gibi kopyalanır.
+    // The flip model does not accept an sRGB format. The scene is already encoded in the sRGB intermediate target, the
+    // bytes are copied as they are.
     desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     desc.SampleDesc.Count = 1;
     desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
@@ -28,7 +29,7 @@ bool Swapchain::init(IDXGIFactory6* factory, ID3D12CommandQueue* queue, HWND win
         !succeeded(created->QueryInterface(IID_PPV_ARGS(swapchain_.put())), "IDXGISwapChain3")) {
         return false;
     }
-    // Alt+Enter'ı DXGI yakalamasın. Olmaması yalnızca bir kısayolu açık bırakır.
+    // So DXGI does not catch Alt+Enter. Without it, only a shortcut stays open.
     if (FAILED(factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER))) {
         log_error("dx12: MakeWindowAssociation failed");
     }
@@ -58,7 +59,7 @@ HRESULT Swapchain::resize(u32 width, u32 height) {
     for (ComPtr<ID3D12Resource>& buffer : back_buffers_) {
         buffer.reset();
     }
-    // Bayraklar kurulumdakiyle aynı olmalı.
+    // The flags must be the same as at creation.
     const HRESULT result =
         swapchain_->ResizeBuffers(buffer_count, width, height, DXGI_FORMAT_R8G8B8A8_UNORM,
                                   tearing_ ? static_cast<UINT>(DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) : 0u);

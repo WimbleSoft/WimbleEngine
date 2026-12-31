@@ -37,7 +37,7 @@ namespace Format = physics_scene;
 using Chaos::FSingleParticlePhysicsProxy;
 
 constexpr double CmPerMeter = 100;
-constexpr double SquareCmPerMeter = 1e4; // eylemsizlik ve tork
+constexpr double SquareCmPerMeter = 1e4; // inertia and torque
 
 struct FPhysicsOptions
 {
@@ -49,9 +49,9 @@ struct FPhysicsOptions
 	int32 Partition = 0;
 	int32 Rounds = 5;
 	int32 Pace = 0;
-	float FrictionSpeed = 0.01f; // rad/s, eklem sürtünmesi bu hızda en büyük torkuna ulaşır. 0: sürtünme yok
-	int32 Ccd = 0; // 1: body_no_sweep olmayan hareketli gövdelerde, 2: hepsinde
-	bool bMacd = false; // çarpışma araması gövdenin adımdaki hareketini de görür
+	float FrictionSpeed = 0.01f; // rad/s, joint friction reaches its largest torque at this speed. 0: no friction
+	int32 Ccd = 0; // 1: on moving bodies without body_no_sweep, 2: on all of them
+	bool bMacd = false; // collision detection also sees the body's motion in the step
 };
 
 struct FSceneTables
@@ -67,11 +67,11 @@ struct FSceneTables
 	TArray<float> Heights;
 };
 
-// Turların ortak ve değişmeyen parçaları.
+// The shared parts of the rounds that never change.
 struct FSharedParts
 {
 	TArray<Chaos::FMaterialHandle> Materials;
-	TArray<Chaos::FImplicitObjectPtr> BodyGeometries; // gövde başına bir, çoğu aynı nesneyi gösterir
+	TArray<Chaos::FImplicitObjectPtr> BodyGeometries; // one per body, most point to the same object
 };
 
 struct FRound
@@ -86,7 +86,7 @@ uint64 NowNs()
 	return static_cast<uint64>(FPlatformTime::ToSeconds64(FPlatformTime::Cycles64()) * 1e9);
 }
 
-// --- Eksenler: sağ elli, Y yukarı, metre <-> sol elli, Z yukarı, santimetre ---
+// --- Axes: right handed, Y up, meters <-> left handed, Z up, centimeters ---
 
 template <class T>
 Chaos::FVec3 ToCentimeters(const T (&V)[3])
@@ -94,7 +94,7 @@ Chaos::FVec3 ToCentimeters(const T (&V)[3])
 	return Chaos::FVec3(CmPerMeter * V[0], CmPerMeter * V[2], CmPerMeter * V[1]);
 }
 
-// Dönme ekseni aynalanınca işaret değiştirir.
+// The rotation axis changes sign when mirrored.
 Chaos::FVec3 ToAngular(const float (&W)[3])
 {
 	return Chaos::FVec3(-W[0], -W[2], -W[1]);
@@ -122,7 +122,7 @@ Format::Pose ToPose(const Chaos::FVec3& X, const Chaos::FRotation3& R)
 	return Pose;
 }
 
-// --- Sahne dosyası ---
+// --- Scene file ---
 
 template <class T>
 bool ReadTable(const TArray<uint8>& Bytes, int64& Offset, TArray<T>& Table, uint64 Count)
@@ -137,7 +137,7 @@ bool ReadTable(const TArray<uint8>& Bytes, int64& Offset, TArray<T>& Table, uint
 	return true;
 }
 
-// Numaraların geçerliliğine bakmaz, dosyayı yazan ve hakem bakıyor.
+// Does not check whether the numbers are valid, the writer of the file and the judge do.
 bool ReadScene(const FString& Path, FSceneTables& Scene)
 {
 	TArray<uint8> Bytes;
@@ -162,15 +162,15 @@ bool ReadScene(const FString& Path, FSceneTables& Scene)
 		ReadTable(Bytes, Offset, Scene.Heights, Header.height_count) && Offset == Bytes.Num();
 }
 
-// --- Geometri ve malzeme ---
+// --- Geometry and material ---
 
-// Unreal'in kutuya ve dışbükey gövdeye verdiği çarpışma payı, cm.
+// The collision margin Unreal gives to boxes and convex bodies, cm.
 double CollisionMargin(const FVector& Size)
 {
 	return FMath::Min(0.05 * Size.GetMin(), 10.0);
 }
 
-// Üçgen ağ için boş döner: S1-S4'te yok, hakem de ölçmüyor.
+// Returns empty for a triangle mesh: S1-S4 have none and the judge does not measure it either.
 Chaos::FImplicitObjectPtr MakeGeometry(const FSceneTables& Scene, const Format::Geometry& Geometry)
 {
 	const double Radius = CmPerMeter * Geometry.radius;
@@ -201,7 +201,7 @@ Chaos::FImplicitObjectPtr MakeGeometry(const FSceneTables& Scene, const Format::
 			Points.Add(Chaos::FVec3f(100.0f * V[0], 100.0f * V[2], 100.0f * V[1]));
 			Bounds += FVector(CmPerMeter * V[0], CmPerMeter * V[2], CmPerMeter * V[1]);
 		}
-		// Pay Unreal'daki gibi sarmalayıcıda durur, içteki gövde paysızdır.
+		// The margin sits in the wrapper as in Unreal, the inner body has no margin.
 		const TRefCountPtr<Chaos::FConvex> Convex(new Chaos::FConvex(Points, 0.0f));
 		return Chaos::FImplicitObjectPtr(MakeImplicitObjectPtr<Chaos::TImplicitObjectInstanced<Chaos::FConvex>>(
 			Convex, CollisionMargin(Bounds.GetSize())));
@@ -231,7 +231,7 @@ bool MakeSharedParts(const FSceneTables& Scene, FSharedParts& Parts)
 {
 	for (const Format::Material& Source : Scene.Materials)
 	{
-		// İki malzemenin çarpımı Wimble'ın sqrt(a * b)'sini versin.
+		// So that the product of the two materials gives Wimble's sqrt(a * b).
 		const float Friction = FMath::Sqrt(Source.friction);
 		const Chaos::FMaterialHandle Handle = Chaos::FPhysicalMaterialManager::Get().Create();
 		auto* const Material = Handle.Get();
@@ -287,10 +287,10 @@ bool MakeSharedParts(const FSceneTables& Scene, FSharedParts& Parts)
 	return true;
 }
 
-// --- Kütle ---
+// --- Mass ---
 
-// Simetrik tensörün özvektörleri Axes'in sütunlarına, özdeğerleri Tensor'un köşegenine gelir (Jacobi). Axes hep bir
-// dönüştür, yansıma olmaz.
+// The eigenvectors of the symmetric tensor go to the columns of Axes, its eigenvalues to the diagonal of Tensor
+// (Jacobi). Axes is always a rotation, never a reflection.
 void Diagonalize(double (&Tensor)[3][3], double (&Axes)[3][3])
 {
 	constexpr int32 Pairs[3][2] = {{0, 1}, {0, 2}, {1, 2}};
@@ -329,7 +329,7 @@ void Diagonalize(double (&Tensor)[3][3], double (&Axes)[3][3])
 
 void SetMass(Chaos::FRigidBodyHandle_External& Handle, const Format::Body& Body)
 {
-	// xx, yy, zz, xy, yz, zx; y ile z yer değiştirir.
+	// xx, yy, zz, xy, yz, zx; y and z are swapped.
 	const float* const I = Body.inertia;
 	double Tensor[3][3] = {{I[0], I[5], I[3]}, {I[5], I[2], I[4]}, {I[3], I[4], I[1]}};
 	double Axes[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
@@ -349,9 +349,9 @@ void SetMass(Chaos::FRigidBodyHandle_External& Handle, const Format::Body& Body)
 	Handle.SetRotationOfMass(Chaos::FRotation3(FQuat(Rotation)));
 }
 
-// --- Bir tur ---
+// --- One round ---
 
-// Kinematik gövdenin Seconds sonraki yeri. Adım adım toplanmaz, hata birikmesin.
+// Where the kinematic body is after Seconds. It is not added up step by step, so no error builds up.
 Chaos::FRigidTransform3 KinematicPlace(const Format::Body& Body, double Seconds)
 {
 	const FVector Move = ToCentimeters(Body.velocity) * Seconds;
@@ -380,7 +380,7 @@ public:
 		{
 			return;
 		}
-		// Eklemi ve gövdenin proxy'sini çözücü siler.
+		// The solver deletes the joint and the body's proxy.
 		for (Chaos::FJointConstraint* const Joint : Joints)
 		{
 			Solver->UnregisterObject(Joint);
@@ -397,14 +397,14 @@ public:
 
 	bool Init()
 	{
-		// SingleThread yalnızca adımı kimin başlattığıdır, ParallelFor'lar yine worker'lara dağılır. TaskGraph'ta çağıran
-		// thread boş bekler, Chaos 7 yerine 6 çekirdekle çalışırdı.
+		// SingleThread is only about who starts the step, the ParallelFors still spread over the workers. With TaskGraph the
+		// calling thread waits idle and Chaos would run on 6 cores instead of 7.
 		Solver = FChaosSolversModule::GetModule()->CreateSolver(nullptr, -1, Chaos::EThreadingMode::SingleThread);
 		if (Solver == nullptr)
 		{
 			return false;
 		}
-		// Geri kalan alanlar Unreal'in varsayılanıdır, sahneyi kuran motor da çözücüyü böyle ayarlar.
+		// The remaining fields are Unreal's defaults, the engine that builds a scene sets up the solver this way too.
 		FChaosSolverConfiguration Config;
 		Config.PositionIterations = Options.Iterations;
 		Config.VelocityIterations = Options.Velocity;
@@ -428,7 +428,7 @@ public:
 		return true;
 	}
 
-	// Step 1'den başlar.
+	// Step starts at 1.
 	void Advance(uint32 Step, FRound& Round)
 	{
 		const double Seconds = Step * Scene.Header.step_seconds;
@@ -463,7 +463,8 @@ public:
 			}
 			else if (Body.type == Format::body_kinematic)
 			{
-				// Çözücü kinematik gövdeyi oyun tarafına geri yazmaz. Adımın sonunda gövde tam hedefindedir.
+				// The solver does not write the kinematic body back to the game side. At the end of the step the body is exactly at
+				// its target.
 				const Chaos::FRigidTransform3 Place = KinematicPlace(Body, Step * Scene.Header.step_seconds);
 				Poses.Add(ToPose(Place.GetTranslation(), Chaos::FRotation3(Place.GetRotation())));
 			}
@@ -507,7 +508,7 @@ private:
 		const bool bComplete = Shapes.Num() == static_cast<int32>(Body.shape_count);
 		if (bComplete)
 		{
-			// Süzgeci boş şekil hiç çarpışmaz.
+			// A shape with an empty filter never collides.
 			Chaos::Filter::FCombinedShapeFilterData Filter;
 			Filter.SetShapeFilterData(Chaos::Filter::FShapeFilterBuilder::BuildBlockAll());
 			for (int32 I = 0; I < Shapes.Num(); ++I)
@@ -531,11 +532,11 @@ private:
 		double Twist = Source.twist;
 		if (bHinge)
 		{
-			// Chaos'un sınırı simetrik: A'nın çerçevesi aralığın ortasına döner.
+			// Chaos's limit is symmetric: A's frame turns to the middle of the range.
 			FrameA = FrameA * FQuat(FVector(0, 1, 0), 0.5 * (static_cast<double>(Source.lower) + Source.upper));
 			Twist = 0.5 * (static_cast<double>(Source.upper) - Source.lower);
 		}
-		// Çevrilmiş çerçevede burulma ekseni Z. Chaos'unki X: önce X'i Z'ye götüren dönüş.
+		// In the converted frame the twist axis is Z. Chaos's is X: first the rotation that takes X to Z.
 		const FQuat TwistToX(FVector(0, 1, 0), -UE_DOUBLE_HALF_PI);
 		const Chaos::FRigidTransform3 PlaceA(ToCentimeters(Source.anchor_a), Chaos::FRotation3(ToQuat(FrameA) * TwistToX));
 		const Chaos::FRigidTransform3 PlaceB(
@@ -555,7 +556,7 @@ private:
 		Joint->SetAngularMotionTypesZ(Swing);
 		const double Cone = bHinge ? 0.0 : static_cast<double>(Source.cone);
 		Joint->SetAngularLimits(Chaos::FVec3(Twist, Cone, Cone));
-		// Unreal'in eklem ayarları. FJointConstraint'in kendi kurucusunda projeksiyon kapalı.
+		// Unreal's joint settings. In FJointConstraint's own constructor projection is off.
 		Joint->SetProjectionEnabled(true);
 		Joint->SetProjectionLinearAlpha(1);
 		Joint->SetProjectionAngularAlpha(0);
@@ -566,10 +567,10 @@ private:
 		Joint->SetShockPropagationEnabled(false);
 		if (Source.friction_torque > 0 && Options.FrictionSpeed > 0)
 		{
-			// Sürtünme: FrictionSpeed'den hızlı dönüşte tork hep en büyük değerindedir.
+			// Friction: in rotation faster than FrictionSpeed the torque is always at its largest value.
 			const double Torque = SquareCmPerMeter * Source.friction_torque;
 			const double Damping = Torque / Options.FrictionSpeed;
-			// Chaos, bir açısal ekseni kilitli eklemde SLerp sürücüsünü yok sayıyor.
+			// Chaos ignores the SLerp drive on a joint with one angular axis locked.
 			if (bHinge)
 			{
 				Joint->SetAngularTwistVelocityDriveEnabled(true);
@@ -591,11 +592,11 @@ private:
 	const FSharedParts& Parts;
 	const FPhysicsOptions& Options;
 	Chaos::FPBDRigidsSolver* Solver = nullptr;
-	TArray<FSingleParticlePhysicsProxy*> Proxies; // sahnedeki sırayla
+	TArray<FSingleParticlePhysicsProxy*> Proxies; // in the order of the scene
 	TArray<Chaos::FJointConstraint*> Joints;
 };
 
-// Record null değilse her adımın konumları ona eklenir, o turun süreleri kullanılmamalı.
+// If Record is not null the positions of each step are added to it, and the times of that round must not be used.
 bool RunRound(const FSceneTables& Scene, const FSharedParts& Parts, const FPhysicsOptions& Options, bool bPaced,
 	FRound& Round, TArray<Format::Pose>* Record)
 {
@@ -610,7 +611,7 @@ bool RunRound(const FSceneTables& Scene, const FSharedParts& Parts, const FPhysi
 	uint64 NextFrame = NowNs();
 	for (uint32 Step = 1; Step <= Steps; ++Step)
 	{
-		// Oyundaki gibi: adımlar arasında worker'lar uyur, süreye uyanmaları da girer.
+		// As in a game: the workers sleep between steps, and waking them counts towards the time.
 		while (bPaced && NowNs() < NextFrame)
 		{
 			FPlatformProcess::YieldThread();
@@ -626,7 +627,7 @@ bool RunRound(const FSceneTables& Scene, const FSharedParts& Parts, const FPhysi
 	return true;
 }
 
-// Düşmeyen ya da NaN olan sahne hızlıdır ama ölçülmek istenen o değildir.
+// A scene that does not fall or turns into NaN is fast, but that is not what we want to measure.
 bool HasMoved(const FSceneTables& Scene, const TArray<Format::Pose>& Poses)
 {
 	bool bMoved = false;
@@ -648,13 +649,13 @@ bool HasMoved(const FSceneTables& Scene, const TArray<Format::Pose>& Poses)
 				return false;
 			}
 		}
-		// Birim çevirisinin yuvarlaması hareket sayılmasın.
+		// The rounding of the unit conversion must not count as motion.
 		bMoved = bMoved || (Scene.Bodies[I].type == Format::body_dynamic && Farthest > 1e-6);
 	}
 	return bMoved;
 }
 
-// --- Akış ---
+// --- Flow ---
 
 bool SetVariable(const TCHAR* Name, int32 Value)
 {
@@ -697,7 +698,7 @@ bool WriteRecord(const FSceneTables& Scene, const FPhysicsOptions& Options, int3
 	Header.version = Format::format_version;
 	Header.content_id = Scene.Header.content_id;
 	FCStringAnsi::Snprintf(Header.engine, sizeof(Header.engine), "chaos");
-	// Kısa adlar: alan 64 bayt.
+	// Short names: the field is 64 bytes.
 	FCStringAnsi::Snprintf(Header.settings, sizeof(Header.settings), "it=%d vel=%d proj=%d part=%d ccd=%d macd=%d fric_speed=%g",
 		Options.Iterations, Options.Velocity, Options.Projection, Options.Partition, Options.Ccd, Options.bMacd ? 1 : 0,
 		static_cast<double>(Options.FrictionSpeed));
@@ -720,10 +721,10 @@ bool WriteRecord(const FSceneTables& Scene, const FPhysicsOptions& Options, int3
 	return FFileHelper::SaveArrayToFile(TArrayView64<const uint8>(Bytes.GetData(), Bytes.Num()), *Options.Out);
 }
 
-// Hata yoksa null döner ve Report'u doldurur.
+// Returns null and fills Report if there is no error.
 const TCHAR* Measure(const FPhysicsOptions& Options, int32 Threads, FString& Report)
 {
-	// Çözücü kurulmadan önce.
+	// Before the solver is created.
 	if (!SetVariable(TEXT("p.Chaos.Solver.Sleep.Enabled"), 0) ||
 		!SetVariable(TEXT("p.Chaos.Solver.PartitionManager.Partitioning"), Options.Partition))
 	{
@@ -734,7 +735,7 @@ const TCHAR* Measure(const FPhysicsOptions& Options, int32 Threads, FString& Rep
 	{
 		return TEXT("scene file cannot be read");
 	}
-	// Malzemeler de: çözücü kurulurken var olanları kopyalar.
+	// The materials too: the solver copies the existing ones when it is created.
 	FSharedParts Parts;
 	if (!MakeSharedParts(Scene, Parts))
 	{

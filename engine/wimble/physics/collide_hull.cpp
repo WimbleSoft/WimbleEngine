@@ -13,22 +13,24 @@ namespace wimble::physics {
 
 namespace {
 
-// Kenar teması tek noktadır, yüzünki dörde kadar: kenar ancak belirgin biçimde iyiyse seçilir.
+// An edge contact is a single point, a face contact up to four: the edge is chosen only if it is clearly better.
 constexpr f32 edge_preference = 0.0025f;
-// Eşit iki yüzden hep aynısı seçilsin, yoksa noktaların kimliği her hesapta değişirdi.
+// The same one of two equal faces must always be chosen, otherwise the ids of the points would change with every
+// computation.
 constexpr f32 face_preference = 0.0005f;
-// Üst üste duran eş kutularda köşe tam kırpma düzlemindedir. Pay, yuvarlamanın onu kesişime çevirmesini önler.
+// On equal boxes stacked on each other a corner lies exactly on the clip plane. The margin keeps rounding from turning
+// it into an intersection.
 constexpr f32 clip_slop = 0.0005f;
-// Kenar çifti bundan çoksa tam arama pahalıdır, değen eksen de saklanır. İki kutu 144'tür.
+// With more edge pairs than this a full search is expensive, so the touching axis is stored too. Two boxes have 144.
 constexpr u32 cheap_edge_pairs = 144;
-// Saklanan değen eksen bundan derinde bırakılır. d derinlikteki temas noktası öbür gövdeye en çok d uzaktadır, yani
-// cisimler aslında d kadar ayrık da olabilir: derinlik en çok 2d, 1 cm yanılır.
+// A stored touching axis is dropped when deeper than this. A contact point at depth d is at most d away from the other
+// body, so the bodies may in fact be d apart as well: the depth is off by at most 2d, 1 cm.
 constexpr f32 max_cached_depth = 0.005f;
-// Aynı köşenin iki yoldan hesaplanan yüksekliği arasındaki yuvarlama farkı.
+// The rounding difference between the heights of the same corner computed in two ways.
 constexpr f32 height_rounding = 0.00001f;
-// Saklanan kenar ekseni bir yüze bu kadar yaklaşınca yüz teması denenir, kosinüs.
+// When the stored edge axis gets this close to a face, a face contact is tried, cosine.
 constexpr f32 near_face_cosine = 0.98f;
-// Neredeyse paralel iki kenarın ekseni yuvarlama hatasından ibarettir, sinüsün karesi.
+// The axis of two nearly parallel edges is nothing but rounding error, sine squared.
 constexpr f32 min_edge_sine_squared = 4e-6f;
 
 using Wide3 = Vec3W<f32x8>;
@@ -90,7 +92,7 @@ Range project(const f32 (&points)[3][Hull::vertex_capacity], u32 count, const Ve
     return range;
 }
 
-// Şeritler yüzler, döngü noktalar üzerinde: yatay en küçük aramak gerekmez.
+// The lanes are faces, the loop is over points: no horizontal minimum has to be found.
 FaceQuery query_faces(const Hull& hull, const FramePoints& points, u32 point_count) {
     FaceQuery best{no_separation, 0};
     for (u32 first = 0; first < hull.face_count; first += 8) {
@@ -110,9 +112,9 @@ FaceQuery query_faces(const Hull& hull, const FramePoints& points, u32 point_cou
     return best;
 }
 
-// Bir kenar çifti ancak Gauss haritasındaki yayları kesişiyorsa en yakın eksen olabilir. E = sol x sağ olduğundan
-// kesişme, yüz normallerinin öbür kenarın yönüyle çarpımlarının işaretinden okunur. Eksenin A'dan dışarı bakan
-// yönü de aynı işaretten çıkar.
+// An edge pair can be the closest axis only if their arcs on the Gauss map intersect. Since E = left x right, the
+// intersection is read from the sign of the products of the face normals with the direction of the other edge. The
+// direction of the axis that points out of A comes from the same sign.
 EdgeQuery query_edges(const Hull& a, const Hull& b, const Mat3& rotation, const Vec3& position) {
     struct alignas(64) FrameEdges {
         f32 points[3][Hull::edge_capacity];
@@ -179,7 +181,7 @@ EdgeQuery query_edges(const Hull& a, const Hull& b, const Mat3& rotation, const 
     return {separations[chosen], static_cast<u32>(numbers_a[chosen]), static_cast<u32>(numbers_b[chosen])};
 }
 
-// Kenar çiftinin A'dan B'ye bakan birim ekseni, A'nın ekseninde.
+// The unit axis of the edge pair pointing from A to B, in A's axes.
 Vec3 edge_axis(const Hull& a, u32 edge_a, const Vec3& direction_b) {
     const Vec3 axis = normalize(cross(get_lane(a.edge_directions, edge_a), direction_b));
     return dot(get_lane(a.edge_left, edge_a), direction_b) < 0.0f ? -axis : axis;
@@ -207,8 +209,9 @@ f32 cached_separation(const Hull& a, const Hull& b, const Mat3& rotation, const 
     }
 }
 
-// in ve out, köşeye gelen ve köşeden çıkan çokgen kenarının etiketi: gelen yüzün yarım kenarı ya da
-// clip_label + kırpan yüzün yarım kenarı. Karşı yüzün dışındaki köşede ikisi de corner_label + köşe.
+// in and out are the labels of the polygon edges entering and leaving the corner: the half-edge of the incident face or
+// clip_label + the half-edge of the clipping face. At a corner outside the opposite face both are corner_label +
+// corner.
 struct ClipVertex {
     Vec3 position;
     u16 in;
@@ -222,7 +225,7 @@ constexpr u32 id_flipped = 1u << (2 * label_bits);
 constexpr u32 id_edges = edge_point_id;
 static_assert(id_edges > id_flipped);
 
-// 32 köşeli yüz ve 32 kırpma düzlemi en çok 64 köşe verir, kalanı yuvarlama için.
+// A face with 32 corners and 32 clip planes give at most 64 corners, the rest is for rounding.
 constexpr u32 polygon_capacity = 80;
 struct Polygon {
     ClipVertex vertices[polygon_capacity];
@@ -265,7 +268,7 @@ void clip_polygon(const Polygon& polygon, const Vec3& normal, f32 offset, u32 la
     }
 }
 
-// Köşenin kimliği numarasıdır: karşı yüz değişse de aynı köşe impulsunu korur.
+// A corner's id is its number: the same corner keeps its impulse even if the opposite face changes.
 u32 point_id(const Hull& incident, const ClipVertex& vertex) {
     const u32 in = vertex.in;
     const u32 out = vertex.out;
@@ -278,7 +281,8 @@ u32 point_id(const Hull& incident, const ClipVertex& vertex) {
     return in | (out << label_bits);
 }
 
-// Temas payından uzak ama bu adımda yüzeye varabilecek noktalar, yakından uzağa en çok dördü.
+// Points farther than the contact margin that can still reach the surface in this step, at most the nearest four,
+// nearest first.
 struct FarPoints {
     ClipVertex vertices[4];
     f32 separations[4];
@@ -300,12 +304,12 @@ struct FarPoints {
 };
 
 struct LoadedFace {
-    u32 lowest; // en alçak köşenin çokgendeki yeri
-    f32 height; // onunki, normal boyunca
-    u32 corners; // yüzün köşeleri, bit kümesi
+    u32 lowest; // position of the lowest corner in the polygon
+    f32 height; // its height along the normal
+    u32 corners; // the corners of the face, a bit set
 };
 
-// Yüzün köşelerini çokgene dizer.
+// Lays out the face's corners into a polygon.
 LoadedFace load_face(const Hull& hull, u32 face, const Mat3& rotation, const Vec3& position, const Vec3& normal,
                      Polygon& polygon) {
     polygon.count = 0;
@@ -330,7 +334,8 @@ LoadedFace load_face(const Hull& hull, u32 face, const Mat3& rotation, const Vec
     return loaded;
 }
 
-// Bir köşesi direction boyunca limit'in altına inen yüzlerden normali direction'a en ters olanı, yoksa fallback.
+// Among the faces with a corner that goes below limit along direction, the one whose normal is most opposite to
+// direction, or fallback if there is none.
 u32 find_lowest_face(const Hull& hull, const Vec3& direction, f32 limit, u32 fallback) {
     u32 chosen = fallback;
     f32 most_opposed = 2.0f;
@@ -353,16 +358,16 @@ u32 find_lowest_face(const Hull& hull, const Vec3& direction, f32 limit, u32 fal
     return chosen;
 }
 
-// rotation ve position, incident'in reference'a göre duruşu. flipped: reference, B'dir. contact.separation, incident'in
-// yüze en yakın köşesinin uzaklığı olarak yazılmış gelir. must_touch: kırpma boş dönerse o köşe tek nokta olur. reach:
-// değen yüzeyde boş kalan yerlere bu uzaklığa kadar olan noktalar konur.
+// rotation and position are the pose of incident relative to reference. flipped: reference is B. contact.separation
+// comes in as the distance of incident's corner closest to the face. must_touch: if clipping comes back empty, that
+// corner becomes the single point. reach: on a touching surface, points up to this distance fill the places left empty.
 void build_face_contact(const Hull& reference, u32 face, const Hull& incident, const Mat3& rotation,
                         const Vec3& position, bool flipped, bool must_touch, f32 reach, HullContact& contact) {
     const Vec3 normal = get_lane(reference.normals, face);
     const Mat3 inverse = transpose(rotation);
     const Vec3 normal_in_incident = inverse * normal;
 
-    // Karşıdaki yüz: normali en ters olan.
+    // The opposite face: the one whose normal is most opposite.
     u32 incident_face = 0;
     f32 most_opposed = 2.0f;
     const Wide3 wide_normal = splat3(normal_in_incident);
@@ -384,7 +389,8 @@ void build_face_contact(const Hull& reference, u32 face, const Hull& incident, c
     const f32 limit =
         reference.offsets[face] + contact.separation + (must_touch ? height_rounding : depth_tolerance);
     if (loaded.height > limit) {
-        // Köşeli taşta normali en ters olan yüz, en derin köşeye değmeyebilir. Onunla kırpma derin noktayı kaçırır.
+        // On an angular rock the face with the most opposite normal may not touch the deepest corner. Clipping with it
+        // misses the deep point.
         incident_face = find_lowest_face(incident, normal_in_incident, limit - dot(normal, position), incident_face);
         loaded = load_face(incident, incident_face, rotation, position, normal, *polygon);
     }
@@ -431,8 +437,8 @@ void build_face_contact(const Hull& reference, u32 face, const Hull& incident, c
         count = 1;
     }
 
-    // Karşı yüzün dışındaki köşeler de yüzeye yakın olabilir. Aday olmasalar, yuvarlanan cismin köşesi yüzey yeniden
-    // hesaplanana kadar içeri girerdi.
+    // Corners outside the opposite face can be close to the surface too. If they were not candidates, the corner of a
+    // rolling body would sink in until the surface is computed again.
     const f32x8 highest = splat<f32x8>(reach + reference.offsets[face] - dot(normal, position));
     u32 near_corners = 0;
     for (u32 first = 0; first < incident.vertex_count; first += 8) {
@@ -442,7 +448,7 @@ void build_face_contact(const Hull& reference, u32 face, const Hull& incident, c
     for (; near_corners != 0 && count < polygon_capacity; near_corners &= near_corners - 1) {
         const u32 corner = static_cast<u32>(std::countr_zero(near_corners));
         if (corner >= incident.vertex_count) {
-            break; // sekizlinin sonundaki kopyalar
+            break; // the copies at the end of the group of eight
         }
         const Vec3 at = rotation * get_lane(incident.vertices, corner) + position;
         bool above = true;
@@ -492,7 +498,7 @@ void build_edge_contact(const Hull& a, const Hull& b, const Mat3& rotation, cons
     const Vec3 local_direction_b = get_lane(b.edge_directions, edge.edge_b);
     const Vec3 direction_b = rotation * local_direction_b;
 
-    // İki doğrunun en yakın noktaları. Paralel çift sorguda elendiği için payda sıfır olmaz.
+    // The closest points of two lines. Parallel pairs are rejected in the query, so the denominator is never zero.
     const Vec3 between = rotation * local_point_b + position - point_a;
     const f32 cosine = dot(direction_a, direction_b);
     const f32 along_a = dot(between, direction_a);
@@ -528,7 +534,7 @@ HullSeparation find_separation_with(const Hull& a, const Hull& b, const Mat3& ro
     return result;
 }
 
-// Yüz ekseni, öbür gövdenin en derin köşesi yüzün üstündeyse hâlâ en yakın eksendir.
+// A face axis is still the closest axis if the other body's deepest corner is above the face.
 bool rests_on_face(const HullContact& contact) {
     for (u32 i = 0; i < contact.point_count; ++i) {
         if (contact.points[i].separation <= contact.separation + depth_tolerance) {
@@ -538,7 +544,7 @@ bool rests_on_face(const HullContact& contact) {
     return false;
 }
 
-// Kenar ekseni, iki kenar hâlâ karşı karşıyaysa ve en yakın noktaları uçlarına varmamışsa geçerlidir.
+// An edge axis is valid if the two edges still face each other and their closest points have not reached the ends.
 bool edges_still_meet(const Hull& a, const Hull& b, const Mat3& rotation, const Vec3& position, const SatCache& cache,
                       f32& separation) {
     const Vec3 direction_a = get_lane(a.edge_directions, cache.a);
@@ -572,7 +578,7 @@ bool edges_still_meet(const Hull& a, const Hull& b, const Mat3& rotation, const 
     return t_a >= 0.0f && t_a <= a.edge_lengths[cache.a] && t_b >= 0.0f && t_b <= b.edge_lengths[cache.b];
 }
 
-// Geçen hesabın değen ekseni hâlâ geçerliyse teması onunla kurar.
+// If the touching axis of the last computation is still valid, builds the contact with it.
 bool touch_again(const Hull& a, const Hull& b, const Mat3& rotation, const Vec3& position, SatCache& cache, f32 reach,
                  HullContact& contact) {
     if (cache.axis == SatAxis::touching_edge) {
@@ -691,8 +697,9 @@ HullContact collide_hulls(const Hull& a, const Hull& b, const Quat& rotation, co
     if (contact.point_count != 0) {
         return contact;
     }
-    // Kırpma, seçilen yüz en iyi eksen değilse (yeğleme payı) ya da cisimler ayrıkken boş döner. Yerine daha derin bir
-    // eksen konmaz: değmeyen cisimler santimetrelerce iç içe sayılırdı. Ayrık çift noktasız kalabilir.
+    // Clipping comes back empty when the chosen face is not the best axis (the preference margin) or when the bodies
+    // are apart. It is not replaced by a deeper axis: bodies that do not touch would count as centimeters deep in each
+    // other. A separated pair may be left without points.
     const bool b_is_better = found.face_b.separation > found.face_a.separation;
     const f32 best_face = b_is_better ? found.face_b.separation : found.face_a.separation;
     if (found.edge.separation > best_face) {
@@ -793,7 +800,7 @@ NormalUse TriangleHullCollider::collide(const TriangleView& triangle, u32 number
             build_edge_contact(triangle_, hull_, rotation_, position_, edge, contact);
         }
     }
-    // Gövdenin kendi köşesi hangi üçgene değerse değsin aynı noktadır, kalanlar üçgene özgüdür.
+    // A body's own corner is the same point whichever triangle it touches, the others belong to the triangle.
     constexpr u32 own_labels = clip_label | (clip_label << label_bits) | id_flipped | id_edges;
     for (u32 i = 0; i < contact.point_count; ++i) {
         if ((contact.points[i].id & own_labels) != 0) {

@@ -13,7 +13,7 @@ using namespace samples::physics;
 
 namespace {
 
-// İlk temas 27. adım dolayında, yavaş derlemede de yığılma başlar.
+// The first contact is around step 27, piling up begins in a slow build too.
 constexpr u32 crowd = test::slow_divisor == 1 ? 64 : 4;
 constexpr u32 crowd_steps = test::slow_divisor == 1 ? 120 : 60;
 
@@ -46,7 +46,7 @@ TEST_CASE(ragdoll_drop) {
     World world;
     world.init(test::small_world());
     test::add_body(world, ground, BodyType::fixed, {0.0, -0.5, 0.0});
-    // Biri sırtüstü, öbürü ayakları önde ve yan yatık.
+    // One on its back, the other feet first and lying on its side.
     BodyId dolls[2][ragdoll_parts];
     spawn_ragdoll(world, {-3.0, 5.0, 0.0}, test::rotation_about({1.0f, 0.0f, 0.0f}, -1.5f), {}, dolls[0]);
     spawn_ragdoll(world, {3.0, 5.0, 0.0}, test::rotation_about({0.0f, 0.0f, 1.0f}, 0.4f), {}, dolls[1]);
@@ -62,11 +62,12 @@ TEST_CASE(ragdoll_drop) {
             test::progress();
         }
     }
-    // Çarpma anında en çok çarpma hızı x alt adım kadar açılır; dururken gövdenin altında kalan kol yük taşır.
+    // At the moment of impact it opens by at most the impact speed x the substep; at rest an arm left under the body
+    // carries load.
     REQUIRE_LE(widest, 0.042f);
     for (const auto& doll : dolls) {
         REQUIRE_LE(widest_joint(world, doll), 0.005f);
-        // Zeminin üstünde ve yere inmiş: gövde parçalarının en kalını 12,5 cm.
+        // Above the ground and down on it: the thickest of the body parts is 12.5 cm.
         for (const BodyId part : doll) {
             const f64 height = world.state(part).position.y;
             REQUIRE_GT(height, 0.03);

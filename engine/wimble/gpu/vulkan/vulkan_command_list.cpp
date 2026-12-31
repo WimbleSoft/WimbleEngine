@@ -53,8 +53,8 @@ TextureScope scope_of(TextureUse use) {
     case TextureUse::undefined:
         break;
     }
-    // İçerik atılsa da önceki kare görüntüyü hâlâ kullanıyor olabilir ve nasıl kullandığı bilinmiyor. DX12'de bunu
-    // listelerin gönderilme sırası sağlar, Vulkan'da geçişin kendisi beklemeli.
+    // Even though the contents are discarded, the previous frame may still be using the image, and how it uses it is
+    // unknown. In DX12 the submission order of the lists takes care of this, in Vulkan the transition itself must wait.
     return {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED};
 }
 
@@ -133,7 +133,7 @@ void VulkanCommandList::end() {
 }
 
 void VulkanCommandList::write_timestamp(u32 query) {
-    // Önceki komutların hepsi bitince yazılır, DX12'nin zaman damgası da öyle.
+    // Written when all previous commands finish, DX12's timestamp is the same.
     vk_->vkCmdWriteTimestamp2(commands_, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, device_->query_pool(),
                               device_->slot() * max_queries + query);
 }
@@ -155,7 +155,7 @@ void VulkanCommandList::copy_texture_to_buffer(BufferHandle dest, TextureHandle 
     WIMBLE_ASSERT(texture.format != Format::d32, "depth targets cannot be copied");
 
     VkBufferImageCopy region{};
-    region.bufferRowLength = layout.row_bytes / 4; // piksel
+    region.bufferRowLength = layout.row_bytes / 4; // pixels
     region.imageSubresource = color_layer;
     region.imageExtent = {texture.width, texture.height, 1};
     vk_->vkCmdCopyImageToBuffer(commands_, device_->image(source), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -174,16 +174,18 @@ void VulkanCommandList::copy_to_window(TextureHandle source) {
         return;
     }
 
-    // Kopya aşaması acquire semaforunun beklendiği aşamadır, geçiş onun arkasına böyle zincirlenir.
+    // The copy stage is the stage at which the acquire semaphore is waited on, this is how the transition is chained
+    // after it.
     constexpr TextureScope acquired{VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_NONE, VK_IMAGE_LAYOUT_UNDEFINED};
     constexpr TextureScope copy_dest{VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL};
-    // Ekranın okumasını semafor sıralar.
+    // A semaphore orders the screen's read.
     constexpr TextureScope present{VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_NONE,
                                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR};
     const VkImage window_image = swapchain.image();
     begin_buffer(window_commands_);
-    // source'u copy_source'a getiren geçiş ilk buffer'da. Gönderilme sırasında önce geldiği için bu kopyayı da kapsar.
+    // The transition that brings source to copy_source is in the first buffer. It comes earlier in submission order, so
+    // it covers this copy too.
     barrier(window_commands_, image_barrier(window_image, VK_IMAGE_ASPECT_COLOR_BIT, acquired, copy_dest));
     VkImageCopy region{};
     region.srcSubresource = color_layer;
@@ -269,7 +271,7 @@ void VulkanCommandList::end_render_pass() {
 }
 
 void VulkanCommandList::set_viewport(const Viewport& viewport) {
-    // Eksi yükseklik: Vulkan'ın kırpma uzayında +Y aşağı, DX12'ninkinde yukarı.
+    // Negative height: in Vulkan's clip space +Y is down, in DX12's it is up.
     const VkViewport value{viewport.x, viewport.y + viewport.height, viewport.width, -viewport.height, 0.0f, 1.0f};
     vk_->vkCmdSetViewport(commands_, 0, 1, &value);
 }

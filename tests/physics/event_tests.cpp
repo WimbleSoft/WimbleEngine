@@ -59,7 +59,7 @@ TEST_CASE(impact_values) {
     test::JobScope jobs(JobSystemDesc{.worker_count = 2});
     World world;
     WorldDesc desc = test::small_world();
-    desc.gravity = 0.0f; // adımın kendi ağırlığı impulsa %3 eklerdi
+    desc.gravity = 0.0f; // the weight of the step itself would add 3% to the impulse
     world.init(desc);
     test::add_body(world, ground, BodyType::fixed, {100.0, -0.5, 0.0});
     constexpr f32 radius = 0.1f;
@@ -108,7 +108,7 @@ TEST_CASE(sliding_box_reports_friction) {
     REQUIRE_GT(friction.slide_speed, 1.0f);
     REQUIRE_LT(friction.slide_speed, 3.0f);
     REQUIRE_GT(std::abs(unpack_direction(friction.direction).x), 0.99f);
-    // Duran cisim kayıt üretmez.
+    // A body at rest makes no events.
     for (u32 i = 0; i < 60; ++i) {
         world.step(*jobs);
     }
@@ -116,7 +116,7 @@ TEST_CASE(sliding_box_reports_friction) {
     REQUIRE_EQ(world.events().impact_count, 0u);
 }
 
-// Dönen tablayla birlikte giden kutu ne kayar ne yuvarlanır.
+// A box that goes along with a turning table neither slides nor rolls.
 TEST_CASE(turning_together_is_not_rolling) {
     const Hull plate = make_box({3.0f, 0.25f, 3.0f});
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
@@ -135,7 +135,7 @@ TEST_CASE(turning_together_is_not_rolling) {
     REQUIRE_GT(length(world.state(rider).velocity), 1.8f);
 }
 
-// Hareketli levhanın temas yerine kolu topunkinden uzundur, ilerleme yine topunki olmalı.
+// The moving slab's arm to the contact place is longer than the ball's, the advance must still be that of the ball.
 TEST_CASE(rolling_ball_reports_its_own_speed) {
     const Hull ground = make_box({10.0f, 0.5f, 10.0f});
     const Hull slab = make_box({2.0f, 1.0f, 2.0f});
@@ -157,7 +157,7 @@ TEST_CASE(rolling_ball_reports_its_own_speed) {
     }
 }
 
-// Ölenin gövde, şekil ve çift numaralarını alan yeni cisim, süresini almaz.
+// A new body that takes the body, shape and pair numbers of a dead one does not take its duration.
 TEST_CASE(new_body_starts_its_own_friction) {
     const Hull ground = make_box({10.0f, 0.5f, 10.0f});
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
@@ -183,7 +183,7 @@ TEST_CASE(new_body_starts_its_own_friction) {
     REQUIRE_LT(std::abs(world.events().frictions[0].duration - step_dt), 1e-5f);
 }
 
-// Herkes uyurken başlayan adımda da kayıtlar, cisimlerin yakınındaki bir başlangıca göredir.
+// In a step that starts while everyone sleeps the events are relative to an origin near the bodies too.
 TEST_CASE(event_origin_is_near_when_all_sleep) {
     const Hull ground = make_box({10.0f, 0.5f, 10.0f});
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
@@ -215,7 +215,7 @@ TEST_CASE(event_overflow_keeps_strongest) {
     desc.gravity = 0.0f;
     world.init(desc);
     test::add_body(world, ground, BodyType::fixed, {0.0, -0.5, 0.0});
-    // Hepsi aynı adımda çarpar, numarası büyük olan daha hızlıdır.
+    // All of them hit in the same step, the ones with larger numbers are faster.
     for (u32 i = 0; i < balls; ++i) {
         add_ball(world, 0.1f, 1000.0f, {(i % 35) * 0.5 - 8.5, 0.105, (i / 35) * 0.5 - 8.5},
                  {0.0f, -1.0f - 0.001f * static_cast<f32>(i), 0.0f}, i + 1);

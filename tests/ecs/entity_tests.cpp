@@ -18,12 +18,12 @@ TEST_CASE(ecs_entity_handles_go_stale) {
 
     table.release(first);
     REQUIRE(table.find(first) == nullptr);
-    // Sıradaki tutamaç henüz verilmedi.
+    // The next handle has not been given out yet.
     REQUIRE(table.find(Entity{first.index, first.generation + 1}) == nullptr);
     REQUIRE(table.find(second) != nullptr);
     REQUIRE_EQ(table.alive_count(), 1);
 
-    // Yuva yeniden kullanılır, eski tutamaç yine geçersizdir.
+    // The slot is used again, the old handle is still invalid.
     const Entity reused = table.create();
     REQUIRE_EQ(reused.index, first.index);
     REQUIRE(table.find(first) == nullptr);

@@ -6,7 +6,7 @@ namespace crowd_bench {
 
 namespace {
 
-// Daha küçük şeritlerin işi, dağıtma maliyetine değmez.
+// The work of smaller bands is not worth the cost of distributing it.
 constexpr u32 min_agents_per_band = 512;
 
 } // namespace
@@ -49,7 +49,7 @@ void Grid::place() {
     u32 next = 0;
     for (u32 band = 0; band < band_count_; ++band) {
         band_starts_[band] = next;
-        // Parçalar numara sırasıyla: şeritte ajan numarası sırası korunur.
+        // Parts in number order: agent number order is kept within the band.
         for (Part& part : parts_) {
             const u32 agents = part.bands[band];
             part.bands[band] = next;
@@ -94,7 +94,7 @@ void Grid::sort_rows(const Vec2* source, u32 begin, u32 end, u32 first_row, u32 
         next += starts[cell];
         starts[cell] = next;
     }
-    // Hücre sonlarından geriye: bitince her sayaç hücresinin başındadır ve gelen sıra korunur.
+    // Backwards from the cell ends: when done, each counter is at the start of its cell and the incoming order is kept.
     for (u32 i = end; i > begin; --i) {
         const Vec2 position = source[i - 1];
         target[--starts[cell_of(position)]] = position;

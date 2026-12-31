@@ -33,7 +33,7 @@ struct Vec3 {
 [[nodiscard]] inline f32 length(const Vec3& a) {
     return std::sqrt(dot(a, a));
 }
-// Sıfır vektörün sonucu sıfırdır.
+// The result for a zero vector is zero.
 [[nodiscard]] inline Vec3 normalize(const Vec3& a) {
     const f32 size = length(a);
     if (!(size > 0.0f)) {
@@ -42,7 +42,7 @@ struct Vec3 {
     return {a.x / size, a.y / size, a.z / size};
 }
 
-// Dünya konumu. Hesaplar iki konumun farkıyla, 32 bitte yapılır; yalnızca sorgular 64 bitte kalır.
+// World position. Computations use the difference of two positions, in 32 bits; only queries stay in 64 bits.
 struct DVec3 {
     f64 x;
     f64 y;
@@ -77,7 +77,7 @@ struct DVec3 {
     return {static_cast<f32>(a.x), static_cast<f32>(a.y), static_cast<f32>(a.z)};
 }
 
-// Sekiz vektör yan yana. W, core/simd.h'deki f32x8 ya da f32x8_ref.
+// Eight vectors side by side. W is f32x8 or f32x8_ref from core/simd.h.
 template <class W>
 struct Vec3W {
     W x;
@@ -97,7 +97,7 @@ template <class W>
 [[nodiscard]] Vec3W<W> operator*(const Vec3W<W>& a, const W& scale) {
     return {a.x * scale, a.y * scale, a.z * scale};
 }
-// dot ve cross FMA kullanır: son bitleri Vec3'ünkünden ayrılabilir.
+// dot and cross use FMA: their last bits can differ from Vec3's.
 template <class W>
 [[nodiscard]] W dot(const Vec3W<W>& a, const Vec3W<W>& b) {
     return fma(a.z, b.z, fma(a.y, b.y, a.x * b.x));

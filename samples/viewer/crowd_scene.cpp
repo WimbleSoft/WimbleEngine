@@ -22,8 +22,8 @@ namespace {
 static_assert(sizeof(crowd::Transform) == 48 && sizeof(crowd::AgentId) == 4, "crowd.vs.hlsl reads these sizes");
 
 constexpr usize upload_alignment = 64;
-constexpr usize upload_count = 4; // ilk karedeki ayırmalar: dönüşümler, numaralar, köşeler, indeksler
-constexpr usize upload_grain = 8; // chunk, yaklaşık 70 KB dönüşüm
+constexpr usize upload_count = 4; // the allocations in the first frame: transforms, numbers, vertices, indices
+constexpr usize upload_grain = 8; // chunks, about 70 KB of transforms
 
 } // namespace
 
@@ -160,7 +160,7 @@ u64 CrowdScene::record(gpu::CommandList& list, gpu::TextureHandle target) {
     list.set_pipeline(crowd_pipeline_);
     list.set_index_buffer(indices_, 0);
     list.draw_indexed(person_index_count, agent_count_);
-    // Zemin sonra: kalabalığın kapattığı pikseller boşuna boyanmaz.
+    // The ground comes later: pixels covered by the crowd are not painted for nothing.
     list.set_pipeline(ground_pipeline_);
     list.draw(6, 1);
     list.end_render_pass();

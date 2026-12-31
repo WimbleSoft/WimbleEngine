@@ -7,25 +7,25 @@
 namespace wimble {
 
 struct EntityRecord {
-    u32 generation; // boş ve emekli yuvada 0: verilmemiş tutamaç geçerli görünmez
+    u32 generation; // 0 in empty and retired slots: a handle never given out does not look valid
     u32 archetype;
-    u32 chunk; // boş yuvada bir sonraki tutamacın nesli
-    u32 row; // boş yuvada sonraki boş yuva
+    u32 chunk; // in an empty slot, the generation of the next handle
+    u32 row; // in an empty slot, the next empty slot
 };
 
-// Tutamaçtan entity'nin yerine. Boşalan yuvalar son giren ilk çıkar sırasıyla yeniden kullanılır.
+// From a handle to the entity's place. Freed slots are reused last in, first out.
 class EntityTable {
 public:
-    // first_generation, nesil taşmasını denemek içindir.
+    // first_generation is for testing generation overflow.
     void init(u32 max_entities, u32 first_generation = 1);
     void destroy();
 
-    // Yeri place ile yazılana kadar belirsizdir.
+    // Its place is undefined until written with place.
     [[nodiscard]] Entity create();
     void release(Entity entity);
     void place(Entity entity, u32 archetype, u32 chunk, u32 row);
 
-    // Tutamaç geçersizse null.
+    // Null if the handle is invalid.
     [[nodiscard]] const EntityRecord* find(Entity entity) const {
         if (entity.index >= records_.size() || entity.generation == 0) {
             return nullptr;

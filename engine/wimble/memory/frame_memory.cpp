@@ -15,7 +15,7 @@ void FrameMemory::init(const FrameMemoryDesc& desc) {
     slot_count_ = desc.slot_count;
     current_ = 0;
 
-    // Her arena bütçenin tamamı kadar adres ayırır, böylece tek sınır bütçe olur.
+    // Each arena reserves addresses for the whole budget, so the budget is the only limit.
     const usize limit = memory_usage(MemoryTag::frame).limit;
     check_memory(desc.initial_commit <= limit, MemoryTag::frame, desc.initial_commit);
     for (u32 i = 0; i < slot_count_; ++i) {

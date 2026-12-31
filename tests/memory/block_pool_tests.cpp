@@ -16,8 +16,8 @@ using namespace wimble;
 
 namespace {
 
-// Havuzu sonuna kadar boşaltır, blokları adres sırasıyla döndürür. Her blok bir sonraki alınmadan
-// doldurulur: sonraki alloc'un commit'i, erken verilmiş bir bloğu gizlerdi.
+// Drains the pool to the end and returns the blocks in address order. Each block is filled before the next is
+// taken: the commit of the next alloc would hide a block given out too early.
 std::vector<u8*> take_all(BlockPool& pool) {
     std::vector<u8*> blocks;
     while (void* const block = pool.alloc()) {
@@ -75,7 +75,7 @@ TEST_CASE(block_pool_commits_chunks_on_demand) {
     REQUIRE(fifth != nullptr);
     REQUIRE_EQ(memory_usage(MemoryTag::tests).current - links, 128 * kib);
 
-    // Geri verilen blok, yeni commit'ten önce kullanılır.
+    // A returned block is used before a new commit.
     pool.free(fifth);
     REQUIRE(pool.alloc() == fifth);
 }
@@ -120,7 +120,7 @@ TEST_CASE(block_pool_init_fails_when_address_space_is_not_enough) {
 }
 
 TEST_CASE(block_pool_failed_init_returns_address_space) {
-    // Her deneme bağ dizisi için 16 GB adres ayırır, 9000'i alana sığmaz.
+    // Each attempt reserves 16 GB of addresses for the link array, 9000 of them do not fit in the space.
     const test::BudgetScope scope(MemoryTag::tests, platform::page_size);
     for (int i = 0; i < 9000; ++i) {
         BlockPool pool;
@@ -150,7 +150,7 @@ TEST_CASE(block_pool_is_safe_across_threads) {
 #else
     constexpr u32 iterations = 200'000;
 #endif
-    // Kapasite tam yeter: havuz dolmadan null dönmesi de hatadır.
+    // The capacity is exactly enough: returning null before the pool is full is an error too.
     BlockPool pool;
     REQUIRE(pool.init({.tag = MemoryTag::tests, .block_size = words * sizeof(u64), .capacity = thread_count * held}));
 
@@ -162,7 +162,7 @@ TEST_CASE(block_pool_is_safe_across_threads) {
             for (u32 i = 0; i < iterations; ++i) {
                 const u32 slot = i % held;
                 if (blocks[slot] != nullptr) {
-                    // Aynı blok iki thread'e verildiyse damga bozulur.
+                    // If the same block was given to two threads the stamp is damaged.
                     for (usize w = 0; w < words; ++w) {
                         REQUIRE_EQ(blocks[slot][w], stamps[slot]);
                     }
@@ -187,7 +187,7 @@ TEST_CASE(block_pool_is_safe_across_threads) {
         thread.join();
     }
 
-    // Hiçbir blok kaybolmamış ya da listeye iki kez girmemiş olmalı.
+    // No block may be lost or be in the list twice.
     const std::vector<u8*> blocks = take_all(pool);
     REQUIRE_EQ(blocks.size(), thread_count * held);
     require_separate(blocks, pool.block_size());
@@ -222,7 +222,7 @@ TEST_CASE(block_pool_grows_once_across_threads) {
         }
         std::sort(all.begin(), all.end());
         require_separate(all, 16 * kib);
-        // Aynı aralık iki kez commit edilseydi bütçeye iki kez yazılırdı.
+        // If the same range were committed twice it would be charged to the budget twice.
         REQUIRE_EQ(memory_usage(MemoryTag::tests).current,
                    platform::page_size + thread_count * per_thread * 16 * kib);
         test::progress();
@@ -249,7 +249,7 @@ TEST_CASE(block_pool_first_blocks_commit_once_across_threads) {
         for (std::thread& thread : threads) {
             thread.join();
         }
-        // Kilidi bekleyen thread yeniden bakmadan büyütseydi ikinci adım da commit edilirdi.
+        // If the thread waiting for the lock grew it without looking again, the second step would be committed too.
         REQUIRE_EQ(memory_usage(MemoryTag::tests).current - links, 64 * kib);
     }
 }

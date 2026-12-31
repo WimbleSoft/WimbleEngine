@@ -6,7 +6,7 @@
 
 namespace wimble {
 
-// Sütunlar.
+// Columns.
 struct Mat3 {
     Vec3 cx;
     Vec3 cy;
@@ -22,7 +22,7 @@ struct Mat3 {
 [[nodiscard]] inline Mat3 transpose(const Mat3& m) {
     return {{m.cx.x, m.cy.x, m.cz.x}, {m.cx.y, m.cy.y, m.cz.y}, {m.cx.z, m.cy.z, m.cz.z}};
 }
-// q birim olmalı.
+// q must be unit.
 [[nodiscard]] inline Mat3 mat3_from_quat(const Quat& q) {
     const f32 xx = q.x * q.x;
     const f32 yy = q.y * q.y;
@@ -39,9 +39,9 @@ struct Mat3 {
         {2.0f * (xz + wy), 2.0f * (yz - wx), 1.0f - 2.0f * (xx + yy)},
     };
 }
-// m simetrik olmalı ve tersi bulunmalı, yalnızca üst üçgeni okunur.
+// m must be symmetric and have an inverse, only its upper triangle is read.
 [[nodiscard]] inline Mat3 inverse_symmetric(const Mat3& m) {
-    // İnce uzun cismin eylemsizliğinde çarpımların farkı 32 bitte anlamını yitirir.
+    // In the inertia of a long thin body the difference of the products loses its meaning in 32 bits.
     const f64 xx = m.cx.x;
     const f64 xy = m.cy.x;
     const f64 xz = m.cz.x;

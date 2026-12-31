@@ -22,14 +22,15 @@ namespace {
 constexpr u32 rounds = 5;
 constexpr u64 frame_ns = 1'000'000'000 / 60;
 
-// 1 ile limit arasında bir sayı değilse 0.
+// 0 unless it is a number between 1 and limit.
 u32 parse_count(const char* text, u32 limit) {
     char* end = nullptr;
     const unsigned long value = std::strtoul(text, &end, 10);
     return end != text && *end == '\0' && value <= limit ? static_cast<u32>(value) : 0;
 }
 
-// Bir tur. record null değilse her adımın sonunda konumlar ona eklenir, o turun süreleri kullanılmamalı.
+// One round. If record is not null the positions are added to it at the end of each step, and the times of that round
+// must not be used.
 bool run_round(const samples::physics::SceneData& scene, JobSystem& jobs, u32 substeps, bool paced,
                std::vector<u64>& step_ns, samples::physics::RecordData* record, u64& hash) {
     samples::physics::SceneWorld scene_world;
@@ -39,7 +40,7 @@ bool run_round(const samples::physics::SceneData& scene, JobSystem& jobs, u32 su
     physics::World& world = scene_world.world();
     u64 next_frame = process_meter::now_ns();
     for (u32 step = 1; step <= scene.header.step_count; ++step) {
-        // Oyundaki gibi: adımlar arasında worker'lar uyur, süreye uyanmaları da girer.
+        // As in a game: the workers sleep between steps, and waking them counts towards the time.
         while (paced && process_meter::now_ns() < next_frame) {
             cpu_relax();
         }
@@ -49,7 +50,7 @@ bool run_round(const samples::physics::SceneData& scene, JobSystem& jobs, u32 su
         step_ns.push_back(process_meter::now_ns() - start);
         const physics::StepStats& stats = world.stats();
         if (stats.dropped_pairs != 0 || stats.dropped_manifolds != 0) {
-            // Teması eksik sahne daha hızlıdır ama ölçülmek istenen o değildir.
+            // A scene with missing contacts is faster, but that is not what we want to measure.
             log_error("step %u dropped %u pairs and %u surfaces", step, stats.dropped_pairs, stats.dropped_manifolds);
             return false;
         }
@@ -118,8 +119,9 @@ int run_physics(int argc, char** argv) {
     JobSystem jobs;
     jobs.init({.worker_count = threads});
 
-    // Turlar bit bit aynı işi yapar: her adımın ortancası, bilgisayardaki başka işlerin böldüğü adımları eler. Konumlar
-    // ayrı ve ölçülmeyen bir turda okunur, kopyaları önbelleği ve worker'ların uykusunu değiştirmesin.
+    // The rounds do the same work bit for bit: the median of each step filters out steps interrupted by other work on
+    // the computer. The positions are read in a separate, unmeasured round, so copying them does not change the cache
+    // or the workers' sleep.
     std::vector<u64> measured[rounds];
     u64 hashes[rounds] = {};
     for (u32 round = 0; round < rounds; ++round) {

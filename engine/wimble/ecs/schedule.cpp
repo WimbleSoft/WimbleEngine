@@ -8,7 +8,7 @@ namespace wimble {
 namespace {
 
 constexpr usize storage_reserve_bytes = 64 * mib;
-constexpr usize command_reserve_bytes = 256 * mib; // worker başına, yalnızca adres
+constexpr usize command_reserve_bytes = 256 * mib; // per worker, address space only
 
 bool is_before(const detail::StreamKey& a, const detail::StreamKey& b) {
     if (a.system != b.system) {
@@ -33,9 +33,9 @@ detail::CommandStream* merge(detail::CommandStream* a, detail::CommandStream* b)
     return first;
 }
 
-// Bağlı liste üzerinde birleştirmeli sıralama, ek bellek istemez.
+// Merge sort on a linked list, needs no extra memory.
 detail::CommandStream* sort_streams(detail::CommandStream* list) {
-    detail::CommandStream* sorted[32] = {}; // i. liste boş ya da 2^i uzunlukta
+    detail::CommandStream* sorted[32] = {}; // list i is empty or 2^i long
     while (list != nullptr) {
         detail::CommandStream* run = list;
         list = list->next;
@@ -58,8 +58,8 @@ detail::CommandStream* sort_streams(detail::CommandStream* list) {
 
 namespace detail {
 
-// Bir sistemin tek iş olarak çalışan bölümü: gövdesi ya da bir paralel parçası. Worker'ın o anki parçası olarak
-// kaydolur. Bekleyen worker'ın çalıştırdığı başka işler yığında iç içe olduğundan kayıt da yığın gibi geri döner.
+// The section of a system that runs as one job: its body or one parallel part. It registers as the worker's current
+// part. Other jobs run by a waiting worker are nested on the stack, so the registration unwinds like the stack too.
 class SystemPart {
 public:
     SystemPart(const SystemContext& context, SystemRecord& system, WorkerCommands& slot, const JobSystem& jobs,
@@ -79,7 +79,7 @@ public:
     [[nodiscard]] const SystemContext* context() const { return context_; }
     [[nodiscard]] Commands& commands() { return commands_; }
 
-    // Parça bir parallel_for beklerken yazıcısı kapalıdır ve süresi işlemez.
+    // While the part waits in a parallel_for its writer is closed and its time does not run.
     void suspend() {
         was_open_ = commands_.open_;
         commands_.open_ = false;
@@ -114,7 +114,7 @@ void SystemContext::run_parts(usize count, usize grain, PartFunction function, c
     detail::SystemPart* const outer = workers_[jobs_->worker_index()].current;
     WIMBLE_CHECK(outer != nullptr && outer->context() == this,
                  "system '%s' opened a parallel_for outside its body and parts", system_->name);
-    // İç çağrılar aynı anda birden çok parçadan gelebilir: numara almazlar ve komut kaydedemezler.
+    // Inner calls can come from several parts at once: they take no number and cannot record commands.
     const bool nested = outer != body_;
     const u32 call = nested ? 0 : ++call_;
     outer->suspend();
@@ -189,7 +189,7 @@ void Schedule::build() {
     }
     check_memory(graph_.init(storage_, system_count_, dependency_count), MemoryTag::ecs,
                  dependency_count * sizeof(u32));
-    // Düğüm numarası sistem numarasıyla aynıdır.
+    // The node number is the same as the system number.
     for (u32 i = 0; i < system_count_; ++i) {
         graph_.add_task(
             [](void* context, u32 worker) {
@@ -236,7 +236,7 @@ SystemTimes Schedule::times(SystemId system) const {
     return {record.wall_ns, record.work_ns.load(std::memory_order_relaxed)};
 }
 
-// --- Komutları uygulama ---
+// --- Applying commands ---
 
 void Schedule::apply_commands() {
     skipped_commands_ = 0;
@@ -260,10 +260,10 @@ void Schedule::apply_commands() {
             }
         }
     }
-    // Her arena gördüğü en büyük güncelleme kadar bellek tutar. Büyük bir yük her seferinde başka worker'a düşerse
-    // toplam, worker sayısıyla çarpılırdı. Bu yüzden bütçenin yarısı dolunca büyümüş arenalar başlangıç boyuna iner.
-    // Sınırları: tek güncellemenin ihtiyacı bütçeyi aşarsa süreç yine durur, bütçe de süreçteki bütün Schedule'ların
-    // ortağıdır.
+    // Each arena keeps memory for the largest update it has seen. If a big load fell on a different worker each time,
+    // the total would be multiplied by the worker count. So when half of the budget is full, grown arenas shrink to
+    // their starting size. The limits: if a single update needs more than the budget the process still stops, and the
+    // budget is shared by all Schedules in the process.
     const MemoryUsage usage = memory_usage(MemoryTag::commands);
     const bool crowded = usage.current > usage.limit / 2;
     for (u32 i = 0; i < worker_count_; ++i) {

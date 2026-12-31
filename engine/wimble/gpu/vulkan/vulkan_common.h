@@ -1,6 +1,6 @@
 #pragma once
 
-// Bu klasörün iç başlığı, dışarıdan eklenmez.
+// The internal header of this folder, not included from outside.
 
 #include "wimble/core/log.h"
 #include "wimble/core/types.h"
@@ -20,7 +20,7 @@
 
 namespace wimble::gpu::vulkan {
 
-// Kullanılan bütün fonksiyonlar. DEBUG grubu instance düzeyindedir ve yalnızca doğrulama açıkken alınır.
+// All functions that are used. The DEBUG group is at instance level and is loaded only when validation is on.
 #define WIMBLE_VULKAN_FUNCTIONS(GLOBAL, INSTANCE, DEBUG, DEVICE) \
     GLOBAL(vkCreateInstance)                                     \
     GLOBAL(vkEnumerateInstanceExtensionProperties)               \
@@ -118,7 +118,7 @@ struct Functions {
 #undef WIMBLE_VULKAN_MEMBER
 };
 
-// Klasördeki bütün dosyaların paylaştığı kurulum sonucu. Sahibi VulkanDevice.
+// The setup result shared by all files in the folder. Owned by VulkanDevice.
 struct Context {
     Functions vk;
     VkInstance instance = VK_NULL_HANDLE;
@@ -133,7 +133,7 @@ struct Context {
 
 [[nodiscard]] const char* result_name(VkResult result);
 
-// VK_INCOMPLETE gibi artı değerler hata değildir.
+// Positive values such as VK_INCOMPLETE are not errors.
 [[nodiscard]] inline bool succeeded(VkResult result, const char* operation) {
     if (result < VK_SUCCESS) {
         log_error("vulkan: %s failed, %s (%d)", operation, result_name(result), static_cast<int>(result));
@@ -142,7 +142,7 @@ struct Context {
     return true;
 }
 
-// Hepsi başarısızlıkta log yazar.
+// All of them log on failure.
 [[nodiscard]] HMODULE load_library(Functions& vk);
 [[nodiscard]] bool load_instance_functions(Context& context, bool debug);
 [[nodiscard]] bool load_device_functions(Context& context);
@@ -156,7 +156,7 @@ struct List {
     [[nodiscard]] const T* end() const { return items + count; }
 };
 
-// call(count, items), Vulkan'ın önce sayıyı sonra öğeleri veren sorgusudur.
+// call(count, items) is Vulkan's query that gives first the count and then the items.
 template <class T, class Call>
 [[nodiscard]] bool enumerate(Arena& scratch, const char* operation, List<T>& list, const Call& call) {
     if (!succeeded(call(&list.count, static_cast<T*>(nullptr)), operation)) {

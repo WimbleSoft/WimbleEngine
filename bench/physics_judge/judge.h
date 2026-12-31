@@ -7,13 +7,14 @@
 #include <string>
 #include <vector>
 
-// Ölçüler, sınırlar ve istisnalar: docs/fizik-ayrinti.md, "Chaos". Yalnızca konumlara bakar, kaydı hangi motorun
-// yazdığına bakmaz.
+// Measures, limits and exceptions: docs/physics-details.md, "Chaos". Looks only at the positions, not at which engine
+// wrote the record.
 namespace physics_judge {
 
-inline constexpr double settled_seconds = 2.0; // sahnenin sonunda durulmuş sayılan süre
-inline constexpr std::uint32_t penetration_stride = 6; // gömülme o sürenin her kaçıncı adımında ölçülür
-inline constexpr double touching = 0.001; // m, bundan yakın iki şekil temastadır. Ayrık temasın gömülmesi eksidir
+inline constexpr double settled_seconds = 2.0; // the time at the end of the scene that counts as settled
+inline constexpr std::uint32_t penetration_stride = 6; // overlap is measured on every this many steps of that time
+// M, two shapes closer than this are in contact. The overlap of a separated contact is negative.
+inline constexpr double touching = 0.001;
 
 inline constexpr double max_penetration_p99 = 0.010; // m
 inline constexpr double max_penetration = 0.030;
@@ -27,7 +28,7 @@ struct Quantiles {
     double most;
 };
 
-// Bir adımdaki tek temas.
+// A single contact in one step.
 struct DeepPair {
     std::uint32_t step;
     std::uint32_t body_a;
@@ -38,28 +39,31 @@ struct DeepPair {
 };
 
 struct Judgement {
-    // İlk adım üçüne de girmez: Chaos gövdeleri çözücüye o adımda aktarır, wimble ise ölçümden önce kurar.
+    // The first step is in none of the three: Chaos hands the bodies to the solver in that step, wimble sets them up
+    // before the measurement.
     double mean_ms = 0.0;
     double slowest_1_percent_ms = 0.0;
     double worst_ms = 0.0;
 
-    bool finite = true; // değilse ölçülere bakılmamıştır
-    // Sahnenin en alçak yerinin 5 m altına inen gövdeler: bir sınırdan 30 mm'den çok gömülüp geçmişlerdir, ama artık
-    // hiçbir şeye değmedikleri için gömülme ölçüsünde görünmezler. Bir tane bile olsa kayıt kalır.
+    bool finite = true; // if not, the measures were not taken
+    // Bodies that went 5 m below the lowest place of the scene: they sank more than 30 mm through a boundary and passed
+    // it, but since they no longer touch anything they do not show in the overlap measure. Even one makes the record
+    // fail.
     std::uint32_t fallen_bodies = 0;
-    std::uint64_t contacts = 0; // ölçülen adımların toplamı. 0 ise kayıt kalır
+    std::uint64_t contacts = 0; // the total of the measured steps. If 0 the record fails
     Quantiles penetration{0.0, 0.0};
-    std::optional<double> drift; // body_track_drift gövdesi varsa
-    std::optional<Quantiles> joint_gap; // eklem varsa
-    double excluded_joint_ratio = 0.0; // çarpma yüzünden sayılmayan eklem ölçümlerinin payı
-    std::optional<double> median_speed; // dönen kinematik gövde yoksa
-    std::vector<DeepPair> deepest; // istenen sayıda, derinden sığa. Aynı çift ölçülen her adımda ayrıca sayılır
+    std::optional<double> drift; // if there is a body_track_drift body
+    std::optional<Quantiles> joint_gap; // if there are joints
+    double excluded_joint_ratio = 0.0; // share of the joint measurements not counted because of an impact
+    std::optional<double> median_speed; // if there is no turning kinematic body
+    // As many as requested, deepest first. The same pair counts separately in each measured step.
+    std::vector<DeepPair> deepest;
 
     bool passed = false;
 };
 
-// Sahne ile kayıt uyuşmuyorsa ya da gereken kareler eksikse false döner ve error'u doldurur. pair_count, deepest'e
-// yazılacakların en çoğu.
+// Returns false and fills error if the scene and the record do not match or needed frames are missing. pair_count is
+// the most that will be written to deepest.
 [[nodiscard]] bool judge(const samples::physics::SceneData& scene, const samples::physics::RecordData& record,
                          Judgement& result, std::string& error, std::uint32_t pair_count = 0);
 

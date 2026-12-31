@@ -9,7 +9,7 @@ namespace wimble {
 
 class JobCounter;
 
-// payload, çalıştıran thread'in yığınındaki kopyadır.
+// payload is the copy on the stack of the thread that runs it.
 using JobFunction = void (*)(u32 worker, void* payload);
 
 struct Job {
@@ -17,7 +17,7 @@ struct Job {
     static constexpr usize payload_alignment = 16;
 
     JobFunction function;
-    JobCounter* counter; // null olabilir
+    JobCounter* counter; // can be null
     alignas(payload_alignment) std::byte payload[payload_bytes];
 };
 

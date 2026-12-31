@@ -49,8 +49,8 @@ bool Swapchain::select_format() {
     if (!succeeded(query(context_->physical_device, surface_, &count, formats), operation)) {
         return false;
     }
-    // Sahne sRGB ara hedefte zaten kodlanmış, baytlar olduğu gibi kopyalanır. Kanal sırası bu yüzden aynı olmalı,
-    // görüntünün sRGB sayılıp sayılmaması ise fark etmez.
+    // The scene is already encoded in the sRGB intermediate target, the bytes are copied as they are. So the channel
+    // order must be the same, while it does not matter whether the image counts as sRGB.
     constexpr VkFormat wanted_formats[] = {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB};
     for (const VkFormat wanted : wanted_formats) {
         for (u32 i = 0; i < count; ++i) {
@@ -65,7 +65,7 @@ bool Swapchain::select_format() {
 }
 
 bool Swapchain::select_present_mode(bool vsync) {
-    // FIFO her sürücüde vardır.
+    // Every driver has FIFO.
     present_mode_ = VK_PRESENT_MODE_FIFO_KHR;
     if (vsync) {
         return true;
@@ -108,13 +108,13 @@ VkResult Swapchain::build() {
     if (result < VK_SUCCESS) {
         return result;
     }
-    // Windows'ta görüntüler pencereyle tam aynı boyda olmak zorunda, küçültülmüş pencerenin boyutu sıfırdır.
+    // On Windows the images must have exactly the window's size, the size of a minimized window is zero.
     const VkExtent2D extent = capabilities.currentExtent;
     if (extent.width == 0 || extent.height == 0 || extent.width != width_ || extent.height != height_) {
         return VK_SUCCESS;
     }
 
-    // Ekranın beklediği semaforlar karenin semaforuyla izlenemez, kuyruğun boşalması gerekir.
+    // The semaphores the screen waits on cannot be tracked with the frame's semaphore, the queue has to drain.
     result = vk.vkQueueWaitIdle(context_->queue);
     if (result < VK_SUCCESS) {
         return result;
@@ -166,7 +166,7 @@ VkResult Swapchain::build() {
 
 void Swapchain::destroy_images() {
     const Functions& vk = context_->vk;
-    // Önce swapchain: ekran semaforları ona ait işlerde bekliyor.
+    // The swapchain first: the screen semaphores are being waited on in work that belongs to it.
     vk.vkDestroySwapchainKHR(context_->device, swapchain_, nullptr);
     swapchain_ = VK_NULL_HANDLE;
     for (VkSemaphore& semaphore : submit_semaphores_) {
@@ -205,7 +205,8 @@ VkResult Swapchain::acquire(u32 slot) {
         stale_ = true;
         return VK_SUCCESS;
     }
-    // Uyumu bozulan görüntü yine de alınmıştır, semaforu tetiklenir. Bu kare gösterilir, sonraki yeniler.
+    // An image that no longer matches has still been acquired and its semaphore is signaled. This frame is shown, the
+    // next one recreates.
     stale_ = result == VK_SUBOPTIMAL_KHR;
     has_image_ = result >= VK_SUCCESS;
     return result;

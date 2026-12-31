@@ -22,14 +22,14 @@ namespace {
 constexpr u32 shots_per_world = 500;
 constexpr u32 shot_worlds = test::slow_divisor == 1 ? 20 : 1;
 constexpr u32 shot_steps = 20;
-constexpr f32 wall_reach = 150.0f; // 0,33 saniyede 200 m/s ile yana kayan da duvarda kalır
+constexpr f32 wall_reach = 150.0f; // one that slides sideways at 200 m/s for 0.33 seconds still stays on the wall
 
 enum class Target { box, triangles, terrain };
 
 struct Range {
     Range() {
         REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 64 * mib}));
-        // x = 0 düzleminde, yüzü eksi x'e bakan 10 m'lik kareler.
+        // 10 m squares in the plane x = 0, facing minus x.
         constexpr u32 side = 30;
         std::vector<Vec3> vertices;
         std::vector<u32> indices;
@@ -58,7 +58,7 @@ struct Range {
         }
     }
 
-    // Duvarın ya da vadinin önünde, ona doğru 10-200 m/s ile giden 500 cisim.
+    // 500 bodies in front of the wall or the valley, moving toward it at 10-200 m/s.
     void fill(World& world, JobSystem& jobs, Target target, u32 seed) const {
         WorldDesc desc = test::small_world();
         desc.has_tiles = target == Target::terrain;
@@ -128,7 +128,7 @@ void require_no_crossing(Target target) {
         for (u32 i = 0; i < shot_steps; ++i) {
             world.step(*jobs);
             swept += world.stats().swept_bodies;
-            // Altına geçeni adım yukarı alırdı: hiçbiri buna muhtaç kalmamalı.
+            // The step would lift one that passes below: none of them may depend on that.
             REQUIRE_EQ(world.stats().lifted_bodies, 0u);
             for (u32 body = first; target != Target::terrain && body < first + shots_per_world; ++body) {
                 REQUIRE_LT(world.state({body, 1}).position.x, 0.0);
@@ -153,7 +153,8 @@ TEST_CASE(no_tunneling_through_terrain) {
     require_no_crossing(Target::terrain);
 }
 
-// Süpürülmeyen cisim yüzeyi tek adımda geçer, son çare onu geri alır. Altta doğan ise mağaradadır, yoluna gider.
+// A body that is not swept passes the surface in one step, the last resort puts it back. One created below is in a cave
+// and goes its way.
 TEST_CASE(only_crossing_the_terrain_is_undone) {
     Arena arena;
     REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 16 * mib}));
@@ -190,13 +191,13 @@ TEST_CASE(only_crossing_the_terrain_is_undone) {
     REQUIRE_LT(world.state(below).position.y, -6.0);
 }
 
-// Merkezi duran halterin ucu, yolundaki 4 cm'lik levhanın öbür yanına geçemez. Hızlı olanı adımda yarım tura yakın
-// döner: levha yayın üstündedir, iki ucunu birleştiren doğrunun değil.
+// The end of a dumbbell whose center stands still cannot pass to the other side of a 4 cm slab in its path. The fast
+// one turns almost half a turn per step: the slab is on the arc, not on the straight line between the two ends.
 TEST_CASE(spinning_arm_stops_at_a_plate) {
     const Hull plate = make_box({0.3f, 0.3f, 0.02f});
     const Quat turn = test::rotation_about({0.0f, 1.0f, 0.0f}, 0.5f);
     const DVec3 place = DVec3{} + rotate(turn, {2.0f, 0.0f, 0.0f});
-    const Vec3 ahead = rotate(turn, {0.0f, 0.0f, -1.0f}); // ucun levhadaki yönü
+    const Vec3 ahead = rotate(turn, {0.0f, 0.0f, -1.0f}); // the direction of the end that is at the slab
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
     for (const f32 speed : {60.0f, 180.0f}) {
         World world;
@@ -247,7 +248,7 @@ TEST_CASE(only_fast_bodies_are_swept) {
     shape.hull = &box;
     desc.type = BodyType::dynamic;
     desc.position = {0.0, 0.5, 0.0};
-    desc.velocity = {5.0f, 0.0f, 0.0f}; // adımda 8,3 cm
+    desc.velocity = {5.0f, 0.0f, 0.0f}; // 8.3 cm per step
     const BodyId slow = world.create_body(desc);
     desc.position = {0.0, 0.5, 5.0};
     desc.velocity = {40.0f, 0.0f, 0.0f};
@@ -256,7 +257,7 @@ TEST_CASE(only_fast_bodies_are_swept) {
         world.step(*jobs);
         REQUIRE_EQ(world.stats().swept_bodies, 1u);
     }
-    // Zeminde kayan hızlı cisim takılmaz.
+    // A fast body sliding on the ground does not get stuck.
     REQUIRE_LT(std::abs(world.state(slow).position.x - 5.0), 0.01);
     REQUIRE_LT(std::abs(world.state(fast).position.x - 40.0), 0.01);
     REQUIRE_LT(std::abs(world.state(fast).position.y - 0.5), 0.01);

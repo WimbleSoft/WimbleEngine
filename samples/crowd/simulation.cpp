@@ -23,7 +23,7 @@ constexpr f32 goal_radius = 1.0f;
 constexpr f32 min_turning_speed = 1e-6f;
 constexpr f32 response = 8.0f * time_step < 1.0f ? 8.0f * time_step : 1.0f;
 
-// İş başına chunk. Bir chunk yaklaşık 180 ajandır, yönelme ajan başına diğerlerinden çok daha pahalı.
+// Chunks per job. A chunk is about 180 agents, steering costs much more per agent than the others.
 constexpr usize min_grid_part_chunks = 4;
 constexpr usize steer_grain = 1;
 constexpr usize move_grain = 4;
@@ -36,7 +36,8 @@ f32 clamp_to_field(f32 value, f32 side) {
     return value < 0.0f ? 0.0f : value > side ? side : value;
 }
 
-// İşlem sırası sözleşmedeki formüllerle aynıdır. Başka sıra başka yuvarlanır ve referanstan bit bit ayrılır.
+// The order of operations is the same as in the formulas of the contract. Another order rounds differently and departs
+// from the reference bit by bit.
 
 Velocity push_on(const Grid& grid, const Position& self) {
     f32 push_x = 0.0f;
@@ -47,10 +48,11 @@ Velocity push_on(const Grid& grid, const Position& self) {
             const f32 dx = self.x - other.x;
             const f32 dz = self.z - other.z;
             const f32 r = std::sqrt(dx * dx + dz * dz);
-            // Ajanın kendisi de listededir, uzaklığı 0 olduğu için elenir. Adayların üçte biri yarıçapın içinde ve
-            // dal tahmin edilemez, bu yüzden seçim kullanılır. && yazılırsa derleyici yine dal üretir ve kazanç gider.
+            // The agent itself is in the list too and is dropped because its distance is 0. A third of the candidates
+            // are inside the radius and the branch cannot be predicted, so a select is used. If && is written the
+            // compiler generates a branch again and the gain is lost.
             const bool inside = (0.0f < r) & (r < interaction_radius);
-            const f32 divisor = r > 1e-30f ? r : 1e-30f; // sıfır olmayan r en az 3,7e-23
+            const f32 divisor = r > 1e-30f ? r : 1e-30f; // a nonzero r is at least 3.7e-23
             const f32 away_x = dx / divisor * (1.0f - r / interaction_radius);
             const f32 away_z = dz / divisor * (1.0f - r / interaction_radius);
             push_x += inside ? away_x : 0.0f;
@@ -141,7 +143,7 @@ void Simulation::spawn(u32 agent_count) {
     const f32 side = std::sqrt(static_cast<f32>(2 * agent_count));
     side_ = side;
 
-    // Satır sırası ajan numarası sırasıdır ve öyle kalır: ızgara ile durum özeti buna dayanır.
+    // The row order is the agent number order and stays that way: the grid and the state hash rely on it.
     for (u32 i = 0; i < agent_count; ++i) {
         world_.create_entity(AgentId{i}, Position{random_unit(i, 0) * side, random_unit(i, 1) * side},
                              Velocity{0.0f, 0.0f}, goal_of(i, 0, side), GoalCount{0},
@@ -185,7 +187,7 @@ void Simulation::spawn(u32 agent_count) {
                                  [&target](usize band, usize, Commands&) { target.sort_band(band); });
         });
 
-    // Komşular yalnızca ızgaradaki kopyadan okunur.
+    // Neighbors are read only from the copy in the grid.
     const auto steered = world_.query<const Position, const Goal, const PreferredSpeed, Velocity>();
     systems_[1] = schedule_.add_system(
         system_names[1], SystemAccess().read(grid).read<Position, Goal, PreferredSpeed>().write<Velocity>(),

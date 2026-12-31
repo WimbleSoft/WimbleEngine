@@ -6,7 +6,7 @@
 
 namespace wimble::test {
 
-// Bir etiketin sınırını test boyunca değiştirir. Çıkışta bütün belleğin geri verildiğini de denetler.
+// Changes the limit of a tag for the whole test. On exit it also checks that all memory was given back.
 class BudgetScope {
 public:
     BudgetScope(MemoryTag tag, usize limit) : tag_(tag), previous_limit_(memory_usage(tag).limit) {
@@ -24,7 +24,7 @@ private:
     usize previous_limit_;
 };
 
-// Başarısız kurulumlar adres aralığını geri vermediyse 47 bitlik alan dolar ve bu ayırma olmaz.
+// If failed setups did not give the address range back, the 47-bit space fills up and this reservation fails.
 inline void require_address_space_left() {
     constexpr usize bytes = usize{1} << 40;
     void* const base = platform::vm_reserve(bytes);

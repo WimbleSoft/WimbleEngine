@@ -10,10 +10,11 @@ constexpr f32 infinity = std::numeric_limits<f32>::infinity();
 
 constexpr u32 items_per_part = 256;
 constexpr u32 nodes_per_part = 32;
-// Eklenen ya da çıkan bir numara, yer değiştiren kaç kutu kadar bozar: yerine gelen kutu hep uzaktandır.
+// A number that is added or leaves degrades it as much as this many boxes that move: the box that takes its place
+// always comes from far away.
 constexpr u32 edit_wear = 4;
 
-// Bitlerin arasına ikişer boşluk koyar.
+// Puts two spaces between each of the bits.
 u32 spread_bits(u32 value) {
     value = (value | (value << 16)) & 0x030000FF;
     value = (value | (value << 8)) & 0x0300F00F;
@@ -93,7 +94,7 @@ void BoxTree::update_levels() {
 }
 
 void BoxTree::add_build_stages(StageRunner& runner, const Aabb* boxes, u64* keys, u64* scratch) {
-    // Bütün düğümler yenileneceği için eski işaretlerin hükmü kalmaz.
+    // All nodes will be refreshed, so the old marks no longer count.
     changed_[0].clear((peak_count_ + 7) / 8);
     peak_count_ = count_;
     wear_ = 0;
@@ -137,9 +138,9 @@ void BoxTree::add_refit_stages(StageRunner& runner, const Aabb* boxes) {
     peak_count_ = count_;
 }
 
-// --- Kurulum ---
+// --- Setup ---
 
-// En küçük ve en büyük, toplamın tersine, hangi sırayla birleştirilirse birleştirilsin aynıdır.
+// Minimum and maximum, unlike a sum, are the same in whatever order they are combined.
 void BoxTree::measure(u32 begin, u32 end, u32 worker) {
     Range range = ranges_[worker];
     for (u32 i = begin; i < end; ++i) {
@@ -181,7 +182,7 @@ void BoxTree::read_keys(u32 begin, u32 end, u32) {
     }
 }
 
-// --- Düğümler ---
+// --- Nodes ---
 
 void BoxTree::refit_nodes(void* context, u32 begin, u32 end, u32) {
     const Level& level = *static_cast<const Level*>(context);
@@ -190,7 +191,7 @@ void BoxTree::refit_nodes(void* context, u32 begin, u32 end, u32) {
     }
 }
 
-// Düzeyin değişen düğümleri, 64'lük öbeklerle. Üstlerini sonraki düzeyin aşaması için işaretler.
+// The changed nodes of the level, in blocks of 64. Marks their parents for the stage of the next level.
 void BoxTree::refit_changed_nodes(void* context, u32 begin, u32 end, u32) {
     const Level& level = *static_cast<const Level*>(context);
     BoxTree& tree = *level.tree;
@@ -198,7 +199,7 @@ void BoxTree::refit_changed_nodes(void* context, u32 begin, u32 end, u32) {
     for (u32 word = begin; word < end; ++word) {
         for (u64 left = tree.changed_[level.number].take_word(word); left != 0; left &= left - 1) {
             const u32 index = word * 64 + static_cast<u32>(std::countr_zero(left));
-            // Ağaç küçülünce boşalan düğümün kendisi yoktur ama üstü onu hâlâ sayar.
+            // A node emptied when the tree shrank does not exist itself, but its parent still counts it.
             if (index < tree.level_size_[level.number]) {
                 tree.refit(level.number, index);
             }
@@ -214,7 +215,7 @@ void BoxTree::refit(u32 level, u32 index) {
     Node& node = nodes_[level_first_[level] + index];
     f32x8 rows[8];
     if (level == 0) {
-        // Sekiz kutu okunup devrik alınınca satırlar alt x, y, z, dolgu, üst x, y, z, dolgu olur.
+        // When eight boxes are read and transposed the rows become lower x, y, z, padding, upper x, y, z, padding.
         for (u32 lane = 0; lane < 8; ++lane) {
             const u32 slot = index * 8 + lane;
             const Aabb& box = slot < count_ ? boxes_[ids_[slot]] : nothing;

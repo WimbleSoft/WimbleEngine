@@ -10,19 +10,19 @@ constexpr f32 pi = 3.14159265f;
 constexpr f32 degree = pi / 180.0f;
 
 constexpr f32 camera_height = 14.0f;
-constexpr f32 camera_pitch = 15.0f * degree; // ufkun altına
+constexpr f32 camera_pitch = 15.0f * degree; // below the horizon
 constexpr f32 camera_fov = 50.0f * degree;
 constexpr f32 camera_near = 0.1f;
-// Küçük alanlarda kamera geri çekilir, yoksa ajanlar görüntünün altında kalırdı.
+// In small areas the camera moves back, otherwise the agents would be below the image.
 constexpr f32 min_orbit_radius = 30.0f;
 constexpr u64 steps_per_turn = 240 * 60;
 
-constexpr f32 physics_pitch = 20.0f * degree; // ufkun altına
+constexpr f32 physics_pitch = 20.0f * degree; // below the horizon
 constexpr f32 physics_target_height = 3.0f;
 constexpr f32 physics_distance = 70.0f;
-// Görüntü bundan darsa yanlar sığsın diye kamera uzaklaşır.
+// If the image is narrower than this the camera moves away so that the sides fit.
 constexpr f32 physics_min_aspect = 1.3f;
-// Atılan kutuların geldiği +Z tarafından başlar.
+// Starts on the +Z side, where the thrown boxes come from.
 constexpr f32 physics_start_angle = 60.0f * degree;
 
 f32 dot(const Vec3& a, const Vec3& b) {
@@ -48,7 +48,7 @@ Camera make_camera(const CameraDesc& desc) {
         {
             {right.x * scale_x, right.y * scale_x, right.z * scale_x, -dot(right, desc.position) * scale_x},
             {up.x * scale_y, up.y * scale_y, up.z * scale_y, -dot(up, desc.position) * scale_y},
-            // Uzak düzlem yok: derinlik near / uzaklık.
+            // There is no far plane: depth is near / distance.
             {0.0f, 0.0f, 0.0f, desc.near_distance},
             {forward.x, forward.y, forward.z, -dot(forward, desc.position)},
         },
@@ -58,7 +58,7 @@ Camera make_camera(const CameraDesc& desc) {
 Camera crowd_camera(f32 side, u64 step, f32 aspect) {
     const f32 center = side * 0.5f;
     const f32 radius = center > min_orbit_radius ? center : min_orbit_radius;
-    // Tur başına bölünen tamsayı, uzun çalışmada açı duyarlılığını yitirmesin.
+    // An integer reduced per turn, so the angle does not lose precision in a long run.
     const f32 angle = static_cast<f32>(step % steps_per_turn) * (2.0f * pi / static_cast<f32>(steps_per_turn));
     const f32 x = std::cos(angle);
     const f32 z = std::sin(angle);

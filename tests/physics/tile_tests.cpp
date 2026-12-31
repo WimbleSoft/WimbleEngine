@@ -44,7 +44,7 @@ const Tile* cook_flat(Arena& arena, const u8* materials = nullptr) {
     return tile;
 }
 
-// height, dünyanın tam sayılı noktalarında.
+// height is at the integer points of the world.
 template <class F>
 const Tile* cook_at(Arena& arena, i32 tile_x, i32 tile_z, const F& height) {
     std::vector<f32> heights;
@@ -81,7 +81,7 @@ TEST_CASE(tile_cook_rejects_bad_input) {
     desc.heights = heights.data();
     heights[5] = std::numeric_limits<f32>::quiet_NaN();
     REQUIRE(cook_tile(arena, desc) == nullptr);
-    heights[5] = 600.0f; // u16'ya sığmaz
+    heights[5] = 600.0f; // does not fit in u16
     REQUIRE(cook_tile(arena, desc) == nullptr);
     heights[5] = 0.0f;
 
@@ -89,7 +89,7 @@ TEST_CASE(tile_cook_rejects_bad_input) {
     desc.part_count = 1;
     REQUIRE(cook_tile(arena, desc) == nullptr);
     desc.parts = &part;
-    REQUIRE(cook_tile(arena, desc) == nullptr); // hull yok
+    REQUIRE(cook_tile(arena, desc) == nullptr); // no hull
     part.hull = &box;
     part.offset.x = 600.0f;
     REQUIRE(cook_tile(arena, desc) == nullptr);
@@ -107,7 +107,7 @@ TEST_CASE(tile_cook_rejects_bad_input) {
     REQUIRE_EQ(tile->part_count, 1u);
 }
 
-// Komşu karoların tabanı farklı olsa da ortak kenarda aynı yükseklik, üçgen ve kenar türü.
+// Even if the bases of neighboring tiles differ, the same height, triangle and edge type on the shared border.
 TEST_CASE(tile_edges_match) {
     CookArena scope;
     const auto height = [](i32 x, i32 z) {
@@ -128,7 +128,7 @@ TEST_CASE(tile_edges_match) {
                 const TriangleView b = right->terrain.view(row * 2 + second);
                 REQUIRE(same(a.normal, b.normal));
                 for (u32 k = 0; k < 3; ++k) {
-                    // Haritanın son hücresinin dışı bir karoda bilinir, öbüründe bilinmez.
+                    // What is outside the last cell of the map is known in one tile and not in the other.
                     if (a.edges[k] != MeshEdge::open && b.edges[k] != MeshEdge::open) {
                         REQUIRE(a.edges[k] == b.edges[k]);
                         REQUIRE(same(a.across[k], b.across[k]));
@@ -147,24 +147,24 @@ TEST_CASE(tile_slots_and_terrain_height) {
     world.init(tile_world());
     constexpr f32 nothing = -std::numeric_limits<f32>::infinity();
     REQUIRE(world.set_tile(0, 0, slope));
-    REQUIRE_EQ(world.terrain_height(1.0, 1.0), nothing); // sonraki adımda
+    REQUIRE_EQ(world.terrain_height(1.0, 1.0), nothing); // in the next step
     REQUIRE(!world.set_tile(16, 0, slope));
     REQUIRE(!world.set_tile(0, -16, slope));
-    REQUIRE(world.set_tile(16, 0, nullptr)); // zaten yok
+    REQUIRE(world.set_tile(16, 0, nullptr)); // it is not there anyway
     world.step(*jobs);
     REQUIRE_LT(std::abs(world.terrain_height(10.25, 20.75) - 25.875f), 0.001f);
     REQUIRE_LT(std::abs(world.terrain_height(10.75, 20.25) - 25.625f), 0.001f);
     REQUIRE_EQ(world.terrain_height(-0.5, 1.0), nothing);
     REQUIRE_EQ(world.terrain_height(16.0 * tile_size + 1.0, 1.0), nothing);
 
-    // Kaldırma ile yerine konan aynı adımda.
+    // A removal and its replacement in the same step.
     REQUIRE(world.set_tile(0, 0, nullptr));
     REQUIRE(world.set_tile(16, 0, slope));
     world.step(*jobs);
     REQUIRE_EQ(world.terrain_height(1.0, 1.0), nothing);
     REQUIRE_LT(std::abs(world.terrain_height(16.0 * tile_size + 2.0, 0.0) - 1.0f), 0.001f);
 
-    // Adımda en çok iki karo.
+    // At most two tiles per step.
     for (i32 x = 1; x <= 3; ++x) {
         REQUIRE(world.set_tile(x, 0, slope));
     }
@@ -206,13 +206,14 @@ TEST_CASE(missing_tile_suspends_body) {
     REQUIRE_LT(world.state(moving).position.y, 3.0);
     for (u32 i = 0; i < 90; ++i) {
         world.step(*jobs);
-        REQUIRE_GT(world.state(still).position.y, 0.498); // karo gelirken düşmedi: bir adımlık düşüş 2,7 mm
+        // It did not fall while the tile arrived: a fall of one step is 2.7 mm.
+        REQUIRE_GT(world.state(still).position.y, 0.498);
     }
     REQUIRE_LT(std::abs(world.state(moving).position.y - 0.5), 0.02);
     REQUIRE_LT(world.state(parts[0]).position.y, 1.4);
     REQUIRE_GT(world.state(parts[0]).position.y, 0.0);
 
-    // Karo yeniden gidince bulundukları yerde kalırlar.
+    // When the tile goes again they stay where they are.
     REQUIRE(world.set_tile(0, 0, nullptr));
     world.step(*jobs);
     const f64 height = world.state(parts[0]).position.y;
@@ -220,12 +221,12 @@ TEST_CASE(missing_tile_suspends_body) {
     REQUIRE_EQ(world.state(parts[0]).position.y, height);
 }
 
-// Kuvvet bir adımlıktır: karosunu bekleyen cisimde birikip onu sonra fırlatmaz.
+// A force lasts one step: it does not build up in a body waiting for its tile and fling it later.
 TEST_CASE(force_does_not_pile_up_while_suspended) {
     CookArena scope;
     const Tile* empty = cook_tile(scope.arena, TileDesc{});
     REQUIRE(empty != nullptr);
-    const Hull box = make_box({0.5f, 0.5f, 0.5f}); // 1.000 kg
+    const Hull box = make_box({0.5f, 0.5f, 0.5f}); // 1,000 kg
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
     World world;
     world.init(tile_world());
@@ -243,7 +244,7 @@ TEST_CASE(force_does_not_pile_up_while_suspended) {
     REQUIRE_LT(std::abs(world.state(body).velocity.x - 1.0f), 1e-3f);
 }
 
-// Askıdaki gövde duruyordur, saklanan hızı üstünde kayan cismin kayıtlarına girmez.
+// A suspended body stands still, its stored velocity does not enter the events of a body sliding on it.
 TEST_CASE(suspended_body_is_still_in_events) {
     CookArena scope;
     const Tile* empty = cook_tile(scope.arena, TileDesc{});
@@ -254,7 +255,7 @@ TEST_CASE(suspended_body_is_still_in_events) {
     world.init(tile_world());
     REQUIRE(world.set_tile(0, 0, empty));
     world.step(*jobs);
-    // Alttakinin merkezi yüklenmemiş karoda, üsttekininki yüklenmiş olandadır.
+    // The center of the lower one is on a tile that is not loaded, that of the upper one on a loaded one.
     const BodyId held = test::add_body(world, box, BodyType::dynamic, {-0.2, 5.0, 20.0}, test::no_rotation,
                                        {20.0f, 2.0f, 0.0f});
     test::add_body(world, box, BodyType::dynamic, {0.1, 6.0, 20.0}, test::no_rotation, {5.0f, 0.0f, 0.0f});
@@ -270,7 +271,8 @@ TEST_CASE(suspended_body_is_still_in_events) {
     }
 }
 
-// Askıdaki gövdenin saklı hızı 5 m/s yukarı, ama kendisi durur: üstündeki seken kutu ondan 2,5 m/s ile fırlamamalı.
+// The stored velocity of the suspended body is 5 m/s upward, but it stands still itself: the bouncing box on it must
+// not shoot off at 2.5 m/s.
 TEST_CASE(body_does_not_bounce_off_a_suspended_speed) {
     CookArena scope;
     const Tile* empty = cook_tile(scope.arena, TileDesc{});
@@ -282,7 +284,7 @@ TEST_CASE(body_does_not_bounce_off_a_suspended_speed) {
     world.set_material(0, {.friction = 0.6f, .restitution = 0.5f});
     REQUIRE(world.set_tile(0, 0, empty));
     world.step(*jobs);
-    // Alttakinin merkezi yüklenmemiş karoda, üsttekininki yüklenmiş olandadır.
+    // The center of the lower one is on a tile that is not loaded, that of the upper one on a loaded one.
     const BodyId held = test::add_body(world, box, BodyType::dynamic, {-0.2, 5.0, 20.0}, test::no_rotation,
                                        {0.0f, 5.0f, 0.0f});
     const BodyId resting = test::add_body(world, box, BodyType::dynamic, {0.1, 6.0, 20.0});
@@ -295,7 +297,8 @@ TEST_CASE(body_does_not_bounce_off_a_suspended_speed) {
     REQUIRE_EQ(world.state(held).velocity.y, 5.0f);
 }
 
-// Askıdaki gövde saklı hızıyla adımda 50 cm giderdi ama gitmez: 40 cm ötesindeki uyuyana dokunmuş sayılmamalı.
+// With its stored velocity the suspended body would go 50 cm per step, but it does not: it must not count as having
+// touched the sleeper 40 cm away.
 TEST_CASE(suspended_body_lets_its_neighbour_sleep) {
     CookArena scope;
     const Tile* flat = cook_flat(scope.arena);
@@ -319,13 +322,13 @@ TEST_CASE(suspended_body_lets_its_neighbour_sleep) {
     REQUIRE_EQ(world.state(held).velocity.x, 30.0f);
     REQUIRE_EQ(world.state(held).position.x, -0.3);
 
-    // Karosu gelince hızıyla gider ve uyuyanı uyandırır.
+    // When its tile arrives it goes with its velocity and wakes the sleeper.
     REQUIRE(world.set_tile(-1, 0, flat));
     run(world, *jobs, 2);
     REQUIRE(world.is_awake(sleeper));
 }
 
-// Değişen karo yalnızca kendi üstündekileri uyandırır.
+// A tile that is replaced wakes only the ones on it.
 TEST_CASE(tile_swap_keeps_far_bodies) {
     CookArena scope;
     const Tile* first = cook_flat(scope.arena);
@@ -352,7 +355,7 @@ TEST_CASE(tile_swap_keeps_far_bodies) {
     REQUIRE_LT(std::abs(world.state(near_body).position.y - 0.5), 0.01);
     REQUIRE_EQ(world.state(far_body).position.y, before.position.y);
 
-    // Giden karonun üstündeki uyumayı sürdürür.
+    // The one on the tile that leaves goes on sleeping.
     REQUIRE(world.set_tile(0, 0, nullptr));
     run(world, *jobs, 10);
     REQUIRE_EQ(world.awake_count(), 0u);
@@ -373,7 +376,7 @@ TEST_CASE(terrain_hole_is_open) {
     world.init(tile_world());
     REQUIRE(world.set_tile(0, 0, tile));
     const BodyId falling = test::add_round(world, 0.5f, 0.0f, BodyType::dynamic, {12.0, 1.0, 12.7});
-    // Delikten girip arazinin altına geçen, yüzeye geri alınmaz.
+    // One that enters through the hole and passes below the terrain is not put back on the surface.
     const BodyId entering = test::add_round(world, 0.5f, 0.0f, BodyType::dynamic, {12.0, 1.0, 11.3}, test::no_rotation,
                                             {2.0f, 0.0f, 0.0f});
     const BodyId resting = test::add_round(world, 0.5f, 0.0f, BodyType::dynamic, {16.0, 1.0, 12.0});
@@ -386,7 +389,8 @@ TEST_CASE(terrain_hole_is_open) {
     REQUIRE_EQ(world.terrain_height(16.0, 12.0), 0.0f);
 }
 
-// Halkanın merkezi tepenin içinden geçer, ama orada cismi yoktur: yukarı alınmadan yere iner ve uyur.
+// The center of the ring passes through the hill, but it has no body there: it comes down without being lifted and
+// sleeps.
 TEST_CASE(ring_falls_around_a_hill) {
     CookArena scope;
     const Tile* hill = cook_at(scope.arena, 0, 0, [](i32 x, i32 z) { return x == 20 && z == 20 ? 1.0f : 0.0f; });
@@ -417,7 +421,7 @@ TEST_CASE(ring_falls_around_a_hill) {
     REQUIRE_LT(std::abs(world.state(ring).position.y - 0.2), 0.02);
 }
 
-// Sınırdaki hücreler iki karonun haritasında da vardır, teması yalnızca sahibi kurar.
+// The cells at the border are in the maps of both tiles, only their owner makes the contact.
 TEST_CASE(tile_border_contact_is_made_once) {
     CookArena scope;
     const Tile* flat = cook_flat(scope.arena);
@@ -439,7 +443,7 @@ TEST_CASE(tile_border_contact_is_made_once) {
     }
 }
 
-// Basamağın yarısından çok yanılmaz. Hücreler düzlemsel değildir: yanlış üçgen başka bir yükseklik verirdi.
+// It is not off by more than half a step. The cells are not planar: the wrong triangle would give another height.
 TEST_CASE(terrain_height_is_the_nearest_step) {
     CookArena scope;
     const auto height = [](i32 x, i32 z) {
@@ -467,7 +471,7 @@ TEST_CASE(terrain_height_is_the_nearest_step) {
     }
 }
 
-// Adımda iki karo uygulanır: üçüncünün belleği bir adım daha gerekir.
+// Two tiles are applied per step: the memory of the third is needed for one more step.
 TEST_CASE(removed_tile_is_used_until_its_step) {
     CookArena scope;
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
@@ -479,7 +483,7 @@ TEST_CASE(removed_tile_is_used_until_its_step) {
         REQUIRE(tiles[x] != nullptr);
         REQUIRE(!world.is_tile_used(tiles[x]));
         REQUIRE(world.set_tile(x, 0, tiles[x]));
-        REQUIRE(world.is_tile_used(tiles[x])); // daha konmadı ama bekliyor
+        REQUIRE(world.is_tile_used(tiles[x])); // not placed yet but waiting
     }
     run(world, *jobs, 2);
     for (i32 x = 0; x < 3; ++x) {
@@ -494,7 +498,8 @@ TEST_CASE(removed_tile_is_used_until_its_step) {
     REQUIRE(!world.is_tile_used(tiles[2]));
 }
 
-// Sabit parça taşıyıcıdır. Karosundan taşanı, arazisi olmayan komşu karodaki cisim de bulur.
+// A static part carries load. One that sticks out of its tile is also found by a body on a neighboring tile without
+// terrain.
 TEST_CASE(tile_parts_hold_bodies) {
     CookArena scope;
     const Hull slab = make_box({4.0f, 0.5f, 4.0f});
@@ -525,7 +530,7 @@ TEST_CASE(tile_parts_hold_bodies) {
     REQUIRE_LT(world.state(beside).position.y, 0.0);
 }
 
-// Kökten 100 km uzaktaki yığın, köktekiyle aynı davranır.
+// A pile 100 km from the origin behaves the same as one at the origin.
 TEST_CASE(far_tile_behaves_the_same) {
     CookArena scope;
     const Tile* flat = cook_flat(scope.arena);
@@ -557,7 +562,7 @@ TEST_CASE(far_tile_behaves_the_same) {
     }
 }
 
-// Arazi üstünde ragdoll ve moloz: karo sınırı sahnenin ortasından geçer.
+// A ragdoll and rubble on terrain: the tile border passes through the middle of the scene.
 TEST_CASE(terrain_same_hash_any_workers) {
     CookArena scope;
     const samples::physics::RubbleGeometry geometry = samples::physics::cook_rubble(scope.arena);
@@ -597,7 +602,7 @@ TEST_CASE(terrain_same_hash_any_workers) {
     }
 }
 
-// Karo değişimi de adımda bellek ayırmaz.
+// Replacing a tile does not allocate memory in the step either.
 TEST_CASE(tile_step_allocates_nothing) {
     CookArena scope;
     const samples::physics::RubbleGeometry geometry = samples::physics::cook_rubble(scope.arena);

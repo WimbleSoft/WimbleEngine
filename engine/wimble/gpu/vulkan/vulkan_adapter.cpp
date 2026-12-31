@@ -11,7 +11,7 @@ namespace wimble::gpu::vulkan {
 
 namespace {
 
-// Zincir kendi içini gösterir, bu yüzden kopyalanmaz.
+// The chain points into itself, so it is not copied.
 struct Features {
     VkPhysicalDeviceVulkan13Features v13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceVulkan12Features v12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
@@ -25,7 +25,7 @@ struct Features {
     Features& operator=(const Features&) = delete;
 };
 
-// Hem denetim hem kurulum bu listeyi kullanır: istenen her özellik denetlenmiş olur.
+// Both the check and the creation use this list: every feature requested has been checked.
 template <class Visit>
 void visit_required_features(Features& features, const Visit& visit) {
     visit("shaderStorageBufferArrayDynamicIndexing", features.base.features.shaderStorageBufferArrayDynamicIndexing);
@@ -43,7 +43,8 @@ void visit_required_features(Features& features, const Visit& visit) {
     visit("synchronization2", features.v13.synchronization2);
 }
 
-// DX12 arka ucuyla aynı sıra ve aynı eleme, yoksa --adapter iki API'de başka kartı gösterirdi.
+// The same order and the same filter as the DX12 backend, otherwise --adapter would point to different cards in the two
+// APIs.
 bool find_dxgi_adapter(u32 wanted, DXGI_ADAPTER_DESC1& desc) {
     IDXGIFactory6* factory = nullptr;
     const HRESULT result = CreateDXGIFactory2(0, IID_PPV_ARGS(&factory));
@@ -70,7 +71,7 @@ bool find_dxgi_adapter(u32 wanted, DXGI_ADAPTER_DESC1& desc) {
     return found;
 }
 
-// Sığmazsa yarıda keser, sonu her zaman sıfırdır.
+// Cuts it short if it does not fit, the end is always zero.
 template <usize capacity>
 void copy_text(char (&dest)[capacity], const char* source) {
     const usize length = std::strlen(source);
@@ -89,7 +90,7 @@ bool find_queue_family(Context& context, VkPhysicalDevice device, const char* na
     }
     context.vk.vkGetPhysicalDeviceQueueFamilyProperties(device, &count, families);
     for (u32 i = 0; i < count; ++i) {
-        // Grafik kuyruğu kopyalamayı da destekler, ayrıca sorulmaz.
+        // A graphics queue supports copying too, it is not asked separately.
         if ((families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0 && families[i].timestampValidBits != 0) {
             context.queue_family = i;
             context.timestamp_valid_bits = families[i].timestampValidBits;
@@ -104,7 +105,7 @@ bool meets_requirements(const Functions& vk, VkPhysicalDevice device, const VkPh
                         const List<VkExtensionProperties>& extensions) {
     const char* const name = properties.deviceName;
     if (properties.apiVersion < VK_API_VERSION_1_3) {
-        // Daha yeni özellik yapıları bu sürücüye sorulamaz.
+        // Newer feature structs cannot be asked of this driver.
         log_error("vulkan: %s lacks Vulkan 1.3, it has %u.%u", name, VK_API_VERSION_MAJOR(properties.apiVersion),
                   VK_API_VERSION_MINOR(properties.apiVersion));
         return false;
@@ -152,7 +153,7 @@ bool select_adapter(Context& context, u32 wanted, Arena& scratch, AdapterInfo& i
         }
         matched = true;
 
-        // Aynı kart iki kez listelenebilir. Eksiği olan atlanır, diğeri denenir.
+        // The same card can be listed twice. One with something missing is skipped and the other is tried.
         List<VkExtensionProperties> extensions;
         if (!enumerate(scratch, "vkEnumerateDeviceExtensionProperties", extensions,
                        [&](u32* count, VkExtensionProperties* items) {
@@ -209,7 +210,7 @@ bool create_device(Context& context) {
         return false;
     }
     if (!load_device_functions(context)) {
-        // Bırakacak fonksiyon da eksik olabilir.
+        // The function that would release it can be missing too.
         context.device = VK_NULL_HANDLE;
         return false;
     }

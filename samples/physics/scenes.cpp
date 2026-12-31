@@ -10,12 +10,12 @@ using namespace wimble::physics;
 
 namespace {
 
-// Gövdeler şekli kopyalamaz, bu yüzden boyu değişmeyen kutu program boyunca durur.
+// Bodies do not copy the shape, so a box whose size does not change stays for the whole program.
 const Hull& unit_box() {
     static const Hull box = make_box({0.5f, 0.5f, 0.5f});
     return box;
 }
-// Her sahneye yeter: piramitlerin arası ne olursa olsun zemin aynı.
+// Enough for every scene: the ground is the same whatever the distance between the pyramids.
 constexpr f32 ground_half_size = 100.0f;
 const Hull& ground_box() {
     static const Hull box = make_box({ground_half_size, 0.5f, ground_half_size});
@@ -85,14 +85,15 @@ void topple_pyramids(World& world, u32 pyramids, u32 base) {
 }
 
 void throw_boxes(const BodySink& world, f64 front_z) {
-    // Adımda 1 m yol alırlar, bu yüzden ilk temas derin olabilir. 20. adımın sonunda ön yüze 25 cm girmiş olurlar:
-    // yanlardaki örtüşme daha büyüktür ve temasın normali hareketin yönünde kalır.
+    // They travel 1 m per step, so the first contact can be deep. At the end of step 20 they are 25 cm into the front
+    // face: the overlap at the sides is larger, and the contact normal stays in the direction of motion.
     const f64 start_z = front_z + 19.75 + 1.0;
-    // Yayın tepesi de o andadır: küp altıncı ve yedinci sıraları, y = 5 ile 7 arasını, tam karşılar.
+    // The top of the arc is at that moment too: the cube meets the sixth and seventh rows, between y = 5 and 7,
+    // exactly.
     constexpr f64 start_y = 6.0 - 0.538;
     constexpr f32 rise_speed = 3.27f;
     constexpr f64 column_spacing = 12.0;
-    constexpr f32 density = 62.5f; // 8 metreküpte 500 kg
+    constexpr f32 density = 62.5f; // 500 kg in 8 cubic meters
     for (u32 i = 0; i < thrown_box_count; ++i) {
         const f64 x = (i - 0.5 * (thrown_box_count - 1)) * column_spacing;
         add_box(world, thrown_box(), BodyType::dynamic, {x, start_y, start_z}, density, {0.0f, rise_speed, -60.0f});

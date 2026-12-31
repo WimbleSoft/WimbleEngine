@@ -20,7 +20,7 @@ using f64 = double;
 inline constexpr usize kib = 1024;
 inline constexpr usize mib = 1024 * kib;
 
-// alignment ikinin kuvveti olmalı.
+// alignment must be a power of two.
 constexpr usize align_up(usize value, usize alignment) {
     return (value + alignment - 1) & ~(alignment - 1);
 }

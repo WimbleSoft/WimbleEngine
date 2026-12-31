@@ -33,7 +33,7 @@ BodyRecord at(const DVec3& position, const Quat& rotation = test::no_rotation) {
     return record;
 }
 
-// Tek çift ve onu tutan küme.
+// A single pair and the set that holds it.
 struct OnePair {
     OnePair(const Hull& a, const Hull& b) : shapes{make_shape(a, 0), make_shape(b, 1)} {
         REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 1 * mib}));
@@ -105,7 +105,7 @@ TEST_CASE(contact_set_matches_reference) {
                 reference[key] = index;
                 REQUIRE_EQ(contacts.pair(index).manifold, no_index);
                 if (action % 2 == 0) {
-                    // Değen çift gibi: yüzeyini remove geri vermeli.
+                    // Like a touching pair: remove must give its surface back.
                     const u32 manifold = contacts.take_manifolds(1)[0];
                     contacts.manifold(manifold) = {};
                     contacts.manifold(manifold).slot = no_index;
@@ -139,7 +139,8 @@ TEST_CASE(contact_is_measured_from_the_larger_shape) {
     OnePair test_pair(small, ground);
     REQUIRE_EQ(test_pair.pair().shape_a, 1u);
 
-    // 0,57 derece dönüş küçük kutunun köşesini birkaç milimetre oynatır, zeminin ucunu yarım metre.
+    // A rotation of 0.57 degrees moves the corner of the small box by a few millimeters, the end of the floor by half a
+    // meter.
     REQUIRE(!test_pair.refresh(at({0.0, 0.0, 0.0}), at({10.0, 0.7, 0.0})));
     REQUIRE_EQ(test_pair.pair().point_count, 4u);
     REQUIRE(test_pair.refresh(at({0.0, 0.0, 0.0}),
@@ -155,13 +156,13 @@ TEST_CASE(contact_reuse_updates_distance) {
     for (u32 i = 0; i < 4; ++i) {
         test_pair.manifold().points[i].normal_impulse = static_cast<f32>(i + 1);
     }
-    // 20 mm'ye kadar yalnızca uzaklık yenilenir, daha fazlasında yüzey.
+    // Up to 20 mm only the distance is updated, beyond that the surface.
     REQUIRE(test_pair.refresh(lower, at({1000.015, 1.002, 0.0})));
     for (const ManifoldPoint& point : test_pair.manifold().points) {
         REQUIRE_LE(std::abs(point.separation - 0.002f), 1e-5f);
     }
     REQUIRE(!test_pair.refresh(lower, at({1000.025, 1.002, 0.0})));
-    // Hareket ilk tam hesaptan değil, sonuncusundan ölçülür.
+    // The motion is measured from the last full computation, not from the first.
     REQUIRE(test_pair.refresh(lower, at({1000.040, 1.002, 0.0})));
 }
 
@@ -179,7 +180,7 @@ TEST_CASE(contact_keeps_impulses_of_matching_points) {
         REQUIRE_EQ(point.normal_impulse, 0.0f);
         point.normal_impulse = static_cast<f32>(i + 1);
     }
-    // Biraz kayıp dönen kutunun köşeleri aynı köşelerdir.
+    // The corners of a box that slides and turns a little are the same corners.
     REQUIRE(!test_pair.refresh(lower,
                                at({0.1, 1.0, 0.05}, test::rotation_about({0.0f, 1.0f, 0.0f}, 0.05f))));
     REQUIRE_EQ(test_pair.pair().point_count, 4u);
@@ -193,7 +194,7 @@ TEST_CASE(contact_keeps_impulses_of_matching_points) {
         }
         REQUIRE_EQ(matches, 1u);
     }
-    // Ayrılıp yeniden değen yüzey eski impulsu taşımaz.
+    // A surface that separated and touches again does not carry the old impulse.
     REQUIRE(!test_pair.refresh(lower, at({0.0, 2.0, 0.0})));
     REQUIRE_EQ(test_pair.pair().point_count, 0u);
     REQUIRE(!test_pair.refresh(lower, at({0.0, 1.0, 0.0})));
@@ -204,14 +205,15 @@ TEST_CASE(contact_keeps_impulses_of_matching_points) {
 }
 
 TEST_CASE(contact_keeps_the_friction_direction) {
-    // Büyük kasanın kenarına 45 derece civarında yaslanan küçük kutu. Normalin x'i 0,7'yi geçince teğet ters döner.
+    // A small box leaning at about 45 degrees on the edge of a large crate. When the x of the normal passes 0.7 the
+    // tangent flips.
     const Hull crate = make_box({1.0f, 1.0f, 1.0f});
     const Hull box = make_box({0.2f, 0.2f, 0.2f});
     OnePair test_pair(crate, box);
     const auto refresh_leaning = [&](f32 normal_x) {
         const f32 angle = std::acos(normal_x);
         const Vec3 normal{std::cos(angle), std::sin(angle), 0.0f};
-        test_pair.pair().allowed_motion = -1.0f; // az oynasa da baştan hesaplansın
+        test_pair.pair().allowed_motion = -1.0f; // it must be recomputed even if it moves little
         REQUIRE(!test_pair.refresh(at({}), at(DVec3{1.0, 1.0, 0.0} + normal * 0.2f,
                                               test::rotation_about({0.0f, 0.0f, 1.0f}, angle))));
         REQUIRE_GT(test_pair.pair().point_count, 0u);
@@ -242,8 +244,8 @@ struct FrictionPatch {
     f32 twist_limit;
 };
 
-// Yarım boyu 0,1 m olan kutu, üst yüzü y = 0,5'teki sabit kutunun üstünde. +x kenarı alçaktadır ve yüzeyden gap kadar
-// yukarıdadır. Önceki adımın yükü yalnızca -x kenarındadır.
+// A box with a half size of 0.1 m on a static box whose top is at y = 0.5. Its +x edge is low and is gap above the
+// surface. The load of the previous step is only on its -x edge.
 FrictionPatch prepare_friction(f32 tilt, f32 gap) {
     const Hull lower_box = make_box({1.0f, 0.5f, 1.0f});
     const Hull upper_box = make_box({0.1f, 0.1f, 0.1f});
@@ -274,7 +276,7 @@ FrictionPatch prepare_friction(f32 tilt, f32 gap) {
                                  materials};
     REQUIRE(test_pair.contacts.start_solving(
         test_pair.contacts.color_request(test_pair.pair().manifold, bodies, solver_index)));
-    const ContactColor color = test_pair.contacts.color(32); // sabit cisimle olan üstten başlar
+    const ContactColor color = test_pair.contacts.color(32); // one with a static body starts from the top
     REQUIRE_EQ(color.count, 1u);
 
     ContactBatch<f32x8> batch{};
@@ -295,14 +297,14 @@ FrictionPatch prepare_friction(f32 tilt, f32 gap) {
 } // namespace
 
 TEST_CASE(friction_acts_between_the_touching_points) {
-    // Düz duran kutu: yük tek kenarda olsa da dört köşenin ortası, burulma kolu köşelerin uzaklığı. Bütün köşeler
-    // 5 mm'den uzaktayken de öyle.
+    // A box resting flat: the middle of the four corners even if the load is on one edge, the twist arm is the distance
+    // of the corners. The same when all corners are farther than 5 mm.
     for (const f32 gap : {0.0f, 0.01f}) {
         const FrictionPatch flat = prepare_friction(0.0f, gap);
         REQUIRE_LE(std::abs(flat.center_a.x), 1e-4f);
         REQUIRE_LE(std::abs(flat.twist_limit - 0.5f * 0.1f * std::sqrt(2.0f)), 1e-4f);
     }
-    // Uzak kenar 2,5 mm yukarıda, ağırlığı yarım.
+    // The far edge is 2.5 mm up, its weight is half.
     const f32 tilt = 0.0125f;
     const f32 near_x = 0.1f * (std::cos(tilt) - std::sin(tilt));
     const f32 far_x = -0.1f * (std::cos(tilt) + std::sin(tilt));
@@ -310,8 +312,8 @@ TEST_CASE(friction_acts_between_the_touching_points) {
 }
 
 TEST_CASE(friction_acts_at_the_edge_of_a_tilted_box) {
-    // 5 derece eğik kutunun öbür kenarı 17 mm yukarıda, yine de yüzeyin noktası. Sürtünme değen kenarın ortasında,
-    // burulma kolu kenarın yarısı.
+    // The other edge of a box tilted by 5 degrees is 17 mm up, still a point of the surface. Friction is at the middle
+    // of the touching edge, the twist arm is half of the edge.
     const f32 tilt = 5.0f * 0.0174532925f;
     const FrictionPatch patch = prepare_friction(tilt, 0.0f);
     const f32 edge_x = 0.1f * (std::cos(tilt) - std::sin(tilt));
@@ -326,15 +328,15 @@ TEST_CASE(contact_without_points_waits_for_the_gap) {
     const BodyRecord lower = at({0.0, 0.0, 0.0});
     REQUIRE(!test_pair.refresh(lower, at({0.0, 1.1, 0.0})));
     REQUIRE_EQ(test_pair.pair().point_count, 0u);
-    // Boşluk 100 mm: 80 mm yaklaşana kadar temas kurulamaz.
+    // The gap is 100 mm: no contact can arise until it has come 80 mm closer.
     REQUIRE(test_pair.refresh(lower, at({0.0, 1.03, 0.0})));
     REQUIRE(!test_pair.refresh(lower, at({0.0, 1.015, 0.0})));
     REQUIRE_EQ(test_pair.pair().point_count, 4u);
 }
 
 TEST_CASE(contact_on_one_edge_is_renewed_sooner) {
-    // Biri z, öbürü x çevresinde 45 derece dönük: iki kenar tek noktada çaprazlaşır. Böyle basan cisim yuvarlanabilir,
-    // 20 mm beklense başka köşesi o sırada içeri girerdi.
+    // One is turned 45 degrees around z, the other around x: two edges cross at a single point. A body pressing like
+    // this can roll, and if 20 mm were waited for another corner would go in meanwhile.
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
     OnePair test_pair(box, box);
     constexpr f32 eighth = 0.785398163f;
@@ -348,7 +350,7 @@ TEST_CASE(contact_on_one_edge_is_renewed_sooner) {
 }
 
 TEST_CASE(contact_uses_shape_offsets) {
-    // İki gövde de dönük ve şekilleri merkezden kaymış, ama şekiller dünyada üst üste duruyor.
+    // Both bodies are rotated and their shapes are off center, but the shapes are on top of each other in the world.
     const Hull lower_box = make_box({0.6f, 0.5f, 0.6f});
     const Hull upper_box = make_box({0.5f, 0.5f, 0.5f});
     OnePair test_pair(lower_box, upper_box);
@@ -357,7 +359,7 @@ TEST_CASE(contact_uses_shape_offsets) {
         test_pair.shapes[i].offset = test::random_vec3(random);
         test_pair.shapes[i].rotation = test::random_rotation(random);
     }
-    // Gövdenin duruşu, şekli verilen yere eksenlerine hizalı koyacak biçimde.
+    // The body's pose that puts the shape at the given place aligned with the axes.
     const auto place = [&](u32 shape, const DVec3& center) {
         const Quat rotation = conjugate(test_pair.shapes[shape].rotation);
         return at(center + -rotate(rotation, test_pair.shapes[shape].offset), rotation);

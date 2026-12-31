@@ -22,16 +22,16 @@ namespace wimble::viewer {
 namespace {
 
 constexpr usize upload_alignment = 64;
-constexpr usize upload_grain = 128; // kutu, 8 KB
+constexpr usize upload_grain = 128; // boxes, 8 KB
 constexpr u32 box_vertex_count = 36;
-constexpr f32 full_glow_impulse = 5000.0f; // N s, bir piramit kutusunu 5 m/s'den durduran
-constexpr f32 glow_decay = 0.92f; // adım başına, yarısı 8 adımda söner
+constexpr f32 full_glow_impulse = 5000.0f; // N s, what stops a pyramid box from 5 m/s
+constexpr f32 glow_decay = 0.92f; // per step, half of it fades in 8 steps
 
-// Sakin toprak, taş ve bitki tonları, BoxInstance::color biçiminde.
+// Calm earth, stone and plant tones, in the format of BoxInstance::color.
 constexpr u32 palette[8] = {0x7FA3BE, 0x6F86AD, 0x86A08C, 0x92877B, 0xA5917A, 0x6E9A90, 0x78A5B8, 0x8F7C94};
 
 u32 body_color(u32 body) {
-    // Komşu numaralar ayrı tonlara dağılır.
+    // Neighboring numbers are spread to separate tones.
     return palette[(body * 0x9E3779B1u) >> 29];
 }
 
@@ -42,7 +42,7 @@ BodyPlace interpolate(const physics::BodyState& from, const physics::BodyState& 
     const f64 part = static_cast<f64>(alpha);
     const Quat& a = from.rotation;
     const Quat& b = to.rotation;
-    // q ile -q aynı dönüştür.
+    // q and -q are the same rotation.
     const f32 cosine = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
     const f32 old = 1.0f - alpha;
     const f32 now = cosine < 0.0f ? -alpha : alpha;
@@ -92,7 +92,7 @@ bool PhysicsScene::init(gpu::Device& device) {
 }
 
 void PhysicsScene::spawn(const physics::BodyDesc& source) {
-    // Entity'nin gösterdiği şekil gövde kurulana kadar durmalı.
+    // The shape the entity points to must stay until the body is created.
     u32 shape = 0;
     while (shape < shape_count_ && shapes_[shape].hull != source.shapes[0].hull) {
         ++shape;
@@ -195,7 +195,7 @@ void PhysicsScene::write_instances(void* target, const DVec3& origin) {
                 {look.half_size, look.half_size, look.half_size},
                 look.color | (glow << 24),
             };
-            // Yükleme belleği yalnızca sırayla yazılmalı.
+            // Upload memory must only be written in order.
             std::memcpy(instances + i, &instance, sizeof(instance));
         }
     });
@@ -228,7 +228,8 @@ u64 PhysicsScene::record(gpu::CommandList& list, gpu::TextureHandle target) {
         .agent_buffer = 0,
     };
     std::memcpy(ground_push.clip_rows, view.clip_rows, sizeof(ground_push.clip_rows));
-    // Örnekler kameraya göre: kutular için kamera başlangıç noktasındadır. Derinlik satırı konuma bağlı değil.
+    // The instances are relative to the camera: for the boxes the camera is at the origin. The depth row does not
+    // depend on the position.
     ScenePush box_push = ground_push;
     for (f32& value : box_push.camera_position) {
         value = 0.0f;
@@ -246,7 +247,7 @@ u64 PhysicsScene::record(gpu::CommandList& list, gpu::TextureHandle target) {
     list.set_push_constants(&box_push, sizeof(box_push));
     list.set_pipeline(box_pipeline_);
     list.draw(box_vertex_count, box_count_);
-    // Zemin sonra: kutuların kapattığı pikseller boşuna boyanmaz.
+    // The ground comes later: pixels covered by the boxes are not painted for nothing.
     list.set_push_constants(&ground_push, sizeof(ground_push));
     list.set_pipeline(ground_pipeline_);
     list.draw(6, 1);

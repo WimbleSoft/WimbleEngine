@@ -23,7 +23,7 @@ struct Results {
     u32 masks[std::size(mask_names)];
 };
 
-// Diziler 32 bayta hizalı.
+// The arrays are aligned to 32 bytes.
 template <class W>
 void run_all(const f32* a, const f32* b, const f32* c, Results& results) {
     const W x = load<W>(a);
@@ -69,14 +69,14 @@ f32 random_input(std::mt19937& random) {
         return specials[raw % std::size(specials)];
     }
     if (kind == 1) {
-        // Üssü sıfır: denormal.
+        // Its exponent is zero: denormal.
         return std::bit_cast<f32>(raw & 0x807FFFFFu);
     }
     if (kind == 2) {
         return std::bit_cast<f32>(raw);
     }
     if (kind == 3) {
-        // Küçük tamsayılar: eşitlik sık çıksın.
+        // Small integers: so that equality comes up often.
         return static_cast<f32>(raw % 5) - 2.0f;
     }
     return (static_cast<f32>(raw >> 8) * 0x1p-24f - 0.5f) * 200.0f;
@@ -84,7 +84,7 @@ f32 random_input(std::mt19937& random) {
 
 template <class W>
 void require_known_values() {
-    // Bir kayık adres: load ve store hizalama istemez.
+    // An address off by one: load and store need no alignment.
     alignas(32) f32 input[9] = {99.0f, 1.0f, -2.0f, 3.0f, -4.0f, 5.0f, -6.0f, 7.0f, -8.0f};
     alignas(32) f32 output[9] = {};
     const W x = load<W>(input + 1);
@@ -104,7 +104,7 @@ void require_known_values() {
     store(output, fnma(x, splat<W>(2.0f), splat<W>(10.0f)));
     REQUIRE_EQ(output[2], 4.0f);
 
-    // Karşılaştırma yanlışsa ikinci girdi.
+    // The second input if the comparison is false.
     const W nan = splat<W>(std::numeric_limits<f32>::quiet_NaN());
     const W one = splat<W>(1.0f);
     store(output, min(nan, one));
@@ -147,7 +147,7 @@ void require_transpose() {
 
 template <class W>
 void require_single_rounding() {
-    // a * a = 1 + 2^-11 + 2^-24. Son terim ancak tek yuvarlamada kalır.
+    // a * a = 1 + 2^-11 + 2^-24. The last term survives only with a single rounding.
     const f32 a = test::opaque(1.0f + 0x1p-12f);
     const f32 c = test::opaque(1.0f + 0x1p-11f);
     alignas(32) f32 output[8];
@@ -155,7 +155,7 @@ void require_single_rounding() {
     REQUIRE_EQ(output[0], 0x1p-24f);
     store(output, fnma(splat<W>(a), splat<W>(a), splat<W>(c)));
     REQUIRE_EQ(output[0], -0x1p-24f);
-    // Ayrı yazılan çarpma ve toplamayı derleyici birleştirmemeli.
+    // The compiler must not fuse a multiplication and an addition written separately.
     store(output, splat<W>(a) * splat<W>(a) - splat<W>(c));
     REQUIRE_EQ(output[0], 0.0f);
 }
@@ -173,7 +173,7 @@ TEST_CASE(simd_known_values) {
 
 #if defined(WIMBLE_X64)
 
-// NEON için aynı bitler şart değil.
+// The same bits are not required for NEON.
 TEST_CASE(simd_ref_matches_native) {
     std::mt19937 random(1);
     Results native;

@@ -22,11 +22,11 @@
 
 #include <emmintrin.h>
 
-// Kalabalığın ve hafif döngünün Unreal sürümleri. Süreler ham yazılır, özeti run.ps1 çıkarır.
+// The Unreal versions of the crowd and of the light loop. Times are written raw, run.ps1 makes the summary.
 //   -bench=crowd -variant=actors|mass|flat   -bench=light -variant=actors|mass
 //   -agents=N -threads=T -out=<json> -state=<bin>
-//   -chunk=<KB, 0 ise motorun varsayılanı> -balance: dengeli ParallelFor
-//   -batchticks: tick.AllowBatchedTicks -pace=60: adımlar 1/60 saniye arayla
+//   -chunk=<KB, 0 for the engine's default> -balance: balanced ParallelFor
+//   -batchticks: tick.AllowBatchedTicks -pace=60: steps 1/60 second apart
 // -bench=physics: PhysicsBench.h
 
 namespace
@@ -102,10 +102,10 @@ void Run(bool bParallel, int32 Count, const F& Body, EParallelForFlags Flags = E
 	}
 }
 
-// --- Kalabalık ---
+// --- Crowd ---
 
-// Mass ile düz dizi sürümünün ortak çekirdeği, samples/crowd/simulation.cpp ile aynı iş bölümü: önce bütün hızlar,
-// sonra bütün konumlar.
+// The shared core of the Mass and flat array versions, the same split of work as samples/crowd/simulation.cpp: first
+// all velocities, then all positions.
 template <class P, class V, class G, class S>
 void Steer(const crowd_bench::Grid& Grid, int32 Count, const P* Positions, const G* Goals, const S* Speeds, V* Velocities)
 {
@@ -152,7 +152,7 @@ void Move(float Side, int32 Count, const FBenchAgentId* Ids, const FBenchVelocit
 	}
 }
 
-// Izgaranın bir parçası, ajan numarası sırasıyla bir ya da daha çok konum dizisi.
+// A part of the grid, one or more position arrays in agent number order.
 struct FSpan
 {
 	const FBenchPosition* Positions;
@@ -166,7 +166,7 @@ public:
 	{
 		static_assert(sizeof(FBenchPosition) == sizeof(Vec2));
 		Spans = MoveTemp(InSpans);
-		// Parça en az 720 ajan (wimble'ın dört chunk'ı) ve en çok 64 parça.
+		// A part has at least 720 agents (four chunks of wimble) and there are at most 64 parts.
 		const int32 PerSpan = FMath::Max(1, Spans[0].Count);
 		SpansPerPart = FMath::Max(FMath::DivideAndRoundUp(720, PerSpan),
 			FMath::DivideAndRoundUp<int32>(Spans.Num(), crowd_bench::Grid::max_parts));
@@ -179,10 +179,10 @@ public:
 	{
 		if (PartCount == 1)
 		{
-			// Ortak ızgara iki parçayla kuruldu, ikincisi boş.
+			// The shared grid was set up with two parts, the second is empty.
 			Grid.count(1, nullptr, 0);
 		}
-		// Parça birden çok dizi içerebilir, ortak ızgara ise tek dizi alır: konumlar parça başına toplanır.
+		// A part can contain several arrays, while the shared grid takes a single array: the positions are gathered per part.
 		Run(bParallel, PartCount, [this](int32 Part) {
 			const FSpan Span = Gather(Part);
 			Grid.count(Part, reinterpret_cast<const Vec2*>(Span.Positions), Span.Count);
@@ -245,7 +245,7 @@ void Measure(const FOptions& Options, FResult& Result, const FStep& Step, const 
 	double NextFrame = NowNs();
 	for (int32 I = 0; I < MeasuredSteps; ++I)
 	{
-		// Oyundaki gibi: adımlar arasında worker'lar uyur, süreye uyanmaları da girer.
+		// As in a game: the workers sleep between steps, and waking them counts towards the time.
 		while (Options.bPaced && NowNs() < NextFrame)
 		{
 			FPlatformProcess::YieldThread();
@@ -294,7 +294,7 @@ void RunCrowdMass(const FOptions& Options, UWorld& World, FResult& Result)
 	const FMassArchetypeHandle Archetype = Manager.CreateArchetype(Types, ArchetypeParams(Options));
 	TArray<FMassEntityHandle> Entities;
 	Manager.BatchCreateEntities(Archetype, Options.Agents, Entities);
-	Entities.Empty(); // Bellek ölçümüne girmesin.
+	Entities.Empty(); // Keep it out of the memory measurement.
 
 	TArray<FSpan> Spans;
 	FMassEntityQuery Setup(Manager.AsShared());
@@ -376,7 +376,7 @@ void RunCrowdMass(const FOptions& Options, UWorld& World, FResult& Result)
 	});
 }
 
-// Düz diziler ve Unreal'ın ParallelFor'u: derleyici farkını ve Mass'in payını ayırır.
+// Flat arrays and Unreal's ParallelFor: separates the compiler difference from the share of Mass.
 void RunCrowdFlat(const FOptions& Options, FResult& Result)
 {
 	constexpr int32 Block = 256;
@@ -435,7 +435,7 @@ void RunCrowdFlat(const FOptions& Options, FResult& Result)
 	});
 }
 
-// --- Actor'lar ---
+// --- Actors ---
 
 void TickWorld(UWorld& World)
 {
@@ -443,7 +443,7 @@ void TickWorld(UWorld& World)
 	World.Tick(LEVELTICK_All, crowd_bench::time_step);
 }
 
-// Actor'suz dünyanın Tick'i, actor süreleri bunu da içerir.
+// The Tick of a world without actors, the actor times include this too.
 double MeasureEmptyWorld(UWorld& World)
 {
 	TArray<double> Samples;
@@ -500,7 +500,7 @@ void RunCrowdActors(const FOptions& Options, UWorld& World, FResult& Result)
 	});
 }
 
-// --- Hafif döngü, bench/ecs_bench.cpp ile aynı çekirdek ve aynı ölçüm ---
+// --- Light loop, the same kernel and the same measurement as bench/ecs_bench.cpp ---
 
 using FKernel = void (*)(float* Positions, const float* Velocities, int32 Count, float Dt);
 
@@ -613,10 +613,11 @@ void RunLightActors(const FOptions& Options, UWorld& World, FResult& Result)
 	Measure(Options, Result, [&World] { TickWorld(World); }, [](TArray<FStateRecord>&) {});
 }
 
-// --- Akış ---
+// --- Flow ---
 
-// wimble gibi fiziksel çekirdek başına bir thread: 1 ve 8 thread birinci L3 grubunda, 16 thread ikisinde. 32'de motorun
-// kendi seçimi kalır, 30 worker ve oyun thread'i. Süreç maskesi yetmez, Unreal worker'larına kendi maskesini verir.
+// One thread per physical core like wimble: 1 and 8 threads in the first L3 group, 16 threads in both. With 32 the
+// engine's own choice stays, 30 workers and the game thread. A process mask is not enough, Unreal gives its workers its
+// own mask.
 void PlaceThreads(int32 Threads, uint64 Mask)
 {
 	FPlatformProcess::SetThreadAffinityMask(Mask);
@@ -690,12 +691,12 @@ int32 RunPhysics()
 {
 	int32 Threads = 0;
 	FParse::Value(FCommandLine::Get(), TEXT("-threads="), Threads);
-	// Oyun thread'i, iki ön plan worker'ı ve en az bir arka plan worker'ı.
+	// The game thread, two foreground workers and at least one background worker.
 	if (Threads < 4 || Threads > 8)
 	{
 		return 2;
 	}
-	// Birinci L3 grubunun ilk çekirdekleri: çekirdek sayısı thread sayısını geçmez, wimble da öyle çalıştırılır.
+	// The first cores of the first L3 group: the core count does not exceed the thread count, wimble is run the same way.
 	PlaceThreads(Threads, 0x5555ull & ((1ull << (2 * Threads)) - 1));
 	return RunPhysicsBench(Threads);
 }
@@ -705,12 +706,13 @@ class FCrowdBenchModule : public FDefaultGameModuleImpl
 public:
 	virtual void StartupModule() override
 	{
-		// Editör ve cook da modülü yükler, ölçüm yalnızca istenince başlar.
+		// The editor and the cook load the module too, the measurement starts only on request.
 		FString Bench;
 		if (!GIsEditor && !IsRunningCommandlet() && FParse::Value(FCommandLine::Get(), TEXT("-bench="), Bench))
 		{
 			FCoreDelegates::OnFEngineLoopInitComplete.AddLambda([bPhysics = Bench == TEXT("physics")] {
-				// Kapanış actor'ları tek tek siler, 100.000'inde uzun sürer: çıktı yazıldı, süreç doğrudan biter.
+				// Shutdown deletes the actors one by one, which takes long with 100,000: the output is written, the process ends
+				// directly.
 				FPlatformMisc::RequestExitWithStatus(true, static_cast<uint8>(bPhysics ? RunPhysics() : RunBench()));
 			});
 		}

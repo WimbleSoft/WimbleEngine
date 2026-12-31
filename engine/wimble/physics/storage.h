@@ -11,7 +11,7 @@
 
 namespace wimble::physics {
 
-// Yer yoksa WIMBLE_CHECK. Bellek sıfırlanmış gelmez.
+// WIMBLE_CHECK if there is no space. The memory does not come zeroed.
 template <class T>
 [[nodiscard]] T* require_array(Arena& arena, usize count) {
     T* const result = arena.alloc_array<T>(count);
@@ -19,7 +19,7 @@ template <class T>
     return result;
 }
 
-// Sabit sayıda numara. Verilen sıra yalnızca çağrı sırasına bağlıdır.
+// A fixed number of numbers. The order they are given in depends only on the order of the calls.
 class IndexPool {
 public:
     void init(Arena& arena, u32 capacity) {
@@ -29,7 +29,7 @@ public:
         capacity_ = capacity;
     }
     [[nodiscard]] u32 available() const { return free_count_ + (capacity_ - end_); }
-    // Verilmiş bütün numaralar bundan küçüktür.
+    // All numbers given out are smaller than this.
     [[nodiscard]] u32 end() const { return end_; }
     [[nodiscard]] u32 used() const { return end_ - free_count_; }
     [[nodiscard]] u32 take() {
@@ -41,7 +41,8 @@ public:
         free_[free_count_++] = index;
     }
 
-    // Arka arkaya alınan numaralar: i. öğe, i. take'in vereceğidir. Sonraki give_back'e kadar her thread okuyabilir.
+    // Numbers taken one after another: item i is what take number i will give. Any thread can read until the next
+    // give_back.
     struct Batch {
         const u32* free;
         u32 free_count;
@@ -67,8 +68,8 @@ private:
     u32 capacity_ = 0;
 };
 
-// Worker'ların birlikte işaretlediği bitler. Küme yazılma sırasından bağımsızdır, okuyan numara sırasıyla gezer.
-// Worker başına ayrı küme yok: işaret seyrek, birleştirme ise worker sayısıyla uzardı.
+// Bits that the workers mark together. The set does not depend on the order of writing, the reader walks it in number
+// order. There is no separate set per worker: marks are rare, while merging would take longer with more workers.
 class AtomicBits {
 public:
     [[nodiscard]] static u32 words_for(u32 count) { return count / 64 + (count % 64 != 0 ? 1u : 0u); }
@@ -81,7 +82,7 @@ public:
         }
     }
     void set(u32 index) { words_[index / 64].fetch_or(u64{1} << (index % 64), std::memory_order_relaxed); }
-    // Aynı biti birçok yerden işaretleyenler için: işaretli bite yeniden yazılmaz.
+    // For those who mark the same bit from many places: a bit already set is not written again.
     void set_once(u32 index) {
         if (!test(index)) {
             set(index);
@@ -91,27 +92,28 @@ public:
     [[nodiscard]] bool test(u32 index) const {
         return ((words_[index / 64].load(std::memory_order_relaxed) >> (index % 64)) & 1) != 0;
     }
-    // i. kelime 64 i ile 64 i + 63 arasıdır.
+    // Word i covers 64 i to 64 i + 63.
     [[nodiscard]] u64 word(u32 i) const { return words_[i].load(std::memory_order_relaxed); }
-    // Kelimeyi okuyup boşaltır. O sırada aynı kelimeye başkası yazmamalı.
+    // Reads and clears the word. Nobody else may write to the same word at that time.
     [[nodiscard]] u64 take_word(u32 i) {
         const u64 taken = word(i);
         words_[i].store(0, std::memory_order_relaxed);
         return taken;
     }
-    // [0, end) içindekileri siler.
+    // Clears those in [0, end).
     void clear(u32 end) {
         for (u32 i = 0; i < words_for(end); ++i) {
             words_[i].store(0, std::memory_order_relaxed);
         }
     }
-    // [0, end) içindekileri target'a taşır, target'ın eskileri silinir. Yalnızca tek thread'den.
+    // Moves those in [0, end) to target, target's old ones are cleared. Only from one thread.
     void move_to(AtomicBits& target, u32 end) {
         for (u32 i = 0; i < words_for(end); ++i) {
             target.words_[i].store(take_word(i), std::memory_order_relaxed);
         }
     }
-    // visit içinde gezilenden başka bir bit değişirse, aynı kelimedekiler yine eski halleriyle gezilir.
+    // If a bit other than the one visited changes inside visit, those in the same word are still visited in their old
+    // state.
     template <class F>
     void for_each(u32 end, const F& visit) const {
         for (u32 i = 0; i < words_for(end); ++i) {

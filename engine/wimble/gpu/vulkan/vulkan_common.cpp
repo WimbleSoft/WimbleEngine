@@ -52,11 +52,11 @@ const char* result_name(VkResult result) {
     }
 }
 
-// Bir düzeyin fonksiyonları alınırken diğerleri atlanır.
+// While the functions of one level are loaded the others are skipped.
 #define WIMBLE_VULKAN_SKIP(name)
 
 HMODULE load_library(Functions& vk) {
-    // Yalnızca sistem klasörü: programın yanına konan bir dll yüklenmesin.
+    // Only the system folder: a dll placed next to the program must not be loaded.
     const HMODULE library = LoadLibraryExW(L"vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (library == nullptr) {
         log_error("vulkan: vulkan-1.dll cannot be loaded, error %lu. Is a Vulkan driver installed?", GetLastError());
@@ -96,7 +96,7 @@ bool load_instance_functions(Context& context, bool debug) {
 bool load_device_functions(Context& context) {
     Functions& vk = context.vk;
     bool ok = true;
-    // Aygıttan alınan adres yükleyicinin ara adımını atlar.
+    // An address taken from the device skips the loader's extra step.
 #define WIMBLE_VULKAN_LOAD(name)                                                              \
     vk.name = reinterpret_cast<PFN_##name>(vk.vkGetDeviceProcAddr(context.device, #name));    \
     ok = is_found(vk.name != nullptr, #name) && ok;

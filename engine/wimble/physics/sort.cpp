@@ -9,7 +9,7 @@ namespace wimble::physics {
 namespace {
 
 constexpr u32 key_bytes = 8;
-// Bir parçanın sıralanması yaklaşık 10 us: eşitlemenin yanında büyük, L1'e sığacak kadar küçük.
+// Sorting one part takes about 10 us: large next to a synchronization, small enough to fit in L1.
 constexpr u32 chunk_keys = 1024;
 
 void insertion_sort(u64* keys, u32 count, u32 shift) {
@@ -24,8 +24,8 @@ void insertion_sort(u64* keys, u32 count, u32 shift) {
     }
 }
 
-// a ile b'nin birleşiminin [begin, end) aralığını yazar. Başlangıç ikili aramayla bulunur: sonucun ilk begin
-// öğesinden kaçının a'dan geldiği, öncekiler yazılmadan da bellidir.
+// Writes the range [begin, end) of the merge of a and b. The start is found with a binary search: how many of the first
+// begin items of the result come from a is known without writing the ones before.
 void merge_part(const u64* a, u32 a_count, const u64* b, u32 b_count, u64* out, u32 begin, u32 end) {
     u32 lower = begin > b_count ? begin - b_count : 0;
     u32 upper = begin < a_count ? begin : a_count;
@@ -66,7 +66,7 @@ void sort_keys(u64* keys, u64* scratch, u32 count, u32 first_byte) {
         const u32 shift = byte * 8;
         u32(&buckets)[256] = counts[byte];
         if (buckets[(source[0] >> shift) & 0xFF] == count) {
-            continue; // bu bayt bütün anahtarlarda aynı
+            continue; // this byte is the same in all keys
         }
         u32 next = 0;
         for (u32& bucket : buckets) {
@@ -95,7 +95,7 @@ void KeySort::add_stages(StageRunner& runner, u64* keys, u64* scratch, u32 count
     WIMBLE_CHECK(rounds < max_stages, "%u keys are too many to sort", count);
     keys_ = keys;
     scratch_ = scratch;
-    // Her tur öbür diziye yazar, sonuncusu keys'e denk gelmeli.
+    // Each round writes to the other array, the last one must land on keys.
     chunks_go_to_scratch_ = rounds % 2 != 0;
     runner.add(&KeySort::sort_chunks, this, count, chunk_keys);
 
@@ -121,7 +121,7 @@ void KeySort::sort_chunks(void* context, u32 begin, u32 end, u32) {
     }
 }
 
-// [begin, end), sonucun yazılacak kısmı.
+// [begin, end) is the part of the result to be written.
 void KeySort::merge_runs(void* context, u32 begin, u32 end, u32) {
     const Merge& merge = *static_cast<const Merge*>(context);
     while (begin < end) {

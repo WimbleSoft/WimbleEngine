@@ -17,7 +17,7 @@ struct Vertex {
 };
 static_assert(sizeof(Vertex) == 20, "triangle.vs.hlsl reads 20 bytes per vertex");
 
-// Ekranda saat yönünün tersine.
+// Counterclockwise on the screen.
 constexpr Vertex vertices[] = {
     {{0.0f, 0.8f}, {1.0f, 0.0f, 0.0f}},
     {{-0.8f, -0.8f}, {0.0f, 1.0f, 0.0f}},

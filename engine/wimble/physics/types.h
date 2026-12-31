@@ -4,7 +4,7 @@
 #include "wimble/math/quat.h"
 #include "wimble/math/vec.h"
 
-// Birimler metre, kilogram, saniye, radyan. Y yukarı.
+// Units are meters, kilograms, seconds, radians. Y is up.
 namespace wimble::physics {
 
 struct Hull;
@@ -13,30 +13,32 @@ struct Terrain;
 struct Tile;
 
 inline constexpr f32 step_dt = 1.0f / 60.0f;
-// Temas bu uzaklıkta kurulur, dinlenme mesafesi 0'dır.
+// A contact is made at this distance, the rest distance is 0.
 inline constexpr f32 contact_margin = 0.02f;
 inline constexpr u32 max_shapes_per_body = 32;
-inline constexpr f64 max_body_position = 1e7; // m, her eksende
-inline constexpr f32 max_shape_size = 1000.0f; // m, şeklin kökünden en uzak noktasına ve gövdenin kökünden şekle
+inline constexpr f64 max_body_position = 1e7; // m, on each axis
+// In meters, from the shape's origin to its farthest point and from the body's origin to the shape.
+inline constexpr f32 max_shape_size = 1000.0f;
 inline constexpr u32 no_index = 0xFFFFFFFF;
 
-// generation 0 geçersiz.
+// generation 0 is invalid.
 struct BodyId {
     u32 index = 0;
     u32 generation = 0;
 };
 
 enum class BodyType : u8 { fixed, kinematic, dynamic };
-enum class ShapeType : u8 { sphere, capsule, hull, mesh, terrain }; // terrain yalnızca karonun içinde, gövdeye verilmez
+// Terrain is only inside a tile, it is not given to a body.
+enum class ShapeType : u8 { sphere, capsule, hull, mesh, terrain };
 
-inline constexpr u32 max_materials = 255; // numaralar 0-254, arazi hücresinde 255 delik demektir
+inline constexpr u32 max_materials = 255; // numbers are 0-254, in a terrain cell 255 means a hole
 
-// Değen iki malzemenin değerinden temasınki. İkisinin kuralı farklıysa listede sonra gelen kazanır: geometrik ortalama <
-// ortalama < en küçük < çarpım < en büyük. Son dördü Unreal'ın sırasıdır. Varsayılan sürtünme kuralı en alttadır ki
-// bilerek seçilen her kural onu geçsin.
+// The contact's value from those of the two materials that touch. If their rules differ the one later in the list wins:
+// geometric mean < average < minimum < multiply < maximum. The last four are in Unreal's order. The default friction
+// rule is at the bottom so that any rule chosen on purpose beats it.
 enum class MaterialCombine : u8 { geometric_mean, average, minimum, multiply, maximum };
 
-// World::set_material ile dünyanın tablosuna yazılır, şekil yalnızca numarasını taşır.
+// Written to the world's table with World::set_material, a shape carries only its number.
 struct Material {
     f32 friction = 0.6f;
     f32 restitution = 0.0f;
@@ -48,41 +50,42 @@ struct ShapeDesc {
     ShapeType type = ShapeType::hull;
     Vec3 offset{};
     Quat rotation{0.0f, 0.0f, 0.0f, 1.0f};
-    f32 radius = 0.0f; // küre ve kapsül
-    f32 half_height = 0.0f; // kapsülün silindir kısmının yarısı, kendi Y ekseninde
-    const Hull* hull = nullptr; // kopyalanmaz, gövde silinene kadar yaşamalı
-    const TriangleMesh* mesh = nullptr; // o da kopyalanmaz, yalnızca sabit gövdede
+    f32 radius = 0.0f; // sphere and capsule
+    f32 half_height = 0.0f; // half of the capsule's cylinder part, on its own Y axis
+    const Hull* hull = nullptr; // not copied, must live until the body is removed
+    const TriangleMesh* mesh = nullptr; // not copied either, only in a static body
     f32 density = 1000.0f;
-    u8 material = 0; // tablodaki numara. Üçgenleri malzeme taşıyan modelde onlarınki geçerlidir
+    u8 material = 0; // the number in the table. In a mesh whose triangles carry materials, theirs apply
 };
 
 struct BodyDesc {
     BodyType type = BodyType::dynamic;
     DVec3 position{};
     Quat rotation{0.0f, 0.0f, 0.0f, 1.0f};
-    // Hareketli gövdede ağırlık merkezinin, kinematik gövdede kökün hızı.
+    // The velocity of the center of mass for a moving body, of the origin for a kinematic body.
     Vec3 velocity{};
     Vec3 angular_velocity{};
     const ShapeDesc* shapes = nullptr;
     u32 shape_count = 0;
-    u64 user = 0; // kayıtlarda aynen döner. Köprü buraya entity'yi yazar
-    bool debris = false; // moloz: hareketli sayısı 2.000'i aşınca daha kolay uyur
-    // Bir adımda kendisi ya da dönüşüyle bir şekli, iç yarıçapının yarısından ya da 10 cm'den çok giden hareketli gövde
-    // sabit cisimlerin ve karoların içinden geçemez. Ragdoll'un kolu gibi, gövdesine bağlı olduğu için gerekmeyen parçada kapatılır.
+    u64 user = 0; // returned unchanged in the events. The bridge writes the entity here
+    bool debris = false; // rubble: falls asleep more easily once there are more than 2,000 moving bodies
+    // A moving body that in one step moves a shape, by itself or by its rotation, by more than half of its inner radius
+    // or 10 cm cannot pass through static bodies and tiles. Turned off for a part that does not need it because it is
+    // attached to its body, like a ragdoll's arm.
     bool sweeps = true;
 };
 
-// generation 0 geçersiz.
+// generation 0 is invalid.
 struct JointId {
     u32 index = 0;
     u32 generation = 0;
 };
 
-// Eklemin iki cismi birbiriyle çarpışmaz. Bağlantı noktası ve çerçeve gövdenin kökünde ve eksenlerindedir, eklem iki
-// noktayı üst üste tutar. Açılar çerçevelerin birbirine göre duruşundan ölçülür, üst üsteyken hepsi 0'dır.
-// Sürtünme torku N m.
+// The two bodies of a joint do not collide with each other. The connection point and the frame are at the body's origin
+// and in its axes, the joint keeps the two points on top of each other. Angles are measured from the pose of the frames
+// relative to each other, when they coincide all are 0. Friction torque is in N m.
 
-// Omuz, kalça: bütün yönlere döner. Kemik, çerçevenin Y eksenidir.
+// Shoulder, hip: turns in all directions. The bone is the Y axis of the frame.
 struct SphericalDesc {
     BodyId a;
     BodyId b;
@@ -90,12 +93,12 @@ struct SphericalDesc {
     Vec3 anchor_b{};
     Quat frame_a{0.0f, 0.0f, 0.0f, 1.0f};
     Quat frame_b{0.0f, 0.0f, 0.0f, 1.0f};
-    f32 cone = 3.14159265f; // iki Y ekseninin arasındaki en büyük açı, pi ise sınırsız
-    f32 twist = 3.14159265f; // Y çevresinde iki yöne en büyük dönüş, pi ise sınırsız
+    f32 cone = 3.14159265f; // the largest angle between the two Y axes, unlimited if pi
+    f32 twist = 3.14159265f; // the largest rotation around Y in either direction, unlimited if pi
     f32 friction_torque = 0.0f;
 };
 
-// Diz, dirsek: yalnızca çerçevenin Y ekseni çevresinde döner.
+// Knee, elbow: turns only around the Y axis of the frame.
 struct HingeDesc {
     BodyId a;
     BodyId b;
@@ -103,66 +106,69 @@ struct HingeDesc {
     Vec3 anchor_b{};
     Quat frame_a{0.0f, 0.0f, 0.0f, 1.0f};
     Quat frame_b{0.0f, 0.0f, 0.0f, 1.0f};
-    f32 lower = -3.14159265f; // B'nin A'ya göre açısı, [-pi, pi]. Aralık tam turu kaplıyorsa sınırsız
+    f32 lower = -3.14159265f; // angle of B relative to A, [-pi, pi]. Unlimited if the range covers a full turn
     f32 upper = 3.14159265f;
     f32 friction_torque = 0.0f;
 };
 
 struct WorldDesc {
     u32 max_bodies = 32768;
-    u32 max_awake = 4096; // kinematikler dahil. Doluyken uyandırılan grup, yer açılana kadar sabit davranır
+    // Including kinematic ones. A group woken while it is full acts as static until there is space.
+    u32 max_awake = 4096;
     u32 max_shapes = 65536;
-    u32 max_pairs = 98304; // birbirine yakın şekil çiftleri, uyuyanlarınki dahil
-    u32 max_manifolds = 65536; // yalnızca değen çiftlerin yüzeyleri, uyuyanlarınki dahil
+    u32 max_pairs = 98304; // pairs of shapes close to each other, including those of sleepers
+    u32 max_manifolds = 65536; // only the surfaces of touching pairs, including those of sleepers
     u32 max_joints = 8192;
     u32 substeps = 4;
     f32 gravity = 9.81f;
     bool allow_sleep = true;
-    // Zemin karolardan gelir: ağırlık merkezinin altındaki karo yüklü değilse hareketli gövde olduğu yerde bekler.
+    // The ground comes from tiles: if the tile below its center of mass is not loaded, a moving body waits where it is.
     bool has_tiles = false;
 };
 
 struct BodyState {
-    DVec3 position; // gövdenin kökü
+    DVec3 position; // the body's origin
     Quat rotation;
     Vec3 velocity;
     Vec3 angular_velocity;
 };
 
-// Son adımın ölçümü.
+// The measurement of the last step.
 struct StepStats {
     u64 total_ns;
-    u64 tree_ns; // ağaçlar ve aşamaların dışında kalan her şey
-    u64 pairs_ns; // çift arama ve yeni çiftlerin kaydı
+    u64 tree_ns; // the trees and everything outside the stages
+    u64 pairs_ns; // the pair search and registering the new pairs
     u64 contacts_ns;
-    u64 colors_ns; // biten çiftler, renkler ve çözücünün aşama listesi
-    u64 prepare_ns; // ilk alt adımın hız ilerletmesi ve warm start'ı dahil
-    u64 joints_ns; // eklemlerin hazırlanması dahil
-    u64 solve_ns; // temaslar ve gövdelerin ilerletilmesi
+    u64 colors_ns; // ended pairs, colors and the solver's stage list
+    u64 prepare_ns; // including the first substep's velocity integration and warm start
+    u64 joints_ns; // including preparing the joints
+    u64 solve_ns; // contacts and integrating the bodies
     u64 finish_ns;
-    u64 events_ns; // çarpışma ve sürtünme kayıtları
-    u64 sleep_ns; // grupların bulunması, uyutma ve uyandırma
-    u64 serial_ns; // toplamın hep tek çekirdekte geçen kısmı; taşma kümesi ve küçük renkler gibi, boyu yüzünden tek
-                   // parça kalan aşamalar hariç
-    u64 yields; // uzun bekleyen worker'ların işletim sistemine yol vermesi
-    u32 colors; // boş olmayan, taşma kümesi hariç
-    u32 overflow_manifolds; // renk bulamayan, tek çekirdekte çözülenler
-    // Çözücüde ya da yüzey havuzunda yer olmadığı için, sonraki adımda yeniden denenir. Hareketsiz cisimle olanlar en
-    // son düşer.
+    u64 events_ns; // collision and friction events
+    u64 sleep_ns; // finding the groups, putting to sleep and waking
+    // The part of the total always spent on one core; excludes stages like the overflow set and small colors, which
+    // stay a single part because of their size.
+    u64 serial_ns;
+    u64 yields; // workers that waited long yielding to the operating system
+    u32 colors; // not empty, excluding the overflow set
+    u32 overflow_manifolds; // those that found no color and are solved on one core
+    // Tried again in the next step, because there was no space in the solver or in the surface pool. Those with a body
+    // that does not move are dropped last.
     u32 dropped_manifolds;
-    u32 awake_bodies; // adımın sonunda, kinematikler dahil
+    u32 awake_bodies; // at the end of the step, including kinematic ones
     u32 sleeping_bodies;
-    u32 joints; // uyanık cisimlerin
-    u32 moved_shapes; // büyütülmüş kutusundan çıkanlar
-    u32 pairs; // en az bir gövdesi uyanık
+    u32 joints; // of awake bodies
+    u32 moved_shapes; // those that left their enlarged box
+    u32 pairs; // at least one body is awake
     u32 new_pairs;
     u32 ended_pairs;
-    u32 dropped_pairs; // bu adımda yer olmadığı için kurulmayan ya da çıkarılan, sonraki adımlarda sırayla aranır
-    u32 manifolds; // temas noktası olan yüzeyler, bu adımda uyananlarınki hariç
+    // Not set up or taken out in this step because there was no space, searched in turn in the next steps.
+    u32 dropped_pairs;
+    u32 manifolds; // surfaces with contact points, excluding those of bodies that woke in this step
     u32 reused_manifolds;
     u32 points;
-    u32 swept_bodies; // hızlı olduğu için süpürülenler
-    u32 lifted_bodies; // merkezi bu adımda araziyi yukarıdan aşağı geçip geri alınanlar
+    u32 swept_bodies; // swept because they are fast
+    u32 lifted_bodies; // whose center crossed the terrain from above in this step and was put back
 };
 
 } // namespace wimble::physics

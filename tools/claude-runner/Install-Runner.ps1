@@ -1,9 +1,9 @@
 ﻿<#
 .SYNOPSIS
-  Çalıştırıcıyı, Windows oturumu açılınca arka planda başlayacak şekilde kurar. Fatih bir kez çalıştırır.
+  Installs the runner so that it starts in the background when Windows is logged on. Fatih runs it once.
 .DESCRIPTION
-  Anahtar Windows'un kullanıcı şifrelemesiyle (DPAPI) saklanır. Anahtarı değiştirmek için yeniden çalıştır.
-  Kaldırmak için -Remove: görevi ve kayıtlı anahtarı siler.
+  The key is stored with Windows' user encryption (DPAPI). Run it again to change the key.
+  To remove it, -Remove: deletes the task and the stored key.
 #>
 [CmdletBinding()]
 param([switch]$Remove)
@@ -19,7 +19,7 @@ $errorFile = Join-Path $queue 'background-error.txt'
 $existing = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
 if ($existing -and $existing.State -eq 'Running') {
     if ((Test-Path -LiteralPath $statusFile) -and ([IO.File]::ReadAllText($statusFile) | ConvertFrom-Json).state -eq 'running') {
-        throw 'Şu an bir iş çalışıyor. Bitince yeniden dene.'
+        throw 'A job is running right now. Try again when it is done.'
     }
     Stop-ScheduledTask -TaskName $taskName
     Start-Sleep -Seconds 2
@@ -28,17 +28,17 @@ if ($existing -and $existing.State -eq 'Running') {
 if ($Remove) {
     if ($existing) { Unregister-ScheduledTask -TaskName $taskName -Confirm:$false }
     if (Test-Path -LiteralPath $keyFile) { Remove-Item -LiteralPath $keyFile -Force -Confirm:$false }
-    Write-Host 'Kaldırıldı.'
+    Write-Host 'Removed.'
     return
 }
 
 if ([string]::IsNullOrWhiteSpace($env:ANTHROPIC_API_KEY)) {
-    $secure = Read-Host 'API anahtarı' -AsSecureString
+    $secure = Read-Host 'API key' -AsSecureString
 } else {
-    Write-Host 'Bu pencerede tanımlı olan anahtar kullanılıyor.'
+    Write-Host 'Using the key defined in this window.'
     $secure = ConvertTo-SecureString $env:ANTHROPIC_API_KEY.Trim() -AsPlainText -Force
 }
-if ($secure.Length -eq 0) { throw 'Anahtar boş.' }
+if ($secure.Length -eq 0) { throw 'The key is empty.' }
 [void][IO.Directory]::CreateDirectory((Split-Path $keyFile))
 [IO.File]::WriteAllText($keyFile, (ConvertFrom-SecureString $secure))
 
@@ -51,24 +51,24 @@ $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -Execution
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 $task = New-ScheduledTask -Action $action -Settings $settings -Principal $principal `
     -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $user) `
-    -Description 'WimbleEngine: .claude-runner\inbox klasöründeki işleri claude -p ile çalıştırır.'
+    -Description 'WimbleEngine: runs the jobs in the .claude-runner\inbox folder with claude -p.'
 
 $since = Get-Date
 try {
     Register-ScheduledTask -TaskName $taskName -InputObject $task -Force | Out-Null
 } catch [Microsoft.Management.Infrastructure.CimException] {
-    throw "Görev kaydedilemedi: $($_.Exception.Message) PowerShell'i yönetici olarak açıp yeniden dene."
+    throw "The task could not be registered: $($_.Exception.Message) Open PowerShell as administrator and try again."
 }
 Start-ScheduledTask -TaskName $taskName
-Write-Host 'Başlatılıyor...'
+Write-Host 'Starting...'
 while ((Get-Date) -lt $since.AddSeconds(45)) {
     Start-Sleep -Seconds 1
     if ((Test-Path -LiteralPath $errorFile) -and (Get-Item -LiteralPath $errorFile).LastWriteTime -ge $since) {
-        throw "Başlayamadı: $([IO.File]::ReadAllText($errorFile))"
+        throw "It could not start: $([IO.File]::ReadAllText($errorFile))"
     }
     if ((Test-Path -LiteralPath $statusFile) -and (Get-Item -LiteralPath $statusFile).LastWriteTime -ge $since) {
-        Write-Host 'Kuruldu ve çalışıyor. Bu pencereyi kapatabilirsin. Oturum açtığında kendiliğinden başlayacak.'
+        Write-Host 'Installed and running. You can close this window. It will start by itself when you log on.'
         return
     }
 }
-throw 'Görev 45 saniyede yanıt vermedi.'
+throw 'The task did not respond within 45 seconds.'

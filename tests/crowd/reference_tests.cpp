@@ -9,7 +9,8 @@ using namespace wimble;
 using test::ReferenceAgent;
 using test::ReferenceCrowd;
 
-// Beklenen değerler elle hesaplandı, sahne koduyla üretilmedi. Hız her adımda farkın 8/60'ı kadar değişir.
+// The expected values were computed by hand, not produced with the scene code. In each step the velocity changes by
+// 8/60 of the difference.
 #define REQUIRE_NEAR(actual, expected) REQUIRE_LT(std::fabs(static_cast<double>(actual) - (expected)), 1e-5)
 
 TEST_CASE(crowd_random_matches_the_contract) {
@@ -18,7 +19,7 @@ TEST_CASE(crowd_random_matches_the_contract) {
     REQUIRE_EQ(crowd::random_bits(999, 2), 0x8717D615u);
     REQUIRE_EQ(crowd::random_bits(99999, 3), 0x0CCAB32Fu);
     REQUIRE_EQ(crowd::random_bits(99999, 40), 0x83F25B25u);
-    // Üst 24 bit, 2^24'e bölünmüş.
+    // The upper 24 bits, divided by 2^24.
     REQUIRE_EQ(crowd::random_unit(1, 0), static_cast<f32>(0x229DE0) / 16777216.0f);
 }
 
@@ -37,7 +38,7 @@ TEST_CASE(crowd_reference_starts_from_the_contract_channels) {
 }
 
 TEST_CASE(crowd_reference_pushes_two_agents_apart) {
-    // Aralarında 1 m var ve komşu hücrelerdeler: her biri 1 * (1 - 1/2) * 4 = 2 m/s itilir.
+    // They are 1 m apart and in neighboring cells: each is pushed by 1 * (1 - 1/2) * 4 = 2 m/s.
     ReferenceCrowd scene(2);
     scene.side = 10.0f;
     scene.agents[0] = {.x = 3.5f, .z = 5.0f, .goal_x = 3.5f, .goal_z = 9.0f, .pref_speed = 1.0f};
@@ -55,7 +56,7 @@ TEST_CASE(crowd_reference_pushes_two_agents_apart) {
         REQUIRE_NEAR(left.matrix[i], matrix[i]);
     }
 
-    // Komşunun güncellenmiş konumu okunsaydı itme 2'den küçük çıkardı.
+    // If the updated position of the neighbor were read, the push would be smaller than 2.
     const ReferenceAgent& right = scene.agents[1];
     REQUIRE_NEAR(right.velocity_x, 0.2666667);
     REQUIRE_NEAR(right.velocity_z, 0.2);
@@ -90,13 +91,13 @@ TEST_CASE(crowd_reference_stops_at_the_walls) {
     const ReferenceAgent& agent = scene.agents[0];
     REQUIRE_EQ(agent.x, 0.0f);
     REQUIRE_EQ(agent.z, 10.0f);
-    // Duvar yalnızca konumu keser: -1 + (-0.7071068 + 1) * 8/60.
+    // The wall only cuts the position: -1 + (-0.7071068 + 1) * 8/60.
     REQUIRE_NEAR(agent.velocity_x, -0.9609476);
     REQUIRE_NEAR(agent.velocity_z, 0.9609476);
 }
 
 TEST_CASE(crowd_reference_limits_the_speed) {
-    // Hız ve istenen yön aynı doğrultuda: 5 m/s yaklaşık 4,47'ye iner, sonra 2,5'e kısaltılır.
+    // The velocity and the desired direction are aligned: 5 m/s drops to about 4.47, then it is shortened to 2.5.
     ReferenceCrowd scene(1);
     scene.side = 100.0f;
     scene.agents[0] = {.x = 5.0f,
@@ -129,7 +130,7 @@ TEST_CASE(crowd_reference_picks_a_new_goal_on_arrival) {
 }
 
 TEST_CASE(crowd_reference_counts_one_goal_per_step) {
-    // Alan 1 m'den küçük, her yeni hedefe de hemen varılır.
+    // The area is smaller than 1 m, each new goal is reached at once too.
     ReferenceCrowd scene(1);
     scene.side = 0.5f;
     scene.agents[0] = {.x = 0.25f, .z = 0.25f, .goal_x = 0.25f, .goal_z = 0.25f, .pref_speed = 1.0f};
@@ -158,21 +159,21 @@ TEST_CASE(crowd_reference_keeps_the_rotation_without_speed) {
     }
 }
 
-// Sınırların iki yanı: hedef yarıçapı, etkileşim yarıçapı ve dönme eşiği. Birbirini etkilememesi gereken ajanların
-// arası 2 m'den fazladır.
+// Both sides of the limits: goal radius, interaction radius and turning threshold. Agents that must not affect each
+// other are more than 2 m apart.
 TEST_CASE(crowd_reference_follows_the_limits_of_the_contract) {
     ReferenceCrowd scene(6);
     scene.side = 100.0f;
-    // Hedefine 1/60 m yürür: 1,005 -> 0,98833 m, yalnızca yeni konumuyla varmış olur.
+    // It walks 1/60 m toward its goal: 1.005 -> 0.98833 m, it counts as arrived only with its new position.
     scene.agents[0] = {
         .x = 5.0f, .z = 5.0f, .velocity_x = 1.0f, .goal_x = 6.005f, .goal_z = 5.0f, .pref_speed = 1.0f};
-    // 1,02 -> 1,00333 m: henüz varmadı.
+    // 1.02 -> 1.00333 m: it has not arrived yet.
     scene.agents[1] = {
         .x = 15.0f, .z = 5.0f, .velocity_x = 1.0f, .goal_x = 16.02f, .goal_z = 5.0f, .pref_speed = 1.0f};
-    // Aralarında 1,9 m var: 1 * (1 - 0,95) * 4 = 0,2 m/s, bu adımda 8/60'ı.
+    // They are 1.9 m apart: 1 * (1 - 0.95) * 4 = 0.2 m/s, 8/60 of it in this step.
     scene.agents[2] = {.x = 25.0f, .z = 5.0f, .goal_x = 25.0f, .goal_z = 5.0f, .pref_speed = 1.0f};
     scene.agents[3] = {.x = 26.9f, .z = 5.0f, .goal_x = 26.9f, .goal_z = 5.0f, .pref_speed = 1.0f};
-    // Hedeflerinin üstünde, hız 13/15'ine iner: 1,3e-6 ajanı döndürür, 0,87e-6 döndürmez.
+    // They are on their goals, the velocity drops to 13/15: 1.3e-6 turns the agent, 0.87e-6 does not.
     scene.agents[4] = {
         .x = 35.0f, .z = 5.0f, .velocity_x = 1.5e-6f, .goal_x = 35.0f, .goal_z = 5.0f, .pref_speed = 1.0f};
     scene.agents[5] = {
@@ -187,7 +188,8 @@ TEST_CASE(crowd_reference_follows_the_limits_of_the_contract) {
     REQUIRE_EQ(scene.agents[5].matrix[0], 1.0f);
 }
 
-// Her z satırında bir komşu. Değer proje dışında hesaplandı, satırlar ters sırayla toplansa 0xBE5E78C4 çıkardı.
+// One neighbor in each z row. The value was computed outside the project, adding the rows in reverse order would give
+// 0xBE5E78C4.
 TEST_CASE(crowd_reference_adds_the_rows_in_order) {
     ReferenceCrowd scene(4);
     scene.side = 100.0f;

@@ -7,10 +7,10 @@
 
 namespace wimble::test {
 
-// body heap'e dokunmamalı ve true dönmeli.
+// body must not touch the heap and must return true.
 template <class Body>
 void require_no_heap(const Body& body) {
-    // Sayacın çalıştığı önce bilerek yapılan bir ayırmayla doğrulanır.
+    // That the counter works is first confirmed with a deliberate allocation.
     const u64 probe = heap_new_count();
     ::operator delete(::operator new(16));
     REQUIRE_EQ(heap_new_count() - probe, 1);

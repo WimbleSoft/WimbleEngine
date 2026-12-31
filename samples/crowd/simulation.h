@@ -10,35 +10,36 @@
 
 namespace wimble::crowd {
 
-// docs/asama-1.md içindeki kalabalık sahnesi. Sonuç, kaç worker olursa olsun bit bit aynıdır.
+// The crowd scene in docs/stage-1.md. The result is the same bit for bit whatever the number of workers.
 class Simulation {
 public:
     static constexpr u32 system_count = 3;
     static constexpr const char* system_names[system_count] = {"grid", "steer", "move"};
-    // Bu sayıya kadar 2 * N, float32'de yuvarlanmaz.
+    // Up to this number 2 * N is not rounded in float32.
     static constexpr u32 max_agents = 1u << 23;
 
-    // Ajan sayısına bağlı her şey spawn'da kurulur: karşılaştırma, bellek tabanını ikisinin arasında okur.
-    // jobs bundan uzun yaşamalı.
+    // Everything that depends on the agent count is set up in spawn: the benchmark reads the memory baseline between
+    // the two.
+    // jobs must outlive this.
     void init(JobSystem& jobs);
-    // Bir kez.
+    // Once.
     void spawn(u32 agent_count);
 
-    // jobs'un bir worker'ından.
+    // From a worker of jobs.
     void step();
 
-    // Alanın kenarı, metre. spawn'dan sonra.
+    // The side of the area, meters. After spawn.
     [[nodiscard]] f32 side() const { return side_; }
 
-    // Son adımın süreleri, system < system_count.
+    // The times of the last step, system < system_count.
     [[nodiscard]] SystemTimes system_times(u32 system) const;
 
-    // Konum, hız, hedef ve hedef sayacının bitleri, ajan numarası sırasıyla.
+    // The bits of the position, velocity, goal and goal counter, in agent number order.
     [[nodiscard]] u64 digest();
-    // StateRecord dizisi, ajan numarası sırasıyla. Dosya yazılamazsa false.
+    // An array of StateRecord, in agent number order. False if the file cannot be written.
     [[nodiscard]] bool write_state(const char* path);
 
-    // Adımların arasında. Ajan eklenip silinemez.
+    // Between steps. Agents cannot be added or removed.
     [[nodiscard]] World& world() { return world_; }
 
 private:
