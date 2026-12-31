@@ -32,7 +32,7 @@ A production-level 3D game engine written from scratch. This file is the summary
 - The target is at least 60 fps in large-scale games (27 December).
 - It will be ready for the next console generation and for ARM processors (27 December).
 - Game data lives in the ECS in 16 KB blocks. On top of it there will be an actor layer for single objects such as the player, a boss or a door (27 December).
-- The repository is https://github.com/WimbleSoft/WimbleEngine (31 December). It is public, so nothing private or under a confidentiality agreement goes in. The old local Gitea copy is the `gitea` remote.
+- The repository is https://github.com/WimbleSoft/WimbleEngine (31 December). It is public, so nothing private or under a confidentiality agreement goes in. License: educational and academic use only, `LICENSE.md`. Do not add third-party code whose license conflicts with it. The old local Gitea copy is the `gitea` remote.
 - Code, builds, tests and runs are done on Fatih's Windows machine. Do not use a cloud session.
 - The monthly 200 $ API credit that comes with the Ultra subscription will be used in this project.
 - Everything in the repository is in English: file names, documents, comments, messages and commit messages (31 December).
