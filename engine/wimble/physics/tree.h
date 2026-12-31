@@ -249,6 +249,14 @@ public:
     void add_build_stages(StageRunner& runner, const Aabb* boxes, u64* keys, u64* scratch);
     // Kutusu değişen numara. Her thread'den, yenileme aşamalarından önce.
     void mark_changed(u32 id) { changed_[0].set_once(slots_[id] / 8); }
+    // Adımların arasında, tek thread'den: kutusu büyüyen numara. Şekil yerinde durduğu için sorgular eski düğümlerle de
+    // doğrudur ve ağaç eskimiş sayılmaz, yeni kutu sonraki adımın yenilemesiyle girer.
+    void mark_grown(u32 id) {
+        mark_changed(id);
+        ++wear_;
+        has_grown_ = true;
+    }
+    [[nodiscard]] bool needs_update() const { return is_stale_ || has_grown_; }
     // Yalnızca işaretlenenlerin, eklenenlerin ve çıkanların dalları.
     void add_refit_stages(StageRunner& runner, const Aabb* boxes);
 
@@ -339,6 +347,7 @@ private:
     u32 peak_count_ = 0; // son kurulumdan ya da yenilemeden beri en çok, işaretler buna kadar uzanır
     u32 wear_ = 0; // son kurulumdan beri
     bool is_stale_ = false;
+    bool has_grown_ = false;
     u32 level_count_ = 0;
     u32 level_first_[max_levels] = {}; // 0. düzey yapraklar; üst sınıra göre, ağaç büyüyünce düğümler taşınmaz
     u32 level_size_[max_levels] = {};

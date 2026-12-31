@@ -231,20 +231,22 @@ void World::apply_requests() {
     }
 }
 
-// Uyandırmadan sonra, çözücüden önce, tek çekirdekte: kimin bu adımda hareket edeceği ancak o zaman bellidir. Askıda
-// kalan ya da uyanmaya yer bulamayan kuvveti saklasaydı adımlar boyunca biriktirir, bırakılınca fırlardı.
+// İstenen uyandırmadan sonra, çift aramadan önce, tek çekirdekte: kimin bu adımda hareket edeceği o zaman bellidir ve
+// temasın tahmini kuvveti de görür. Askıda kalan ya da uyanmaya yer bulamayan kuvveti saklasaydı adımlar boyunca
+// biriktirir, bırakılınca fırlardı.
 void World::apply_forces() {
     for (u32 i = 0; i < request_parts_; ++i) {
         requests_.for_each(i, [this](const RequestSlot& request) {
             const u32 index = request.body.index;
             if (request.kind != RequestKind::force || !is_valid(request.body) || !is_dynamic(index) ||
-                solver_index_[index] == 0 || (desc_.has_tiles && must_suspend(solver_index_[index] - 1))) {
+                solver_index_[index] == 0 || (desc_.has_tiles && !has_ground(index))) {
                 return;
             }
             Vec3 value;
             std::memcpy(&value, request.value, sizeof(value));
             BodyRecord& record = records_[current_][index];
             record.velocity = record.velocity + value * (bodies_[index].inverse_mass * step_dt);
+            cover_motion(index);
         });
     }
     requests_.release();

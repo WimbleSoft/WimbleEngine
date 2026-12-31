@@ -178,6 +178,9 @@ enable_testing()
 add_test(NAME wimble_tests COMMAND wimble_tests)
 # "gpu validation:" device_base.cpp'deki onek: aygit kapanirken gelen mesaji programin kendisi denetleyemez.
 set_tests_properties(wimble_tests PROPERTIES TIMEOUT 900 FAIL_REGULAR_EXPRESSION "\\[FAIL\\];gpu validation:")
+# Chaos karsilastirmasinin ayar secimi ve ozeti, Unreal gerekmez.
+add_test(NAME wimble_unreal_report COMMAND powershell -NoProfile -ExecutionPolicy Bypass
+    -File "${CMAKE_CURRENT_SOURCE_DIR}/bench/unreal/Test-PhysicsReport.ps1")
 
 if(WIMBLE_VIEWER_SOURCES)
     set(WIMBLE_VIEWER_TEST "${CMAKE_COMMAND}" "-DVIEWER=$<TARGET_FILE:wimble_viewer>")

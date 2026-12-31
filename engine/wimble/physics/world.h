@@ -166,6 +166,7 @@ private:
         u32 swept_bodies;
         u32 lifted_bodies;
         u32 lively_bodies;
+        u32 suspended_bodies;
     };
 
     static constexpr u32 event_candidates = 8192;
@@ -219,6 +220,7 @@ private:
     }
 
     // Aralıkları worker'lara dağıtılan aşamalar.
+    void find_suspended(u32 begin, u32 end, u32 worker); // uyanıklar listesindeki yerler
     void find_pairs(u32 begin, u32 end, u32 worker);
     void fill_new_pairs(u32 begin, u32 end, u32 worker);
     void collide_pairs(u32 begin, u32 end, u32 worker); // sekizer çiftlik öbekler
@@ -238,6 +240,7 @@ private:
     void fill_impacts(u32 begin, u32 end, u32);
     void fill_frictions(u32 begin, u32 end, u32);
     // Tek parçalı aşamalar. Sonrakilerin boyu bunların sonucuna bağlıdır, listeye onları kendileri ekler.
+    void start_search(u32, u32, u32);
     void update_pairs(u32, u32, u32);
     void number_new_pairs(u32, u32, u32);
     void place_new_surfaces(u32, u32, u32);
@@ -261,13 +264,18 @@ private:
     void apply_request(const RequestSlot& request);
     void apply_forces();
     void move_body(u32 index, const DVec3& position, const Quat& rotation);
+    void cover_motion(u32 body);
 
     void apply_tile_changes();
     [[nodiscard]] bool has_tile(i32 x, i32 z) const;
     [[nodiscard]] bool has_ground(u32 body) const;
     [[nodiscard]] bool is_on_new_tile(u32 body) const;
-    [[nodiscard]] bool must_suspend(u32 place) const; // uyanıklar listesindeki yer, hareketli gövdenin
-    void suspend_bodies(u32 begin, u32 end); // uyanıklar listesindeki yerler
+    void hold_suspended(u32 begin, u32 end); // uyanıklar listesindeki yerler
+    // Hareketli ama bu adımda yerinde duran gövde: askıda ya da uyuyor.
+    [[nodiscard]] bool is_held(u32 body) const {
+        return is_dynamic(body) && (solver_index_[body] == 0 || bodies_[body].suspended);
+    }
+    [[nodiscard]] const BodyRecord& contact_record(u32 body, BodyRecord& copy) const;
     [[nodiscard]] Aabb box_in_tile(const Aabb& box, u32 slot) const;
     template <class F>
     void query_tiles(const Aabb& box, const F& visit) const;
@@ -392,7 +400,9 @@ private:
     u32* sleepers_ = nullptr; // son uyuyanlar
     u32 sleeper_count_ = 0;
     u32 settle_steps_ = 0; // sleepers_ kaç adım daha yazılacak
-    u32 first_woken_ = 0; // bu adımda uyananların awake_bodies_ içindeki ilk yeri
+    bool search_started_ = false; // bu adımın çift araması. Uyandırma ondan önce de sonra da olabilir
+    bool any_held_ = false; // bu adımda, kayıttaki hızıyla gitmeyecek gövde olabilir
+    u32 first_woken_ = 0; // son uyandırılanların awake_bodies_ içindeki ilk yeri
     u32 first_woken_pair_ = 0; // çiftlerininki, ContactSet::live_pairs içinde
 
     ContactSet contacts_;
@@ -428,7 +438,7 @@ private:
     u64* users_ = nullptr; // gövde başına, karoda 0
     RequestQueue requests_;
     u32 request_parts_ = 0; // bu adımın aldığı parçalar
-    bool has_forces_ = false; // parçalar apply_forces'a kadar bırakılmaz
+    bool has_forces_ = false; // parçalar, uyandırmadan sonraki apply_forces'a kadar bırakılmaz
     AtomicBits placed_; // bu adımın başında taşınan gövdeler
     bool has_placed_ = false;
 

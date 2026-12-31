@@ -50,7 +50,8 @@ struct FPhysicsOptions
 	int32 Rounds = 5;
 	int32 Pace = 0;
 	float FrictionSpeed = 0.01f; // rad/s, eklem sürtünmesi bu hızda en büyük torkuna ulaşır. 0: sürtünme yok
-	bool bCcd = false;
+	int32 Ccd = 0; // 1: body_no_sweep olmayan hareketli gövdelerde, 2: hepsinde
+	bool bMacd = false; // çarpışma araması gövdenin adımdaki hareketini de görür
 };
 
 struct FSceneTables
@@ -498,7 +499,8 @@ private:
 			Handle.SetV(ToCentimeters(Body.velocity));
 			Handle.SetW(ToAngular(Body.angular_velocity));
 			Handle.SetSleepType(Chaos::ESleepType::NeverSleep);
-			Handle.SetCCDEnabled(Options.bCcd && (Body.flags & Format::body_no_sweep) == 0);
+			Handle.SetCCDEnabled(Options.Ccd == 2 || (Options.Ccd == 1 && (Body.flags & Format::body_no_sweep) == 0));
+			Handle.SetMACDEnabled(Options.bMacd);
 		}
 
 		const auto& Shapes = Handle.ShapesArray();
@@ -696,8 +698,8 @@ bool WriteRecord(const FSceneTables& Scene, const FPhysicsOptions& Options, int3
 	Header.content_id = Scene.Header.content_id;
 	FCStringAnsi::Snprintf(Header.engine, sizeof(Header.engine), "chaos");
 	// Kısa adlar: alan 64 bayt.
-	FCStringAnsi::Snprintf(Header.settings, sizeof(Header.settings), "it=%d vel=%d proj=%d part=%d ccd=%d friction_speed=%g",
-		Options.Iterations, Options.Velocity, Options.Projection, Options.Partition, Options.bCcd ? 1 : 0,
+	FCStringAnsi::Snprintf(Header.settings, sizeof(Header.settings), "it=%d vel=%d proj=%d part=%d ccd=%d macd=%d fric_speed=%g",
+		Options.Iterations, Options.Velocity, Options.Projection, Options.Partition, Options.Ccd, Options.bMacd ? 1 : 0,
 		static_cast<double>(Options.FrictionSpeed));
 	Header.body_count = Scene.Header.body_count;
 	Header.step_count = Scene.Header.step_count;
@@ -797,8 +799,9 @@ int32 RunPhysicsBench(int32 Threads)
 	FParse::Value(Line, TEXT("-rounds="), Options.Rounds);
 	FParse::Value(Line, TEXT("-pace="), Options.Pace);
 	FParse::Value(Line, TEXT("-friction_speed="), Options.FrictionSpeed);
-	Options.bCcd = FParse::Param(Line, TEXT("ccd"));
-	if (Options.Scene.IsEmpty() || Options.Out.IsEmpty() || Options.Iterations < 1 || Options.Velocity < 0 ||
+	FParse::Value(Line, TEXT("-ccd="), Options.Ccd);
+	Options.bMacd = FParse::Param(Line, TEXT("macd"));
+	if (Options.Ccd < 0 || Options.Ccd > 2 || Options.Scene.IsEmpty() || Options.Out.IsEmpty() || Options.Iterations < 1 || Options.Velocity < 0 ||
 		Options.Projection < 0 || Options.Partition < 0 || Options.Partition > 2 || Options.Rounds < 1 ||
 		(Options.Pace != 0 && Options.Pace != 60) || !(Options.FrictionSpeed >= 0))
 	{

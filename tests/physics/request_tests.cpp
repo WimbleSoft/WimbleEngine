@@ -49,6 +49,80 @@ TEST_CASE(requests_change_bodies) {
     REQUIRE_LT(std::abs(world.state(pushed).velocity.x - 1.0f), 1e-4f);
 }
 
+// 40 cm'lik durgun küp, 30 cm ötesindeki eşine doğru birden 30 m/s alır. Çiftleri o adımda bulunmazsa 20 cm içine girer.
+TEST_CASE(sudden_speed_meets_the_neighbour_in_the_same_step) {
+    enum class Push { velocity, velocity_request, impulse, force, move };
+    const Hull box = make_box({0.2f, 0.2f, 0.2f}); // 64 kg
+    constexpr Vec3 fast{30.0f, 0.0f, 0.0f};
+    test::JobScope jobs(JobSystemDesc{.worker_count = 2});
+    for (const bool asleep : {false, true}) {
+        for (const Push push : {Push::velocity, Push::velocity_request, Push::impulse, Push::force, Push::move}) {
+            World world;
+            WorldDesc desc = weightless_world();
+            desc.allow_sleep = asleep;
+            world.init(desc);
+            const DVec3 start{push == Push::move ? -5.0 : 0.0, 0.0, 0.0};
+            const BodyId quick = test::add_body(world, box, BodyType::dynamic, start);
+            const BodyId target = test::add_body(world, box, BodyType::dynamic, {0.7, 0.0, 0.0});
+            if (asleep) {
+                samples::physics::run_until_asleep(world, *jobs, 200);
+                REQUIRE_EQ(world.awake_count(), 0u);
+            } else {
+                world.step(*jobs);
+            }
+            if (push == Push::velocity) {
+                world.set_velocity(quick, fast, {});
+            } else {
+                RequestWriter writer = world.requests(0, 0);
+                if (push == Push::velocity_request) {
+                    writer.set_velocity(quick, fast, {});
+                } else if (push == Push::impulse) {
+                    writer.impulse_at(quick, fast * 64.0f, {});
+                } else if (push == Push::force) {
+                    writer.force(quick, fast * (64.0f * 60.0f));
+                } else {
+                    writer.move(quick, {}, test::no_rotation);
+                    writer.set_velocity(quick, fast, {});
+                }
+            }
+            world.step(*jobs);
+            const f64 gap = world.state(target).position.x - world.state(quick).position.x - 0.4;
+            REQUIRE_GT(gap, -0.005);
+            REQUIRE_LT(gap, 0.1);
+            REQUIRE_GT(world.state(target).velocity.x, 1.0f);
+        }
+    }
+}
+
+TEST_CASE(requests_to_sleepers_same_any_workers) {
+    constexpr u32 bodies = 20;
+    u64 expected = 0;
+    for (const u32 worker_count : {1u, 2u, 7u, 32u}) {
+        test::JobScope jobs(JobSystemDesc{.worker_count = worker_count});
+        World world;
+        WorldDesc desc = test::small_world();
+        desc.allow_sleep = true;
+        world.init(desc);
+        samples::physics::build_pyramids(world, 2, 4);
+        samples::physics::run_until_asleep(world, *jobs, 300);
+        REQUIRE_EQ(world.awake_count(), 0u);
+        for (u32 i = 0; i < bodies; i += 3) {
+            const f32 push = static_cast<f32>(i % 5) - 2.0f;
+            RequestWriter writer = world.requests(0, i);
+            writer.set_velocity({1 + i, 1}, {push * 10.0f, 5.0f, 0.0f}, {});
+            writer.force({1 + (i * 7) % bodies, 1}, {0.0f, 0.0f, push * 100000.0f});
+        }
+        u64 hash = 0;
+        for (u32 i = 0; i < 30; ++i) {
+            world.step(*jobs);
+            hash = (hash ^ world.state_hash()) * 0x100000001B3;
+        }
+        expected = worker_count == 1 ? hash : expected;
+        REQUIRE_EQ(hash, expected);
+        test::progress();
+    }
+}
+
 TEST_CASE(request_keys_decide_the_order) {
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});

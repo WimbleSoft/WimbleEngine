@@ -270,6 +270,36 @@ TEST_CASE(suspended_body_is_still_in_events) {
     }
 }
 
+// Askıdaki gövde saklı hızıyla adımda 50 cm giderdi ama gitmez: 40 cm ötesindeki uyuyana dokunmuş sayılmamalı.
+TEST_CASE(suspended_body_lets_its_neighbour_sleep) {
+    CookArena scope;
+    const Tile* flat = cook_flat(scope.arena);
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 2});
+    WorldDesc desc = tile_world();
+    desc.allow_sleep = true;
+    World world;
+    world.init(desc);
+    REQUIRE(world.set_tile(0, 0, flat));
+    const BodyId sleeper = test::add_body(world, box, BodyType::dynamic, {1.1, 0.5, 20.0});
+    samples::physics::run_until_asleep(world, *jobs, 200);
+    REQUIRE(!world.is_awake(sleeper));
+    const BodyId held = test::add_body(world, box, BodyType::dynamic, {-0.3, 0.6, 20.0}, test::no_rotation,
+                                       {30.0f, 0.0f, 0.0f});
+    for (u32 i = 0; i < 200; ++i) {
+        world.step(*jobs);
+        REQUIRE(!world.is_awake(sleeper));
+    }
+    REQUIRE(world.is_awake(held));
+    REQUIRE_EQ(world.state(held).velocity.x, 30.0f);
+    REQUIRE_EQ(world.state(held).position.x, -0.3);
+
+    // Karosu gelince hızıyla gider ve uyuyanı uyandırır.
+    REQUIRE(world.set_tile(-1, 0, flat));
+    run(world, *jobs, 2);
+    REQUIRE(world.is_awake(sleeper));
+}
+
 // Değişen karo yalnızca kendi üstündekileri uyandırır.
 TEST_CASE(tile_swap_keeps_far_bodies) {
     CookArena scope;

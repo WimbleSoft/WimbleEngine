@@ -328,6 +328,26 @@ TEST_CASE(grazing_box_is_not_hit_head_on) {
     REQUIRE_GT(world.state(quick).velocity.x, 29.0f);
 }
 
+TEST_CASE(box_landing_from_the_side_does_not_turn) {
+    // Kutu platformun kenarının 3 cm dışından gelir ve üstüne 36 cm içeride iner. Düzlemine şimdiden 15 mm'dir: kuvvet
+    // iki noktanın ortasından, yani kutunun 18 cm yanından uygulansa onu döndürürdü.
+    const Hull platform = make_box({5.0f, 0.5f, 5.0f});
+    const Hull box = make_box({0.1f, 0.1f, 0.1f});
+    constexpr u8 smooth = 1;
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    World world;
+    world.init(weightless());
+    world.set_material(smooth, {.friction = 0.0f});
+    add_with_material(world, platform, BodyType::fixed, {0.0, -0.5, 0.0}, test::no_rotation, smooth);
+    const BodyId quick = add_with_material(world, box, BodyType::dynamic, {-5.13, 0.115, 0.0}, test::no_rotation, smooth,
+                                           1000.0f, {36.0f, -1.62f, 0.0f});
+    world.step(*jobs);
+    REQUIRE_EQ(world.stats().manifolds, 1u);
+    REQUIRE_LT(length(world.state(quick).angular_velocity), 0.5f);
+    REQUIRE_LT(std::abs(world.state(quick).velocity.y), 0.2f);
+    REQUIRE_GT(world.state(quick).velocity.x, 35.0f);
+}
+
 TEST_CASE(momentum) {
     // Boşlukta birbirine giren 200 cisim: iç kuvvetler toplam momentumu değiştirmez.
     constexpr u32 count = 200;

@@ -75,6 +75,24 @@ Pose pose_after(const BodyRecord& a, const BodyRecord& b, f32 seconds) {
     return {to_a * integrate(b.rotation, b.angular_velocity, seconds), rotate(to_a, offset)};
 }
 
+// Uzaklaşan ya da birbirinin yanından geçen hızlı çift, şimdi ayıran eksende adımın sonunda da ayrıksa iç içe olamaz:
+// son duruşu denemek gerekmez. Eksen dünyada sabit tutulur, dönüşün payı en uzak noktalarınkidir.
+bool stays_apart(const Shape& shape_a, const Shape& shape_b, const BodyRecord& a, const BodyRecord& b, f32 gap,
+                 const SatCache& cache) {
+    if (shape_a.type != ShapeType::hull || shape_b.type != ShapeType::hull) {
+        return false;
+    }
+    const Quat turn_a = a.rotation * shape_a.rotation;
+    const Quat turn = conjugate(turn_a) * (b.rotation * shape_b.rotation);
+    const Vec3 axis = separating_axis(*shape_a.hull, *shape_b.hull, turn, cache);
+    if (dot(axis, axis) == 0.0f) {
+        return false;
+    }
+    const f32 along = dot(rotate(turn_a, axis), b.velocity - a.velocity);
+    const f32 turning = length(a.angular_velocity) * shape_a.radius + length(b.angular_velocity) * shape_b.radius;
+    return gap + (along - turning) * step_dt >= 0.0f;
+}
+
 // Ayrık çift adımın sonunda unpredicted_depth'ten derinde olacaksa teması, değmeye predicted_gap kala olan duruşta bulur
 // ve found_at'i oraya getirir. Yoksa noktasız döner. gap, şimdiki uzaklık.
 HullContact predict_contact(const Shape& shape_a, const Shape& shape_b, const BodyRecord& a, const BodyRecord& b,
@@ -669,7 +687,8 @@ bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a,
     // kadar santimetrelerce iç içe girerdi; alt adımlar bunu görmez.
     Pose found_at = pose;
     bool predicted = false;
-    if (contact.point_count == 0 && is_quick && separation < distance - tuning::unpredicted_depth) {
+    if (contact.point_count == 0 && is_quick && separation < distance - tuning::unpredicted_depth &&
+        !stays_apart(shape_a, shape_b, a, b, separation, pair.cache)) {
         contact = predict_contact(shape_a, shape_b, a, b, separation, reach, found_at, pair.cache);
         predicted = contact.point_count != 0;
     }

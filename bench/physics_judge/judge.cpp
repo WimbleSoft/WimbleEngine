@@ -158,7 +158,7 @@ bool Judge::prepare(std::string& error) {
                 std::to_string(scene_.header.step_count);
         return false;
     }
-    if (!(scene_.header.step_seconds > 0.0) || step_count() <= settled_steps()) {
+    if (!(scene_.header.step_seconds > 0.0) || step_count() < 2 || step_count() <= settled_steps()) {
         error = "scene is too short to settle";
         return false;
     }
@@ -295,8 +295,8 @@ bool Judge::is_finite() const {
 
 void Judge::measure_times(Judgement& result) const {
     std::vector<double> times;
-    for (const uint64_t ns : record_.step_ns) {
-        times.push_back(static_cast<double>(ns) * 1e-6);
+    for (size_t step = 1; step < record_.step_ns.size(); ++step) {
+        times.push_back(static_cast<double>(record_.step_ns[step]) * 1e-6);
     }
     std::sort(times.begin(), times.end(), std::greater<double>());
     result.mean_ms = std::accumulate(times.begin(), times.end(), 0.0) / static_cast<double>(times.size());

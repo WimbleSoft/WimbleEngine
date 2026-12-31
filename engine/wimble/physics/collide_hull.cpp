@@ -609,6 +609,19 @@ HullSeparation find_separation(const Hull& a, const Hull& b, const Quat& rotatio
     return find_separation_with(a, b, mat3_from_quat(rotation), position, margin);
 }
 
+Vec3 separating_axis(const Hull& a, const Hull& b, const Quat& rotation, const SatCache& cache) {
+    switch (cache.axis) {
+    case SatAxis::face_a:
+        return get_lane(a.normals, cache.a);
+    case SatAxis::face_b:
+        return -rotate(rotation, get_lane(b.normals, cache.b));
+    case SatAxis::edge:
+        return edge_axis(a, cache.a, rotate(rotation, get_lane(b.edge_directions, cache.b)));
+    default:
+        return {};
+    }
+}
+
 HullContact collide_hulls(const Hull& a, const Hull& b, const Quat& rotation, const Vec3& position, SatCache& cache,
                           f32 reach) {
     HullContact contact{};

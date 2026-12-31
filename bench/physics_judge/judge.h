@@ -38,6 +38,7 @@ struct DeepPair {
 };
 
 struct Judgement {
+    // İlk adım üçüne de girmez: Chaos gövdeleri çözücüye o adımda aktarır, wimble ise ölçümden önce kurar.
     double mean_ms = 0.0;
     double slowest_1_percent_ms = 0.0;
     double worst_ms = 0.0;

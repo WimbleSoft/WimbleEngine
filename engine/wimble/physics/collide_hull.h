@@ -64,6 +64,9 @@ struct HullContact {
 [[nodiscard]] HullContact collide_hulls(const Hull& a, const Hull& b, const Quat& rotation, const Vec3& position,
                                         SatCache& cache, f32 reach = contact_margin);
 
+// collide_hulls'un ayrık bulduğu çiftin ekseni, A'dan B'ye bakan birim vektör. cache ayrık bir eksen tutmuyorsa sıfır.
+[[nodiscard]] Vec3 separating_axis(const Hull& a, const Hull& b, const Quat& rotation, const SatCache& cache);
+
 // Bir gövdeyi bir modelin üçgenleriyle sırayla dener. Üçgen A'dır.
 class TriangleHullCollider {
 public:

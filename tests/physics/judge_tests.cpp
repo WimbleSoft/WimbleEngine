@@ -148,7 +148,7 @@ TEST_CASE(judge_finds_known_errors) {
     REQUIRE_EQ(*clean.drift, 0.0);
     REQUIRE_EQ(clean.joint_gap->most, 0.0);
     REQUIRE_EQ(*clean.median_speed, 0.0);
-    require_near(clean.mean_ms, 0.1205, 1e-9);
+    require_near(clean.mean_ms, 0.121, 1e-9); // 2. adımdan 240.'ya
     require_near(clean.slowest_1_percent_ms, 0.239, 1e-9);
     require_near(clean.worst_ms, 0.240, 1e-9);
 
@@ -183,6 +183,19 @@ TEST_CASE(judge_finds_known_errors) {
     REQUIRE_LE(opened.penetration.most, physics_judge::max_penetration_p99);
     REQUIRE_EQ(*opened.drift, 0.0);
     REQUIRE_LE(*opened.median_speed, physics_judge::max_median_speed);
+}
+
+TEST_CASE(judge_leaves_out_the_first_step_time) {
+    const SceneData scene = resting_scene();
+    RecordData record = make_record(scene, still);
+    for (u64& ns : record.step_ns) {
+        ns = 1'000'000;
+    }
+    record.step_ns[0] = 100'000'000;
+    const Judgement result = judge(scene, record);
+    require_near(result.mean_ms, 1.0, 1e-9);
+    require_near(result.slowest_1_percent_ms, 1.0, 1e-9);
+    require_near(result.worst_ms, 1.0, 1e-9);
 }
 
 TEST_CASE(judge_lists_the_deepest_pairs) {

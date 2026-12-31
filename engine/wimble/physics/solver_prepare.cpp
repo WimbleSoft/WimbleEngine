@@ -263,8 +263,12 @@ void prepare_contacts(const ContactSources& sources, const ContactSet& contacts,
             point.separation = dot(normal, between);
             // Yüzey yeniden kullanıldıkça iki nokta birbirinden kayar. Kuvvet iki gövdeye aynı dünya noktasından,
             // ikisinin ortasından uygulanmazsa açısal momentum doğardı. Önceden kurulan temasın noktaları ise değecekleri
-            // anda birleşir: her gövdede kendi noktası doğrudur.
-            const auto touches = mask_and(used, less_equal(point.separation, splat<W>(contact_margin)));
+            // anda birleşir: her gövdede kendi noktası doğrudur. Yandan gelen cismin noktası düzleme şimdiden yakın
+            // olabilir, onu yüzey boyunca uzaklığı ele verir: yeniden kullanılan yüzey bu kadar kaymaz.
+            const W slip_square = fnma(point.separation, point.separation, dot(between, between));
+            const auto touches =
+                mask_and(used, mask_and(less_equal(point.separation, splat<W>(contact_margin)),
+                                        less_equal(slip_square, splat<W>(4.0f * contact_margin * contact_margin))));
             const Vec3W<W> half_way = keep<W>(touches, between * half);
             r_a[k] = on_a + half_way;
             r_b[k] = on_b - half_way;

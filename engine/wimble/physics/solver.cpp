@@ -83,7 +83,7 @@ struct World::SolverStages {
             const SolverBodies& bodies = world.solver_;
             physics::begin_bodies<W>(bodies, begin, end);
             if (world.desc_.has_tiles) {
-                world.suspend_bodies(begin * 8, end * 8);
+                world.hold_suspended(begin * 8, end * 8);
             }
             physics::integrate_velocities<W>(bodies, begin, end);
         };
@@ -313,9 +313,6 @@ void World::add_run(SolverRun* runs, u32& run_count, u32 color, u32 first_batch,
 }
 
 void World::add_solver_stages() {
-    if (has_forces_) {
-        apply_forces();
-    }
     run_count_ = 0;
     u32 batch_count = 0;
     for (u32 index = 0; index < ContactSet::color_count; ++index) {

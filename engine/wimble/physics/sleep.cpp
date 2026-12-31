@@ -111,7 +111,7 @@ bool World::is_driven(u32 body) const {
     return v.x != 0.0f || v.y != 0.0f || v.z != 0.0f || w.x != 0.0f || w.y != 0.0f || w.z != 0.0f;
 }
 
-// --- Uyandırma, temasla çözücünün arasında ---
+// --- Uyandırma: adımların arasında istenenler çift aramadan, dokunulanlar temastan sonra ---
 
 // Noktası olan uyanık çift için, bütün worker'lardan.
 void World::wake_touched(const ContactPair& pair) {
@@ -137,11 +137,13 @@ bool World::wake_islands() {
         }
         const u32 room = desc_.max_awake - awake_count_;
         if (room == 0) {
+            any_held_ = true;
             return;
         }
         const u32 number = island_links_[body].island;
         SleepingIsland& island = sleeping_islands_[number];
         if (island.size > room) {
+            any_held_ = true;
             // Yer açılana kadar her adımda yeniden denenir, grup başına tek istek yeter.
             if (island.waiting == no_index) {
                 island.waiting = body;
@@ -175,6 +177,7 @@ void World::wake_bodies(u32 begin, u32 end, u32) {
     for (u32 i = begin; i < end; ++i) {
         const u32 body = awake_bodies_[first_woken_ + i];
         rest_timers_[body] = {};
+        bodies_[body].suspended = desc_.has_tiles && !has_ground(body);
         contacts_.for_each_of(body, [this](u32 index) {
             if (!contacts_.is_live(index)) {
                 changing_pairs_.set_once(index);
@@ -212,8 +215,13 @@ void World::finish_wake(u32, u32, u32) {
         runner_.set_phase(phase_sleep);
         runner_.add(&World::stage<&World::list_woken_pairs>, this, words, words_per_part);
     }
-    runner_.set_phase(phase_colors);
-    runner_.add(&World::stage<&World::count_color_changes>, this, 1, 1);
+    if (search_started_) {
+        runner_.set_phase(phase_colors);
+        runner_.add(&World::stage<&World::count_color_changes>, this, 1, 1);
+    } else {
+        runner_.set_phase(phase_sleep_lists);
+        runner_.add(&World::stage<&World::start_search>, this, 1, 1);
+    }
 }
 
 void World::list_woken_pairs(u32 begin, u32 end, u32) {

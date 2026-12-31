@@ -58,6 +58,7 @@ void BoxTree::init(Arena& arena, u32 capacity) {
     peak_count_ = 0;
     wear_ = 0;
     is_stale_ = false;
+    has_grown_ = false;
     level_count_ = 0;
 }
 
@@ -97,6 +98,7 @@ void BoxTree::add_build_stages(StageRunner& runner, const Aabb* boxes, u64* keys
     peak_count_ = count_;
     wear_ = 0;
     is_stale_ = false;
+    has_grown_ = false;
     update_levels();
     if (count_ == 0) {
         return;
@@ -121,6 +123,7 @@ void BoxTree::add_build_stages(StageRunner& runner, const Aabb* boxes, u64* keys
 void BoxTree::add_refit_stages(StageRunner& runner, const Aabb* boxes) {
     boxes_ = boxes;
     is_stale_ = false;
+    has_grown_ = false;
     update_levels();
     u32 nodes = peak_count_;
     if (count_ == 0) {

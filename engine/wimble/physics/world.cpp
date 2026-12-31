@@ -24,6 +24,7 @@ constexpr usize reserve_bytes = 1024 * mib; // yalnızca adres, commit bütçeyl
 constexpr u32 new_pair_block = 64;
 constexpr u64 no_key = ~u64{0};
 
+constexpr u32 suspend_grain = 128;
 constexpr u32 find_grain = 16;
 constexpr u32 fill_grain = 64;
 constexpr u32 pair_blocks_per_part = 8;
@@ -356,10 +357,10 @@ void World::init(const WorldDesc& desc) {
     const usize joint_batch_bytes = joints_.group_capacity() * sizeof(JointBatch<f32x8>);
     joint_batches_ = memory_.alloc(joint_batch_bytes, alignof(JointBatch<f32x8>));
     check_memory(joint_batches_ != nullptr, MemoryTag::physics, joint_batch_bytes);
-    // Alt adımda iki gövde aşaması ve en çok üç tur renk. Dışında başta üç, sonda iki ağaç kurulumu, çift, temas,
-    // uyandırma, hazırlama, sekme, bitirme, kayıtlar ve uyutma.
+    // Alt adımda iki gövde aşaması ve en çok üç tur renk. Dışında başta üç, sonda iki ağaç kurulumu, askıdakiler, çift,
+    // temas, iki uyandırma, hazırlama, sekme, bitirme, kayıtlar ve uyutma.
     constexpr u32 solver_colors = ContactSet::color_count + JointSet::color_count;
-    runner_.init(memory_, 39 + 5 * BoxTree::max_build_stages + KeySort::max_stages + 2 * solver_colors +
+    runner_.init(memory_, 44 +5 * BoxTree::max_build_stages + KeySort::max_stages + 2 * solver_colors +
                               desc.substeps * (2 + 3 * solver_colors));
 
     moved_.init(memory_, desc.max_shapes);
@@ -646,10 +647,30 @@ void World::set_velocity(BodyId id, Vec3 linear, Vec3 angular) {
             records_[i][id.index].angular_velocity = angular;
         }
     }
+    cover_motion(id.index);
     request_wake(id.index);
     // Değdiklerini adım uyandırır, eklemle bağlı olanlarla ise teması yoktur.
     if (!is_dynamic(id.index) && is_driven(id.index)) {
         joints_.for_each_of(bodies_, id.index, [this](u32, u32 other) { request_wake(other); });
+    }
+}
+
+// Hız çift aramadan önce değişti. Büyütülmüş kutu bu adımda gidilecek yeri kapsamazsa çarpılacak cisimle çift ancak
+// içine girildikten sonra bulunur. Yavaş cismin şekillerine bakılmaz: kutu şimdiki yeri zaten kapsar.
+void World::cover_motion(u32 body) {
+    const BodyRecord& record = records()[body];
+    const Vec3 ahead = step_ahead(record.velocity);
+    if (ahead.x == 0.0f && ahead.y == 0.0f && ahead.z == 0.0f) {
+        return;
+    }
+    BoxTree& tree = is_asleep(body) ? sleeping_tree_ : moving_tree_;
+    for (u32 number = bodies_[body].first_shape; number != no_index; number = shapes_[number].next) {
+        const ShapeBounds bounds = shape_bounds(shapes_[number], record);
+        if (!stays_inside(fat_boxes_[number], bounds, ahead)) {
+            fat_boxes_[number] = grow_box(bounds, outer_radius(shapes_[number]), record.velocity);
+            moved_.set(number);
+            tree.mark_grown(number);
+        }
     }
 }
 
@@ -766,11 +787,12 @@ void World::step(JobSystem& jobs) {
         placed_.clear(body_pool_.end());
         has_placed_ = false;
     }
+    search_started_ = false;
+    any_held_ = false;
     apply_requests();
     begin_events();
     retry_dropped_pairs();
     apply_tile_changes();
-    collect_moved_shapes();
 
     solver_ = {records(),
                bodies_,
@@ -805,22 +827,11 @@ void World::step(JobSystem& jobs) {
                       make_softness(joint_hertz, tuning::joint_damping, substep_dt_), substep_dt_};
     joints_.update_groups();
 
-    // Buradan sonraki aşamaları update_pairs ve ondan sonra gelen tek parçalılar ekler.
     runner_.begin(worker_count_);
-    runner_.set_phase(phase_tree);
-    if (static_tree_.is_stale()) {
-        add_tree_stages(static_tree_);
+    // Adımların arasında uyandırılan cismin çiftleri bu adımda aranmalı: hızlandırılmış ya da karosu yeni gelmiş olabilir.
+    if (sleeping_count_ == 0 || !wake_islands()) {
+        start_search(0, 1, 0);
     }
-    if (sleeping_tree_.is_stale()) {
-        add_tree_stages(sleeping_tree_);
-    }
-    if (moving_tree_.is_stale()) {
-        add_tree_stages(moving_tree_);
-    }
-    runner_.set_phase(phase_pairs);
-    runner_.add(&World::stage<&World::find_pairs>, this, searched_count_, find_grain);
-    runner_.set_phase(phase_new_pairs);
-    runner_.add(&World::stage<&World::update_pairs>, this, 1, 1);
     const u64 stages_start = platform::now_ns();
     runner_.run(jobs);
     const u64 stages_done = platform::now_ns();
@@ -854,6 +865,32 @@ void World::step(JobSystem& jobs) {
     stats_.serial_ns = outside_stages + runner_.phase_ns(phase_new_pairs) + runner_.phase_ns(phase_colors) +
                        runner_.phase_ns(phase_sleep_lists) + runner_.phase_ns(phase_event_lists);
     stats_.yields = runner_.yields();
+}
+
+// Bundan sonraki aşamaları update_pairs ve ardından gelen tek parçalılar ekler.
+void World::start_search(u32, u32, u32) {
+    search_started_ = true;
+    if (has_forces_) {
+        apply_forces();
+    }
+    collect_moved_shapes();
+    runner_.set_phase(phase_tree);
+    if (desc_.has_tiles) {
+        runner_.add(&World::stage<&World::find_suspended>, this, awake_count_, suspend_grain);
+    }
+    if (static_tree_.is_stale()) {
+        add_tree_stages(static_tree_);
+    }
+    if (sleeping_tree_.needs_update()) {
+        add_tree_stages(sleeping_tree_);
+    }
+    if (moving_tree_.needs_update()) {
+        add_tree_stages(moving_tree_);
+    }
+    runner_.set_phase(phase_pairs);
+    runner_.add(&World::stage<&World::find_pairs>, this, searched_count_, find_grain);
+    runner_.set_phase(phase_new_pairs);
+    runner_.add(&World::stage<&World::update_pairs>, this, 1, 1);
 }
 
 // --- Ağaçlar ---
@@ -995,7 +1032,6 @@ void World::apply_tile_changes() {
     if (tile_change_count_ == 0) {
         return;
     }
-    first_woken_ = awake_count_;
     const u32 count = tile_change_count_ < tile_changes_per_step ? tile_change_count_ : tile_changes_per_step;
     for (u32 i = 0; i < count; ++i) {
         const TileChange change = tile_changes_[i];
@@ -1047,21 +1083,27 @@ void World::apply_tile_changes() {
     }
 }
 
-bool World::must_suspend(u32 place) const {
-    const u32 index = awake_bodies_[place];
-    // Karosu bu adımda gelip uyananın zeminle çifti ancak sonraki adımda bulunur, o zamana kadar düşmesin.
-    return !has_ground(index) || (new_tile_count_ != 0 && place >= first_woken_ && is_on_new_tile(index));
-}
-
-void World::suspend_bodies(u32 begin, u32 end) {
-    for (u32 i = begin; i < end && i < awake_count_; ++i) {
+// Temastan önce: tahmin, kimin yerinde duracağını bilmeli.
+void World::find_suspended(u32 begin, u32 end, u32 worker) {
+    u32 count = 0;
+    for (u32 i = begin; i < end; ++i) {
         const u32 index = awake_bodies_[i];
         if (!is_dynamic(index)) {
             continue;
         }
-        const bool suspended = must_suspend(i);
-        bodies_[index].suspended = suspended;
-        if (suspended) {
+        const bool suspended = !has_ground(index);
+        // Değişmeyene yazılmaz, gövdeyi az sonra başka çekirdekler okuyacak.
+        if (bodies_[index].suspended != suspended) {
+            bodies_[index].suspended = suspended;
+        }
+        count += suspended ? 1u : 0u;
+    }
+    workers_[worker].suspended_bodies += count;
+}
+
+void World::hold_suspended(u32 begin, u32 end) {
+    for (u32 i = begin; i < end && i < awake_count_; ++i) {
+        if (bodies_[awake_bodies_[i]].suspended) {
             solver_bodies_[i + 1].velocity = {};
             solver_bodies_[i + 1].angular_velocity = {};
             solver_bodies_[i + 1].gravity = 0.0f;
@@ -1232,6 +1274,9 @@ void World::find_pairs(u32 begin, u32 end, u32 worker) {
 }
 
 void World::update_pairs(u32, u32, u32) {
+    for (u32 i = 0; i < worker_count_; ++i) {
+        any_held_ = any_held_ || workers_[i].suspended_bodies != 0;
+    }
     if (new_pair_overflow_.load(std::memory_order_relaxed) != 0) {
         // Hangi çiftlerin sığdığı zamanlamaya bağlı kaldı. Tek çekirdekte, sabit sırayla yeniden.
         for (u32 i = 0; i < worker_count_; ++i) {
@@ -1363,11 +1408,25 @@ void World::finish_mesh_pair(WorkerData& data, ContactPair& pair, bool reused) {
     count_contact(data, pair, reused);
 }
 
+// Temas hesabının gördüğü kayıt. Yerinde tutulan gövdenin hızı sonrası için saklanır: tahmin onu görse gövde komşusuna
+// varacak sanılır, uyuyan komşu her adım yeniden uyandırılırdı.
+const BodyRecord& World::contact_record(u32 body, BodyRecord& copy) const {
+    const BodyRecord& record = records()[body];
+    if (!any_held_ || !is_held(body)) {
+        return record;
+    }
+    copy = record;
+    copy.velocity = {};
+    copy.angular_velocity = {};
+    return copy;
+}
+
 // Yüzeyi olmayan çift. Yer ancak değince harcanır, değmezse worker onu sonraki çifte saklar.
 void World::refresh_new_pair(WorkerData& data, u32 index) {
     ContactPair& pair = contacts_.pair(index);
-    const BodyRecord& a = records()[pair.body_a];
-    const BodyRecord& b = records()[pair.body_b];
+    BodyRecord copies[2];
+    const BodyRecord& a = contact_record(pair.body_a, copies[0]);
+    const BodyRecord& b = contact_record(pair.body_b, copies[1]);
     if (data.staged_surface == no_index) {
         const u32 place = staged_cursor_.fetch_add(1, std::memory_order_relaxed);
         data.staged_surface = place < staged_capacity_ ? place : no_index;
@@ -1488,8 +1547,9 @@ void World::finish_new_surfaces(u32 begin, u32 end, u32 worker) {
             if (pair.manifold != no_index) {
                 contacts_.manifold(number) = staged_[pair.manifold];
             } else {
-                (void)refresh_contact(pair, contacts_.manifold(number), from[pair.body_a], from[pair.body_b],
-                                      all_shapes_);
+                BodyRecord copies[2];
+                (void)refresh_contact(pair, contacts_.manifold(number), contact_record(pair.body_a, copies[0]),
+                                      contact_record(pair.body_b, copies[1]), all_shapes_);
             }
             pair.manifold = number;
             changed_.set(number);
@@ -1528,7 +1588,15 @@ void World::collide_pairs(u32 begin, u32 end, u32 worker) {
             continue;
         }
 
-        const u32 still = find_still_pairs(pairs, alive, from);
+        u32 still = find_still_pairs(pairs, alive, from);
+        // Sekizli ölçü kayıttaki hızı kullanır. Yerinde tutulan gövdenin ayrık çiftine refresh_contact yeniden bakar.
+        for (u32 left = any_held_ ? still : 0u; left != 0; left &= left - 1) {
+            const u32 lane = static_cast<u32>(std::countr_zero(left));
+            const ContactPair& pair = *pairs[lane];
+            if (pair.point_count == 0 && (is_held(pair.body_a) || is_held(pair.body_b))) {
+                still &= ~(1u << lane);
+            }
+        }
         for (u32 lane = 0; lane < 8; ++lane) {
             if (((alive >> lane) & 1) == 0) {
                 continue;
@@ -1552,8 +1620,10 @@ void World::collide_pairs(u32 begin, u32 end, u32 worker) {
                 refresh_new_pair(data, numbers[lane]);
                 continue;
             }
-            const bool reused = refresh_contact(pair, contacts_.manifold(pair.manifold), from[pair.body_a],
-                                                from[pair.body_b], all_shapes_);
+            BodyRecord copies[2];
+            const bool reused =
+                refresh_contact(pair, contacts_.manifold(pair.manifold), contact_record(pair.body_a, copies[0]),
+                                contact_record(pair.body_b, copies[1]), all_shapes_);
             mark_surface(pair.manifold);
             if (pair.point_count == 0) {
                 pair.manifold = no_index;
