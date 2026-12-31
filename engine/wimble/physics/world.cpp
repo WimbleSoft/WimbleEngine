@@ -9,6 +9,7 @@
 #include "wimble/physics/hull.h"
 #include "wimble/physics/mass.h"
 #include "wimble/physics/sort.h"
+#include "wimble/physics/tuning.h"
 
 #include <bit>
 #include <cmath>
@@ -175,6 +176,31 @@ Aabb grow_box(const ShapeBounds& tight, f32 radius, const Vec3& velocity) {
     return result;
 }
 
+// Bir adımda, dar kutunun içindeki temas payından ve tahmin edilmeyen derinlikten fazla gidilecek yol.
+Vec3 step_ahead(const Vec3& velocity) {
+    const auto past_margin = [](f32 speed) {
+        const f32 distance = std::abs(speed) * step_dt - 0.5f * (contact_margin + tuning::unpredicted_depth);
+        return distance > 0.0f ? std::copysign(distance, speed) : 0.0f;
+    };
+    return {past_margin(velocity.x), past_margin(velocity.y), past_margin(velocity.z)};
+}
+
+// Şekil şimdi ve ahead kadar gidince büyütülmüş kutunun ve kürenin içinde mi. Temas adım içinde değecek çifti de kurar:
+// o çift adımdan önce aranmış olmalı.
+bool stays_inside(const Aabb& fat, const ShapeBounds& tight, const Vec3& ahead) {
+    if (!contains(fat, tight.box) || !sphere_contains(fat, tight)) {
+        return false;
+    }
+    if (ahead.x == 0.0f && ahead.y == 0.0f && ahead.z == 0.0f) {
+        return true;
+    }
+    ShapeBounds moved = tight;
+    moved.box.lower = tight.box.lower + ahead;
+    moved.box.upper = tight.box.upper + ahead;
+    moved.center = tight.center + ahead;
+    return contains(fat, moved.box) && sphere_contains(fat, moved);
+}
+
 // Asal eylemsizlikler yaklaşık %20'den farklı mı. Özdeğer aranmaz: iki uçtakinin farkı, ortalaması çıkarılmış
 // tensörün normunun 1,22 ile 1,41 katı arasındadır.
 bool has_gyroscopic_torque(const Mat3& inertia) {
@@ -205,6 +231,10 @@ bool covers_center(const Shape& shape) {
     const f32 half = shape.round.half_height;
     const f32 along = center.y > half ? half : (center.y < -half ? -half : center.y);
     return length(Vec3{center.x, center.y - along, center.z}) <= shape.round.radius + slack;
+}
+
+f32 limit_hertz(f32 hertz) {
+    return hertz < tuning::min_hertz ? tuning::min_hertz : (hertz > tuning::max_hertz ? tuning::max_hertz : hertz);
 }
 
 f32 angle_of(const Quat& turn) {
@@ -752,16 +782,27 @@ void World::step(JobSystem& jobs) {
                inertias_,
                gyroscopic_inertias_,
                gyroscopic_lanes_};
-    // İki hareketli arasında 30 Hz, itilemeyen cisimle 60 Hz.
+    // F yükü altındaki temas, alt adım sayısından bağımsız olarak F / (m w^2) kadar gömülü durur; m çiftin temas
+    // noktasındaki etkin kütlesidir. 30 Hz'te yığının altındaki 1,7 kg'lık kolda bu 4 cm'yi bulur. Sertliğin üst sınırı
+    // yığınların kararlılığıdır (tuning.h).
+    const f32 substep_rate = 1.0f / substep_dt_;
+    const f32 contact_hertz = limit_hertz(substep_rate * tuning::contact_hertz_ratio);
+    const Softness between_dynamic = make_softness(contact_hertz, tuning::contact_damping, substep_dt_);
+    f32 stiffening = substep_rate * tuning::deep_hertz_ratio / contact_hertz;
+    stiffening = stiffening < 1.0f ? 1.0f : stiffening;
+    stiffening = stiffening > tuning::max_deep_stiffening ? tuning::max_deep_stiffening : stiffening;
     contact_sources_ = {records(),
                         inertias_,
                         solver_index_,
-                        make_softness(30.0f, 10.0f, substep_dt_),
+                        between_dynamic,
                         make_softness(60.0f, 5.0f, substep_dt_),
-                        1.0f / substep_dt_,
-                        materials_};
+                        substep_rate,
+                        materials_,
+                        between_dynamic.bias_rate * (stiffening * stiffening - 1.0f)};
 
-    joint_sources_ = {records(), inertias_, solver_index_, make_softness(60.0f, 2.0f, substep_dt_), substep_dt_};
+    const f32 joint_hertz = limit_hertz(substep_rate * tuning::joint_hertz_ratio);
+    joint_sources_ = {records(), inertias_, solver_index_,
+                      make_softness(joint_hertz, tuning::joint_damping, substep_dt_), substep_dt_};
     joints_.update_groups();
 
     // Buradan sonraki aşamaları update_pairs ve ondan sonra gelen tek parçalılar ekler.
@@ -1687,9 +1728,10 @@ void World::finish_bodies(u32 begin, u32 end, u32 worker) {
             ++lively;
         }
 
+        const Vec3 ahead = step_ahead(record.velocity);
         for (u32 number = bodies_[index].first_shape; number != no_index; number = shapes_[number].next) {
             const ShapeBounds bounds = shape_bounds(shapes_[number], record);
-            if (!contains(fat_boxes_[number], bounds.box) || !sphere_contains(fat_boxes_[number], bounds)) {
+            if (!stays_inside(fat_boxes_[number], bounds, ahead)) {
                 fat_boxes_[number] = grow_box(bounds, outer_radius(shapes_[number]), record.velocity);
                 moved_.set(number);
                 moving_tree_.mark_changed(number);

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 // Ölçüler, sınırlar ve istisnalar: docs/fizik-ayrinti.md, "Chaos". Yalnızca konumlara bakar, kaydı hangi motorun
 // yazdığına bakmaz.
@@ -26,6 +27,16 @@ struct Quantiles {
     double most;
 };
 
+// Bir adımdaki tek temas.
+struct DeepPair {
+    std::uint32_t step;
+    std::uint32_t body_a;
+    std::uint32_t body_b;
+    std::uint32_t geometry_a; // physics_scene::geometry_*
+    std::uint32_t geometry_b;
+    double depth; // m
+};
+
 struct Judgement {
     double mean_ms = 0.0;
     double slowest_1_percent_ms = 0.0;
@@ -41,12 +52,14 @@ struct Judgement {
     std::optional<Quantiles> joint_gap; // eklem varsa
     double excluded_joint_ratio = 0.0; // çarpma yüzünden sayılmayan eklem ölçümlerinin payı
     std::optional<double> median_speed; // dönen kinematik gövde yoksa
+    std::vector<DeepPair> deepest; // istenen sayıda, derinden sığa. Aynı çift ölçülen her adımda ayrıca sayılır
 
     bool passed = false;
 };
 
-// Sahne ile kayıt uyuşmuyorsa ya da gereken kareler eksikse false döner ve error'u doldurur.
+// Sahne ile kayıt uyuşmuyorsa ya da gereken kareler eksikse false döner ve error'u doldurur. pair_count, deepest'e
+// yazılacakların en çoğu.
 [[nodiscard]] bool judge(const samples::physics::SceneData& scene, const samples::physics::RecordData& record,
-                         Judgement& result, std::string& error);
+                         Judgement& result, std::string& error, std::uint32_t pair_count = 0);
 
 } // namespace physics_judge

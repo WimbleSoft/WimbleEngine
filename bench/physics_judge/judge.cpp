@@ -93,7 +93,8 @@ struct HeightField {
 
 class Judge {
 public:
-    Judge(const SceneData& scene, const RecordData& record) : scene_(scene), record_(record) {}
+    Judge(const SceneData& scene, const RecordData& record, uint32_t pair_count)
+        : scene_(scene), record_(record), pair_count_(pair_count) {}
 
     [[nodiscard]] bool prepare(std::string& error);
     void measure(Judgement& result);
@@ -101,6 +102,7 @@ public:
 private:
     struct BodyShape {
         uint32_t body;
+        uint32_t geometry;
         Solid solid; // gövdenin kökünde
     };
 
@@ -126,7 +128,7 @@ private:
     [[nodiscard]] bool is_finite() const;
     void measure_times(Judgement& result) const;
     [[nodiscard]] uint32_t count_fallen() const;
-    void add_depths(size_t frame, std::vector<double>& depths) const;
+    void add_depths(size_t frame, std::vector<double>& depths, std::vector<DeepPair>& pairs) const;
     [[nodiscard]] double terrain_overlap(const HeightField& field, const Solid& solid, const Box& box) const;
     void measure_drift(Judgement& result) const;
     void measure_joints(Judgement& result) const;
@@ -134,6 +136,7 @@ private:
 
     const SceneData& scene_;
     const RecordData& record_;
+    uint32_t pair_count_;
     std::vector<BodyShape> shapes_;
     std::vector<HeightField> fields_;
     std::set<std::pair<uint32_t, uint32_t>> jointed_;
@@ -242,7 +245,7 @@ bool Judge::add_shape(uint32_t body, const format::Shape& shape, std::string& er
     solid = transform(solid, make_turn(shape.rotation), to_point(shape.offset));
     const Solid placed = transform(solid, make_turn(owner.rotation), to_point(owner.position));
     lowest_ = std::min(lowest_, box_of(placed).lower.y);
-    shapes_.push_back({body, std::move(solid)});
+    shapes_.push_back({body, geometry.kind, std::move(solid)});
     return true;
 }
 
@@ -257,8 +260,12 @@ void Judge::measure(Judgement& result) {
     std::vector<double> depths;
     const size_t last = record_.frame_steps.size() - 1;
     for (uint32_t back = 0; back < settled_steps(); back += penetration_stride) {
-        add_depths(last - back, depths);
+        add_depths(last - back, depths, result.deepest);
     }
+    const size_t kept = std::min<size_t>(pair_count_, result.deepest.size());
+    std::partial_sort(result.deepest.begin(), result.deepest.begin() + static_cast<std::ptrdiff_t>(kept),
+                      result.deepest.end(), [](const DeepPair& a, const DeepPair& b) { return a.depth > b.depth; });
+    result.deepest.erase(result.deepest.begin() + static_cast<std::ptrdiff_t>(kept), result.deepest.end());
     result.contacts = depths.size();
     if (!depths.empty()) {
         result.penetration = quantiles(depths);
@@ -307,9 +314,10 @@ uint32_t Judge::count_fallen() const {
 }
 
 // Karenin bütün temaslarının derinlikleri. Temas bir şekil çiftidir, yükseklik haritası da tek şekil sayılır.
-void Judge::add_depths(size_t frame, std::vector<double>& depths) const {
+void Judge::add_depths(size_t frame, std::vector<double>& depths, std::vector<DeepPair>& pairs) const {
     struct Placed {
         uint32_t body;
+        uint32_t geometry;
         Solid solid;
         Box box;
     };
@@ -319,18 +327,22 @@ void Judge::add_depths(size_t frame, std::vector<double>& depths) const {
         const format::Pose& at = pose(frame, shape.body);
         Solid solid = transform(shape.solid, make_turn(at.rotation), to_point(at.position));
         const Box box = box_of(solid);
-        placed.push_back({shape.body, std::move(solid), box});
+        placed.push_back({shape.body, shape.geometry, std::move(solid), box});
     }
-    const auto add = [&depths](double depth) {
+    const uint32_t step = record_.frame_steps[frame];
+    const auto add = [&](uint32_t body_a, uint32_t geometry_a, const Placed& b, double depth) {
         if (depth > -touching) {
             depths.push_back(depth);
+            if (pair_count_ != 0) {
+                pairs.push_back({step, body_a, b.body, geometry_a, b.geometry, depth});
+            }
         }
     };
 
     for (const HeightField& field : fields_) {
         for (const Placed& at : placed) {
             if (may_touch(at.body, field.body)) {
-                add(terrain_overlap(field, at.solid, at.box));
+                add(field.body, format::geometry_height_field, at, terrain_overlap(field, at.solid, at.box));
             }
         }
     }
@@ -339,7 +351,7 @@ void Judge::add_depths(size_t frame, std::vector<double>& depths) const {
     for (size_t i = 0; i < placed.size(); ++i) {
         for (size_t k = i + 1; k < placed.size() && placed[k].box.lower.x <= placed[i].box.upper.x + touching; ++k) {
             if (may_touch(placed[i].body, placed[k].body) && are_near(placed[i].box, placed[k].box)) {
-                add(overlap_depth(placed[i].solid, placed[k].solid));
+                add(placed[i].body, placed[i].geometry, placed[k], overlap_depth(placed[i].solid, placed[k].solid));
             }
         }
     }
@@ -471,9 +483,10 @@ void Judge::measure_speed(Judgement& result) const {
 
 } // namespace
 
-bool judge(const SceneData& scene, const RecordData& record, Judgement& result, std::string& error) {
+bool judge(const SceneData& scene, const RecordData& record, Judgement& result, std::string& error,
+           uint32_t pair_count) {
     result = {};
-    Judge worker(scene, record);
+    Judge worker(scene, record, pair_count);
     if (!worker.prepare(error)) {
         return false;
     }

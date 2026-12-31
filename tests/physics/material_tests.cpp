@@ -188,8 +188,10 @@ TEST_CASE(material_change_applies_next_step) {
     const Hull ground = make_box({50.0f, 0.5f, 50.0f});
     const Hull box = make_box({0.5f, 0.25f, 0.5f});
     test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    WorldDesc desc = test::small_world();
+    desc.allow_sleep = true;
     World world;
-    world.init(test::small_world());
+    world.init(desc);
     world.set_material(changing, {.friction = 0.0f});
     world.set_material(smooth, {.friction = 0.0f});
     const BodyId base = test::add_body(world, ground, BodyType::fixed, {0.0, -0.5, 0.0});
@@ -227,6 +229,12 @@ TEST_CASE(material_change_applies_next_step) {
 }
 
 TEST_CASE(material_same_hash_any_workers) {
+    // Yavaş preset'te daha küçük: kutular yine değer, iki malzeme de sahne sürerken değişir.
+    constexpr bool is_slow = test::slow_divisor != 1;
+    constexpr u32 side = is_slow ? 6 : 12;
+    constexpr u32 steps = is_slow ? 30 : 150;
+    constexpr u32 table_change = is_slow ? 10 : 50;
+    constexpr u32 body_change = is_slow ? 16 : 80;
     MaterialArena scope;
     const Hull box = make_box({0.5f, 0.25f, 0.4f});
     const Tile* tile = cook_flat_tile(scope.arena, [](i32 x, i32 z) { return (x + z) % 2 == 0 ? asphalt : ice; });
@@ -237,17 +245,17 @@ TEST_CASE(material_same_hash_any_workers) {
         init_on_tile(world, *jobs, tile);
         std::mt19937 random(7);
         std::vector<BodyId> bodies;
-        for (u32 i = 0; i < 144; ++i) {
+        for (u32 i = 0; i < side * side; ++i) {
             const Vec3 push = test::random_vec3(random) * 4.0f;
             bodies.push_back(test::add_body(world, box, BodyType::dynamic,
-                                            {20.0 + 1.3 * (i % 12), 0.3 + 0.6 * (i % 3), 20.0 + 1.3 * (i / 12)},
+                                            {20.0 + 1.3 * (i % side), 0.3 + 0.6 * (i % 3), 20.0 + 1.3 * (i / side)},
                                             test::no_rotation, {push.x, 0.0f, push.z}));
         }
-        for (u32 step = 0; step < 150; ++step) {
-            if (step == 50) {
+        for (u32 step = 0; step < steps; ++step) {
+            if (step == table_change) {
                 world.set_material(ice, {.friction = 0.9f, .restitution = 0.4f});
             }
-            if (step == 80) {
+            if (step == body_change) {
                 world.set_body_material(bodies[5], ice);
             }
             world.step(*jobs);

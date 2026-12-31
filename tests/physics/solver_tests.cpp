@@ -1,6 +1,7 @@
 #include "physics/physics_support.h"
 #include "support/job_scope.h"
 #include "support/test.h"
+#include "wimble/physics/collide_hull.h"
 #include "wimble/physics/mass.h"
 #include "wimble/physics/testing.h"
 #include "wimble/physics/world.h"
@@ -208,6 +209,125 @@ TEST_CASE(heavy_on_light) {
     REQUIRE_GT(lowest, 0.45 - 0.02);
 }
 
+TEST_CASE(light_boxes_hold_a_heavy_plate) {
+    // Yumuşak temas F / (m w^2) çöker, alt adım sayısı bunu değiştirmez. 4 kg'lık kutuya 375 kg biner: 30 Hz'te 26 mm,
+    // 60 Hz'te 6,5 mm.
+    const Hull ground = make_box({10.0f, 0.5f, 10.0f});
+    const Hull rubble = make_box({0.1f, 0.1f, 0.1f});
+    const Hull load = make_box({1.0f, 0.25f, 1.0f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    World world;
+    world.init(test::small_world());
+    test::add_body(world, ground, BodyType::fixed, {0.0, -0.5, 0.0});
+    std::vector<BodyId> boxes;
+    for (const f64 x : {-0.8, 0.8}) {
+        for (const f64 z : {-0.8, 0.8}) {
+            boxes.push_back(
+                add_with_material(world, rubble, BodyType::dynamic, {x, 0.1, z}, test::no_rotation, {}, 500.0f));
+        }
+    }
+    const BodyId heavy =
+        add_with_material(world, load, BodyType::dynamic, {0.0, 0.45, 0.0}, test::no_rotation, {}, 750.0f);
+    for (u32 i = 0; i < 180; ++i) {
+        world.step(*jobs);
+    }
+    for (const BodyId id : boxes) {
+        const f64 depth = world.state(id).position.y + 0.1 - (world.state(heavy).position.y - 0.25);
+        REQUIRE_LT(depth, 0.015);
+    }
+}
+
+TEST_CASE(quick_ball_does_not_sink_before_its_contact) {
+    // Adımda 83 mm. Temas adımda bir kez arandığı için, 20 mm'lik paya girmeden değecek küre önceden bulunmazsa
+    // bir adım boyunca serbestçe içeri girer.
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    for (const f64 gap : {0.11, 0.13, 0.15}) {
+        World world;
+        world.init(weightless());
+        const BodyId target = test::add_body(world, box, BodyType::dynamic, {});
+        const BodyId ball = test::add_round(world, 0.25f, 0.0f, BodyType::dynamic, {-0.75 - gap, 0.0, 0.0},
+                                            test::no_rotation, {5.0f, 0.0f, 0.0f});
+        for (u32 i = 0; i < 10; ++i) {
+            world.step(*jobs);
+            REQUIRE_GT(world.state(target).position.x - world.state(ball).position.x, 0.75 - 0.003);
+        }
+        REQUIRE_GT(world.state(target).velocity.x, 0.1f);
+    }
+}
+
+TEST_CASE(quick_corner_does_not_sink_before_its_contact) {
+    const Hull wall = make_box({0.5f, 0.5f, 0.5f});
+    const Hull box = make_box({0.2f, 0.2f, 0.2f});
+    const Quat turned = test::rotation_about(normalize(Vec3{1.0f, 2.0f, 3.0f}), 0.7f);
+    f32 extent = 0.0f;
+    for (const Vec3& axis : {Vec3{1.0f, 0.0f, 0.0f}, Vec3{0.0f, 1.0f, 0.0f}, z_axis}) {
+        extent += 0.2f * std::abs(rotate(turned, axis).x);
+    }
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    for (const f64 gap : {0.11, 0.13, 0.15}) {
+        World world;
+        world.init(weightless());
+        const BodyId target = test::add_body(world, wall, BodyType::dynamic, {});
+        const f64 start = -0.5 - static_cast<f64>(extent) - gap;
+        const BodyId quick =
+            test::add_body(world, box, BodyType::dynamic, {start, 0.0, 0.0}, turned, {5.0f, 0.0f, 0.0f});
+        for (u32 i = 0; i < 10 && world.stats().manifolds == 0; ++i) {
+            world.step(*jobs);
+        }
+        REQUIRE_EQ(world.stats().manifolds, 1u);
+        const BodyState a = world.state(target);
+        const BodyState b = world.state(quick);
+        const Quat to_a = conjugate(a.rotation);
+        const HullSeparation found =
+            find_separation(wall, box, to_a * b.rotation, rotate(to_a, to_vec3(b.position - a.position)), 1.0f);
+        REQUIRE_GT(std::fmax(found.edge.separation, std::fmax(found.face_a.separation, found.face_b.separation)),
+                   -0.005f);
+    }
+}
+
+TEST_CASE(spinning_corner_does_not_sink_before_its_contact) {
+    // 20 rad/s: adımda 19 derece döner. Köşe değince cisim öbür köşesine doğru döner, o da yüzeyin noktası olmalı.
+    const Hull wall = make_box({0.5f, 0.5f, 0.5f});
+    const Hull box = make_box({0.2f, 0.2f, 0.2f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    for (const f64 gap : {0.10, 0.12, 0.14, 0.16}) {
+        World world;
+        world.init(weightless());
+        const BodyId target = test::add_body(world, wall, BodyType::dynamic, {});
+        const BodyId quick = test::add_body(world, box, BodyType::dynamic, {-0.7 - gap, 0.0, 0.0}, test::no_rotation,
+                                            {4.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 20.0f});
+        for (u32 i = 0; i < 10 && world.stats().manifolds == 0; ++i) {
+            world.step(*jobs);
+        }
+        REQUIRE_EQ(world.stats().manifolds, 1u);
+        const BodyState a = world.state(target);
+        const BodyState b = world.state(quick);
+        const Quat to_a = conjugate(a.rotation);
+        const HullSeparation found =
+            find_separation(wall, box, to_a * b.rotation, rotate(to_a, to_vec3(b.position - a.position)), 1.0f);
+        REQUIRE_GT(std::fmax(found.edge.separation, std::fmax(found.face_a.separation, found.face_b.separation)),
+                   -0.02f);
+    }
+}
+
+TEST_CASE(grazing_box_is_not_hit_head_on) {
+    // Adımda 0,5 m giden kutu öbürünü 5 mm sıyırır. Önceden kurulan temas ona hareketin yönünde çarpsa, eşit kütleli iki
+    // kutu 15 m/s ile birlikte giderdi.
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    World world;
+    world.init(weightless());
+    const BodyId target = test::add_body(world, box, BodyType::dynamic, {});
+    const BodyId quick = test::add_body(world, box, BodyType::dynamic, {-1.3, 0.995, 0.0}, test::no_rotation,
+                                        {30.0f, 0.0f, 0.0f});
+    for (u32 i = 0; i < 5; ++i) {
+        world.step(*jobs);
+    }
+    REQUIRE_LT(world.state(target).velocity.x, 1.0f);
+    REQUIRE_GT(world.state(quick).velocity.x, 29.0f);
+}
+
 TEST_CASE(momentum) {
     // Boşlukta birbirine giren 200 cisim: iç kuvvetler toplam momentumu değiştirmez.
     constexpr u32 count = 200;
@@ -299,7 +419,8 @@ TEST_CASE(restitution) {
         highest = landed ? std::fmax(highest, state.position.y - 0.5) : 0.0;
     }
     REQUIRE(landed);
-    // Yaklaşma hızı temasın kurulduğu adımın başındakidir (4,25 m/s), alt adımlar da 4 mm düşürür: tepe 0,226 m.
+    // Kutu 27. adımın sonunda 2,5 mm içeridedir, teması 28.'de 4,41 m/s ile kurulur. Alt adımlar da 5 mm düşürür: tepe
+    // yaklaşık 0,24 m.
     REQUIRE_GE(highest, 0.22);
     REQUIRE_LE(highest, 0.27);
     // Eşiğin altına inince sekme biter.
@@ -307,6 +428,33 @@ TEST_CASE(restitution) {
         world.step(*jobs);
     }
     REQUIRE_LT(length(world.state(id).velocity), 0.01f);
+}
+
+TEST_CASE(early_contact_bounces_as_high) {
+    // Bu yüksekliklerden düşen kutunun teması değmeden önceki adımda kurulur, bir adımlık yer çekimi eksik kalır.
+    const Hull ground = make_box({10.0f, 0.5f, 10.0f});
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    constexpr u8 bouncy = 1;
+    for (const f64 drop : {0.97, 0.99, 1.03}) {
+        World world;
+        world.init(test::small_world());
+        world.set_material(bouncy, {.friction = 0.6f, .restitution = 0.5f});
+        add_with_material(world, ground, BodyType::fixed, {0.0, -0.5, 0.0}, test::no_rotation, {});
+        const BodyId id =
+            add_with_material(world, box, BodyType::dynamic, {0.0, 0.5 + drop, 0.0}, test::no_rotation, bouncy);
+        bool landed = false;
+        f64 highest = 0.0;
+        for (u32 i = 0; i < 55; ++i) {
+            world.step(*jobs);
+            const BodyState state = world.state(id);
+            landed = landed || state.velocity.y > 0.0f;
+            highest = landed ? std::fmax(highest, state.position.y - 0.5) : 0.0;
+        }
+        REQUIRE(landed);
+        REQUIRE_GE(highest, 0.22 * drop);
+        REQUIRE_LE(highest, 0.27 * drop);
+    }
 }
 
 TEST_CASE(kinematic_body_pushes_without_slowing) {

@@ -5,6 +5,7 @@
 #include "wimble/physics/contact_points.h"
 #include "wimble/physics/types.h"
 
+#include <bit>
 #include <cmath>
 #include <utility>
 
@@ -207,16 +208,19 @@ f32 cached_separation(const Hull& a, const Hull& b, const Mat3& rotation, const 
 }
 
 // in ve out, köşeye gelen ve köşeden çıkan çokgen kenarının etiketi: gelen yüzün yarım kenarı ya da
-// clip_label + kırpan yüzün yarım kenarı.
+// clip_label + kırpan yüzün yarım kenarı. Karşı yüzün dışındaki köşede ikisi de corner_label + köşe.
 struct ClipVertex {
     Vec3 position;
     u16 in;
     u16 out;
 };
 constexpr u32 clip_label = 256;
+constexpr u32 corner_label = clip_label + 2 * Hull::edge_capacity;
 constexpr u32 label_bits = 9;
+static_assert(corner_label + Hull::vertex_capacity <= 1u << label_bits);
 constexpr u32 id_flipped = 1u << (2 * label_bits);
-constexpr u32 id_edges = 1u << (2 * label_bits + 1);
+constexpr u32 id_edges = edge_point_id;
+static_assert(id_edges > id_flipped);
 
 // 32 köşeli yüz ve 32 kırpma düzlemi en çok 64 köşe verir, kalanı yuvarlama için.
 constexpr u32 polygon_capacity = 80;
@@ -261,31 +265,69 @@ void clip_polygon(const Polygon& polygon, const Vec3& normal, f32 offset, u32 la
     }
 }
 
-struct LowestCorner {
-    u32 place; // çokgendeki
-    f32 height;
+// Köşenin kimliği numarasıdır: karşı yüz değişse de aynı köşe impulsunu korur.
+u32 point_id(const Hull& incident, const ClipVertex& vertex) {
+    const u32 in = vertex.in;
+    const u32 out = vertex.out;
+    if (in >= corner_label) {
+        return in - corner_label;
+    }
+    if (in < clip_label && out < clip_label) {
+        return incident.half_edge_origin[out];
+    }
+    return in | (out << label_bits);
+}
+
+// Temas payından uzak ama bu adımda yüzeye varabilecek noktalar, yakından uzağa en çok dördü.
+struct FarPoints {
+    ClipVertex vertices[4];
+    f32 separations[4];
+    u32 count = 0;
+
+    void offer(const ClipVertex& vertex, f32 separation) {
+        u32 place = count < 4 ? count++ : 4u;
+        for (; place != 0 && separations[place - 1] > separation; --place) {
+            if (place < 4) {
+                vertices[place] = vertices[place - 1];
+                separations[place] = separations[place - 1];
+            }
+        }
+        if (place < 4) {
+            vertices[place] = vertex;
+            separations[place] = separation;
+        }
+    }
 };
 
-// Yüzün köşelerini çokgene dizer. Dönen: normal boyunca en alçağı.
-LowestCorner load_face(const Hull& hull, u32 face, const Mat3& rotation, const Vec3& position, const Vec3& normal,
-                       Polygon& polygon) {
+struct LoadedFace {
+    u32 lowest; // en alçak köşenin çokgendeki yeri
+    f32 height; // onunki, normal boyunca
+    u32 corners; // yüzün köşeleri, bit kümesi
+};
+
+// Yüzün köşelerini çokgene dizer.
+LoadedFace load_face(const Hull& hull, u32 face, const Mat3& rotation, const Vec3& position, const Vec3& normal,
+                     Polygon& polygon) {
     polygon.count = 0;
-    LowestCorner lowest{0, 1e30f};
+    LoadedFace loaded{0, 1e30f, 0};
     const u32 start = hull.face_edge[face];
     u32 half_edge = start;
     u32 previous = 0;
     do {
-        const Vec3 corner = rotation * get_lane(hull.vertices, hull.half_edge_origin[half_edge]) + position;
+        const u32 vertex = hull.half_edge_origin[half_edge];
+        const Vec3 corner = rotation * get_lane(hull.vertices, vertex) + position;
         const f32 height = dot(normal, corner);
-        if (height < lowest.height) {
-            lowest = {polygon.count, height};
+        loaded.corners |= 1u << vertex;
+        if (height < loaded.height) {
+            loaded.lowest = polygon.count;
+            loaded.height = height;
         }
         polygon.add(corner, previous, half_edge);
         previous = half_edge;
         half_edge = hull.half_edge_next[half_edge];
     } while (half_edge != start);
     polygon.vertices[0].in = static_cast<u16>(previous);
-    return lowest;
+    return loaded;
 }
 
 // Bir köşesi direction boyunca limit'in altına inen yüzlerden normali direction'a en ters olanı, yoksa fallback.
@@ -312,9 +354,10 @@ u32 find_lowest_face(const Hull& hull, const Vec3& direction, f32 limit, u32 fal
 }
 
 // rotation ve position, incident'in reference'a göre duruşu. flipped: reference, B'dir. contact.separation, incident'in
-// yüze en yakın köşesinin uzaklığı olarak yazılmış gelir. must_touch: kırpma boş dönerse o köşe tek nokta olur.
+// yüze en yakın köşesinin uzaklığı olarak yazılmış gelir. must_touch: kırpma boş dönerse o köşe tek nokta olur. reach:
+// değen yüzeyde boş kalan yerlere bu uzaklığa kadar olan noktalar konur.
 void build_face_contact(const Hull& reference, u32 face, const Hull& incident, const Mat3& rotation,
-                        const Vec3& position, bool flipped, bool must_touch, HullContact& contact) {
+                        const Vec3& position, bool flipped, bool must_touch, f32 reach, HullContact& contact) {
     const Vec3 normal = get_lane(reference.normals, face);
     const Mat3 inverse = transpose(rotation);
     const Vec3 normal_in_incident = inverse * normal;
@@ -337,16 +380,19 @@ void build_face_contact(const Hull& reference, u32 face, const Hull& incident, c
     Polygon buffers[2];
     Polygon* polygon = &buffers[0];
     Polygon* clipped = &buffers[1];
-    LowestCorner lowest = load_face(incident, incident_face, rotation, position, normal, *polygon);
+    LoadedFace loaded = load_face(incident, incident_face, rotation, position, normal, *polygon);
     const f32 limit =
         reference.offsets[face] + contact.separation + (must_touch ? height_rounding : depth_tolerance);
-    if (lowest.height > limit) {
+    if (loaded.height > limit) {
         // Köşeli taşta normali en ters olan yüz, en derin köşeye değmeyebilir. Onunla kırpma derin noktayı kaçırır.
         incident_face = find_lowest_face(incident, normal_in_incident, limit - dot(normal, position), incident_face);
-        lowest = load_face(incident, incident_face, rotation, position, normal, *polygon);
+        loaded = load_face(incident, incident_face, rotation, position, normal, *polygon);
     }
-    const ClipVertex deepest = polygon->vertices[lowest.place];
+    const ClipVertex deepest = polygon->vertices[loaded.lowest];
 
+    Vec3 sides[Hull::vertex_capacity];
+    f32 side_offsets[Hull::vertex_capacity];
+    u32 side_count = 0;
     const u32 reference_start = reference.face_edge[face];
     u32 half_edge = reference_start;
     do {
@@ -357,37 +403,76 @@ void build_face_contact(const Hull& reference, u32 face, const Hull& incident, c
             dot(side, get_lane(reference.vertices, reference.half_edge_origin[half_edge])) + clip_slop;
         clip_polygon(*polygon, side, offset, clip_label + half_edge, *clipped);
         std::swap(polygon, clipped);
+        sides[side_count] = side;
+        side_offsets[side_count] = offset;
+        ++side_count;
         half_edge = reference.half_edge_next[half_edge];
     } while (half_edge != reference_start);
 
     f32 separations[polygon_capacity];
     u32 count = 0;
-    for (u32 i = 0; i < polygon->count; ++i) {
-        const f32 separation = dot(normal, polygon->vertices[i].position) - reference.offsets[face];
+    FarPoints far_points;
+    const auto sort_out = [&](const ClipVertex& vertex, f32 separation) {
         if (separation <= contact_margin) {
-            polygon->vertices[count] = polygon->vertices[i];
+            polygon->vertices[count] = vertex;
             separations[count] = separation;
             ++count;
+        } else if (separation <= reach) {
+            far_points.offer(vertex, separation);
         }
+    };
+    for (u32 i = 0; i < polygon->count; ++i) {
+        const ClipVertex vertex = polygon->vertices[i];
+        sort_out(vertex, dot(normal, vertex.position) - reference.offsets[face]);
     }
     if (count == 0 && must_touch) {
         polygon->vertices[0] = deepest;
-        separations[0] = lowest.height - reference.offsets[face];
+        separations[0] = loaded.height - reference.offsets[face];
         count = 1;
+    }
+
+    // Karşı yüzün dışındaki köşeler de yüzeye yakın olabilir. Aday olmasalar, yuvarlanan cismin köşesi yüzey yeniden
+    // hesaplanana kadar içeri girerdi.
+    const f32x8 highest = splat<f32x8>(reach + reference.offsets[face] - dot(normal, position));
+    u32 near_corners = 0;
+    for (u32 first = 0; first < incident.vertex_count; first += 8) {
+        near_corners |= bits(less_equal(dot(load_lanes(incident.vertices, first), wide_normal), highest)) << first;
+    }
+    near_corners &= ~loaded.corners;
+    for (; near_corners != 0 && count < polygon_capacity; near_corners &= near_corners - 1) {
+        const u32 corner = static_cast<u32>(std::countr_zero(near_corners));
+        if (corner >= incident.vertex_count) {
+            break; // sekizlinin sonundaki kopyalar
+        }
+        const Vec3 at = rotation * get_lane(incident.vertices, corner) + position;
+        bool above = true;
+        for (u32 i = 0; i < side_count && above; ++i) {
+            above = dot(sides[i], at) <= side_offsets[i];
+        }
+        if (above) {
+            const u16 label = static_cast<u16>(corner_label + corner);
+            sort_out({at, label, label}, dot(normal, at) - reference.offsets[face]);
+        }
     }
 
     u32 chosen[4] = {};
     contact.normal = flipped ? -normal_in_incident : normal;
     const ClipVertex* vertices = polygon->vertices;
-    contact.point_count = choose_points([vertices](u32 i) -> const Vec3& { return vertices[i].position; }, separations,
-                                        count, normal, chosen);
-    for (u32 i = 0; i < contact.point_count; ++i) {
-        const ClipVertex& vertex = polygon->vertices[chosen[i]];
-        const f32 separation = separations[chosen[i]];
+    const u32 touching = choose_points([vertices](u32 i) -> const Vec3& { return vertices[i].position; }, separations,
+                                       count, normal, chosen);
+    contact.point_count = 0;
+    const auto add_point = [&](const ClipVertex& vertex, f32 separation) {
         const Vec3 on_incident = inverse * (vertex.position - position);
         const Vec3 on_reference = vertex.position - normal * separation;
-        const u32 id = vertex.in | (static_cast<u32>(vertex.out) << label_bits) | (flipped ? id_flipped : 0u);
-        contact.points[i] = {flipped ? on_incident : on_reference, flipped ? on_reference : on_incident, separation, id};
+        const u32 id = point_id(incident, vertex) | (flipped ? id_flipped : 0u);
+        contact.points[contact.point_count++] = {flipped ? on_incident : on_reference,
+                                                 flipped ? on_reference : on_incident, separation, id};
+    };
+    for (u32 i = 0; i < touching; ++i) {
+        add_point(vertices[chosen[i]], separations[chosen[i]]);
+    }
+    for (u32 i = 0; touching != 0 && i < far_points.count && contact.point_count < 4; ++i) {
+        add_point(far_points.vertices[i], far_points.separations[i]);
     }
 }
 
@@ -488,7 +573,7 @@ bool edges_still_meet(const Hull& a, const Hull& b, const Mat3& rotation, const 
 }
 
 // Geçen hesabın değen ekseni hâlâ geçerliyse teması onunla kurar.
-bool touch_again(const Hull& a, const Hull& b, const Mat3& rotation, const Vec3& position, SatCache& cache,
+bool touch_again(const Hull& a, const Hull& b, const Mat3& rotation, const Vec3& position, SatCache& cache, f32 reach,
                  HullContact& contact) {
     if (cache.axis == SatAxis::touching_edge) {
         f32 separation = 0.0f;
@@ -511,9 +596,9 @@ bool touch_again(const Hull& a, const Hull& b, const Mat3& rotation, const Vec3&
     }
     if (on_b) {
         const Mat3 inverse = transpose(rotation);
-        build_face_contact(b, cache.b, a, inverse, -(inverse * position), true, false, contact);
+        build_face_contact(b, cache.b, a, inverse, -(inverse * position), true, false, reach, contact);
     } else {
-        build_face_contact(a, cache.a, b, rotation, position, false, false, contact);
+        build_face_contact(a, cache.a, b, rotation, position, false, false, reach, contact);
     }
     return rests_on_face(contact);
 }
@@ -524,11 +609,12 @@ HullSeparation find_separation(const Hull& a, const Hull& b, const Quat& rotatio
     return find_separation_with(a, b, mat3_from_quat(rotation), position, margin);
 }
 
-HullContact collide_hulls(const Hull& a, const Hull& b, const Quat& rotation, const Vec3& position, SatCache& cache) {
+HullContact collide_hulls(const Hull& a, const Hull& b, const Quat& rotation, const Vec3& position, SatCache& cache,
+                          f32 reach) {
     HullContact contact{};
     const Mat3 turned = mat3_from_quat(rotation);
     if (cache.axis >= SatAxis::touching_a) {
-        if (touch_again(a, b, turned, position, cache, contact)) {
+        if (touch_again(a, b, turned, position, cache, reach, contact)) {
             return contact;
         }
         contact = {};
@@ -582,9 +668,10 @@ HullContact collide_hulls(const Hull& a, const Hull& b, const Quat& rotation, co
         contact.separation = on_b ? found.face_b.separation : found.face_a.separation;
         if (on_b) {
             const Mat3 inverse = transpose(turned);
-            build_face_contact(b, found.face_b.face, a, inverse, -(inverse * position), true, must_touch, contact);
+            build_face_contact(b, found.face_b.face, a, inverse, -(inverse * position), true, must_touch, reach,
+                               contact);
         } else {
-            build_face_contact(a, found.face_a.face, b, turned, position, false, must_touch, contact);
+            build_face_contact(a, found.face_a.face, b, turned, position, false, must_touch, reach, contact);
         }
     };
     build_on(use_b, false);
@@ -677,13 +764,13 @@ NormalUse TriangleHullCollider::collide(const TriangleView& triangle, u32 number
     }
 
     if (use == NormalUse::own) {
-        build_face_contact(triangle_, 0, hull_, rotation_, position_, false, false, contact);
+        build_face_contact(triangle_, 0, hull_, rotation_, position_, false, false, contact_margin, contact);
     } else {
         if (!use_edge) {
             contact.separation = face_separation;
             const bool edge_is_better = edge.separation > face_separation;
             build_face_contact(hull_, face_b.face, triangle_, inverse, inverse_position, true,
-                               !edge_is_better && face_separation <= 0.0f, contact);
+                               !edge_is_better && face_separation <= 0.0f, contact_margin, contact);
             if (contact.point_count == 0 && edge_is_better) {
                 use = check_normal(triangle, edge_normal());
                 use_edge = use != NormalUse::own;

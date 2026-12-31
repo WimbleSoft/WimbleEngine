@@ -332,6 +332,21 @@ TEST_CASE(contact_without_points_waits_for_the_gap) {
     REQUIRE_EQ(test_pair.pair().point_count, 4u);
 }
 
+TEST_CASE(contact_on_one_edge_is_renewed_sooner) {
+    // Biri z, öbürü x çevresinde 45 derece dönük: iki kenar tek noktada çaprazlaşır. Böyle basan cisim yuvarlanabilir,
+    // 20 mm beklense başka köşesi o sırada içeri girerdi.
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    OnePair test_pair(box, box);
+    constexpr f32 eighth = 0.785398163f;
+    const BodyRecord lower = at({0.0, 0.0, 0.0}, test::rotation_about({0.0f, 0.0f, 1.0f}, eighth));
+    const Quat upper = test::rotation_about({1.0f, 0.0f, 0.0f}, eighth);
+    const f64 height = std::sqrt(2.0) - 0.001;
+    REQUIRE(!test_pair.refresh(lower, at({0.0, height, 0.0}, upper)));
+    REQUIRE_EQ(test_pair.pair().point_count, 1u);
+    REQUIRE(test_pair.refresh(lower, at({0.003, height, 0.0}, upper)));
+    REQUIRE(!test_pair.refresh(lower, at({0.008, height, 0.0}, upper)));
+}
+
 TEST_CASE(contact_uses_shape_offsets) {
     // İki gövde de dönük ve şekilleri merkezden kaymış, ama şekiller dünyada üst üste duruyor.
     const Hull lower_box = make_box({0.6f, 0.5f, 0.6f});

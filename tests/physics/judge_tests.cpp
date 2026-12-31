@@ -185,6 +185,28 @@ TEST_CASE(judge_finds_known_errors) {
     REQUIRE_LE(*opened.median_speed, physics_judge::max_median_speed);
 }
 
+TEST_CASE(judge_lists_the_deepest_pairs) {
+    const SceneData scene = resting_scene();
+    // Kutu her adımda biraz daha derine iner: en derin iki temas son iki ölçümünküdür.
+    const RecordData record = make_record(scene, [](u32 step, u32 body) {
+        return Point{0.0, body == box ? -0.0001 * step : 0.0, 0.0};
+    });
+    Judgement result;
+    std::string error;
+    REQUIRE(physics_judge::judge(scene, record, result, error, 2));
+    REQUIRE_EQ(result.deepest.size(), usize{2});
+    for (u32 i = 0; i < 2; ++i) {
+        const physics_judge::DeepPair& pair = result.deepest[i];
+        const u32 step = step_count - i * physics_judge::penetration_stride;
+        REQUIRE_EQ(pair.step, step);
+        REQUIRE_EQ(pair.body_a + pair.body_b, ground + box);
+        REQUIRE_EQ(pair.geometry_a, u32{physics_scene::geometry_box});
+        REQUIRE_EQ(pair.geometry_b, u32{physics_scene::geometry_box});
+        require_near(pair.depth, 0.0001 * step, 1e-9);
+    }
+    REQUIRE(judge(scene, record).deepest.empty());
+}
+
 TEST_CASE(judge_finds_jitter_and_lost_bodies) {
     const SceneData scene = resting_scene();
     // Bütün hareketliler her adımda 1 mm ileri geri gider: hiçbir yer kaymaz ama hız 0,06 m/s.

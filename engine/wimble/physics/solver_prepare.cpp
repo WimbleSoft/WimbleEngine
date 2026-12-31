@@ -229,6 +229,7 @@ void prepare_contacts(const ContactSources& sources, const ContactSet& contacts,
         const Softness& soft = sources.between_dynamic;
         const Softness& stiff = sources.with_fixed;
         batch.bias_rate = select(both_move, splat<W>(soft.bias_rate), splat<W>(stiff.bias_rate));
+        batch.deep_rate = select(both_move, splat<W>(sources.deep_rate), zero);
         batch.mass_scale = select(both_move, splat<W>(soft.mass_scale), splat<W>(stiff.mass_scale));
         batch.impulse_scale = select(both_move, splat<W>(soft.impulse_scale), splat<W>(stiff.impulse_scale));
 
@@ -261,8 +262,10 @@ void prepare_contacts(const ContactSources& sources, const ContactSet& contacts,
             const Vec3W<W> between = offset + (on_b - on_a);
             point.separation = dot(normal, between);
             // Yüzey yeniden kullanıldıkça iki nokta birbirinden kayar. Kuvvet iki gövdeye aynı dünya noktasından,
-            // ikisinin ortasından uygulanmazsa açısal momentum doğardı.
-            const Vec3W<W> half_way = keep<W>(used, between * half);
+            // ikisinin ortasından uygulanmazsa açısal momentum doğardı. Önceden kurulan temasın noktaları ise değecekleri
+            // anda birleşir: her gövdede kendi noktası doğrudur.
+            const auto touches = mask_and(used, less_equal(point.separation, splat<W>(contact_margin)));
+            const Vec3W<W> half_way = keep<W>(touches, between * half);
             r_a[k] = on_a + half_way;
             r_b[k] = on_b - half_way;
             point.arm_a = cross(r_a[k], normal);
@@ -286,19 +289,23 @@ void prepare_contacts(const ContactSources& sources, const ContactSet& contacts,
 
         // --- Sürtünme ve burulma, değen noktaların ortasında ---
 
-        // Listedeki bir nokta yüzeyden 20 mm uzakta olabilir. Ağırlık impulstan gelmez: kayan merkez gövdeyi eğer,
-        // eğilen gövdede yük daha çok kayar ve duran kutu titrerdi.
-        W nearness[4]; // değende 1, friction_range kadar uzakta ve boş noktada 0
+        // Listedeki bir nokta yüzeyden santimetrelerce uzakta olabilir. Ağırlık impulstan gelmez: kayan merkez gövdeyi
+        // eğer, eğilen gövdede yük daha çok kayar ve duran kutu titrerdi. Önceden kurulan temasta hiçbir nokta henüz
+        // değmez, uzaklık o zaman en yakınından ölçülür: önce o değecektir.
+        W nearest = splat<W>(1e30f);
         for (u32 k = 0; k < 4; ++k) {
-            const W left = fnma(splat<W>(1.0f / friction_range), batch.points[k].separation, one);
+            nearest = min(nearest, select(less(zero, active[k]), batch.points[k].separation, nearest));
+        }
+        nearest = max(nearest, zero);
+        W nearness[4]; // değende 1, ondan friction_range kadar uzakta ve boş noktada 0
+        for (u32 k = 0; k < 4; ++k) {
+            const W left = fnma(splat<W>(1.0f / friction_range), batch.points[k].separation - nearest, one);
             nearness[k] = active[k] * max(min(left, one), zero);
         }
-        const W total = (nearness[0] + nearness[1]) + (nearness[2] + nearness[3]);
-        const auto touching = less(zero, total);
-        const W share = inverse_or_zero(select(touching, total, count));
+        const W share = inverse_or_zero((nearness[0] + nearness[1]) + (nearness[2] + nearness[3]));
         W weights[4]; // toplamı 1, boş şeritte 0
         for (u32 k = 0; k < 4; ++k) {
-            weights[k] = select(touching, nearness[k], active[k]) * share;
+            weights[k] = nearness[k] * share;
         }
         const auto middle_of = [&weights](const Vec3W<W>(&points)[4]) -> Vec3W<W> {
             return add_scaled(add_scaled(add_scaled(points[0] * weights[0], points[1], weights[1]), points[2], weights[2]),

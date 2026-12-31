@@ -8,6 +8,7 @@
 #include "Chaos/Convex.h"
 #include "Chaos/Defines.h"
 #include "Chaos/HeightField.h"
+#include "Chaos/ImplicitObjectScaled.h"
 #include "Chaos/ImplicitObjectTransformed.h"
 #include "Chaos/ImplicitObjectUnion.h"
 #include "Chaos/PBDJointConstraintData.h"
@@ -16,6 +17,7 @@
 #include "Chaos/PhysicalMaterials.h"
 #include "Chaos/ShapeInstance.h"
 #include "Chaos/Sphere.h"
+#include "ChaosSolverConfiguration.h"
 #include "ChaosSolversModule.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformProcess.h"
@@ -32,6 +34,7 @@ namespace
 {
 
 namespace Format = physics_scene;
+using Chaos::FSingleParticlePhysicsProxy;
 
 constexpr double CmPerMeter = 100;
 constexpr double SquareCmPerMeter = 1e4; // eylemsizlik ve tork
@@ -46,6 +49,7 @@ struct FPhysicsOptions
 	int32 Partition = 0;
 	int32 Rounds = 5;
 	int32 Pace = 0;
+	float FrictionSpeed = 0.01f; // rad/s, eklem sürtünmesi bu hızda en büyük torkuna ulaşır. 0: sürtünme yok
 	bool bCcd = false;
 };
 
@@ -159,6 +163,12 @@ bool ReadScene(const FString& Path, FSceneTables& Scene)
 
 // --- Geometri ve malzeme ---
 
+// Unreal'in kutuya ve dışbükey gövdeye verdiği çarpışma payı, cm.
+double CollisionMargin(const FVector& Size)
+{
+	return FMath::Min(0.05 * Size.GetMin(), 10.0);
+}
+
 // Üçgen ağ için boş döner: S1-S4'te yok, hakem de ölçmüyor.
 Chaos::FImplicitObjectPtr MakeGeometry(const FSceneTables& Scene, const Format::Geometry& Geometry)
 {
@@ -175,19 +185,25 @@ Chaos::FImplicitObjectPtr MakeGeometry(const FSceneTables& Scene, const Format::
 	case Format::geometry_box:
 	{
 		const Chaos::FVec3 Half = ToCentimeters(Geometry.half_extents);
-		return Chaos::FImplicitObjectPtr(
-			new Chaos::TBox<Chaos::FReal, 3>(Chaos::FVec3(-Half.X, -Half.Y, -Half.Z), Chaos::FVec3(Half.X, Half.Y, Half.Z)));
+		const double Margin = CollisionMargin(FVector(2 * Half.X, 2 * Half.Y, 2 * Half.Z));
+		return Chaos::FImplicitObjectPtr(new Chaos::TBox<Chaos::FReal, 3>(
+			Chaos::FVec3(-Half.X, -Half.Y, -Half.Z), Chaos::FVec3(Half.X, Half.Y, Half.Z), Margin));
 	}
 	case Format::geometry_hull:
 	{
 		TArray<Chaos::FVec3f> Points;
 		Points.Reserve(static_cast<int32>(Geometry.vertex_count));
+		FBox Bounds(ForceInit);
 		for (uint32 I = 0; I < Geometry.vertex_count; ++I)
 		{
 			const float* const V = Scene.Vertices.GetData() + (static_cast<int64>(Geometry.first_vertex) + I) * 3;
 			Points.Add(Chaos::FVec3f(100.0f * V[0], 100.0f * V[2], 100.0f * V[1]));
+			Bounds += FVector(CmPerMeter * V[0], CmPerMeter * V[2], CmPerMeter * V[1]);
 		}
-		return Chaos::FImplicitObjectPtr(new Chaos::FConvex(Points, 0.0f));
+		// Pay Unreal'daki gibi sarmalayıcıda durur, içteki gövde paysızdır.
+		const TRefCountPtr<Chaos::FConvex> Convex(new Chaos::FConvex(Points, 0.0f));
+		return Chaos::FImplicitObjectPtr(MakeImplicitObjectPtr<Chaos::TImplicitObjectInstanced<Chaos::FConvex>>(
+			Convex, CollisionMargin(Bounds.GetSize())));
 	}
 	case Format::geometry_height_field:
 	{
@@ -387,9 +403,12 @@ public:
 		{
 			return false;
 		}
-		Solver->SetPositionIterations(Options.Iterations);
-		Solver->SetVelocityIterations(Options.Velocity);
-		Solver->SetProjectionIterations(Options.Projection);
+		// Geri kalan alanlar Unreal'in varsayılanıdır, sahneyi kuran motor da çözücüyü böyle ayarlar.
+		FChaosSolverConfiguration Config;
+		Config.PositionIterations = Options.Iterations;
+		Config.VelocityIterations = Options.Velocity;
+		Config.ProjectionIterations = Options.Projection;
+		Solver->ApplyConfig(Config);
 		Solver->SetGenerateCollisionData(false);
 		Solver->GetEvolution()->GetGravityForces().SetAcceleration(
 			Chaos::FVec3(0, 0, -CmPerMeter * Scene.Header.gravity), 0);
@@ -475,6 +494,7 @@ private:
 		{
 			Handle.SetObjectState(Chaos::EObjectStateType::Dynamic);
 			SetMass(Handle, Body);
+			Handle.SetInertiaConditioningEnabled(true);
 			Handle.SetV(ToCentimeters(Body.velocity));
 			Handle.SetW(ToAngular(Body.angular_velocity));
 			Handle.SetSleepType(Chaos::ESleepType::NeverSleep);
@@ -533,12 +553,29 @@ private:
 		Joint->SetAngularMotionTypesZ(Swing);
 		const double Cone = bHinge ? 0.0 : static_cast<double>(Source.cone);
 		Joint->SetAngularLimits(Chaos::FVec3(Twist, Cone, Cone));
-		if (Source.friction_torque > 0)
+		// Unreal'in eklem ayarları. FJointConstraint'in kendi kurucusunda projeksiyon kapalı.
+		Joint->SetProjectionEnabled(true);
+		Joint->SetProjectionLinearAlpha(1);
+		Joint->SetProjectionAngularAlpha(0);
+		Joint->SetProjectionLinearTolerance(5);
+		Joint->SetProjectionAngularTolerance(FMath::DegreesToRadians(180.0));
+		Joint->SetMassConditioningEnabled(true);
+		Joint->SetUseLinearSolver(true);
+		Joint->SetShockPropagationEnabled(false);
+		if (Source.friction_torque > 0 && Options.FrictionSpeed > 0)
 		{
-			// Sürtünme: 0,01 rad/s'den hızlı dönüşte tork hep en büyük değerindedir.
+			// Sürtünme: FrictionSpeed'den hızlı dönüşte tork hep en büyük değerindedir.
 			const double Torque = SquareCmPerMeter * Source.friction_torque;
-			const double Damping = Torque / 0.01;
-			Joint->SetAngularSLerpVelocityDriveEnabled(true);
+			const double Damping = Torque / Options.FrictionSpeed;
+			// Chaos, bir açısal ekseni kilitli eklemde SLerp sürücüsünü yok sayıyor.
+			if (bHinge)
+			{
+				Joint->SetAngularTwistVelocityDriveEnabled(true);
+			}
+			else
+			{
+				Joint->SetAngularSLerpVelocityDriveEnabled(true);
+			}
 			Joint->SetAngularDriveVelocityTarget(Chaos::FVec3(0, 0, 0));
 			Joint->SetAngularDriveDamping(Chaos::FVec3(Damping, Damping, Damping));
 			Joint->SetAngularDriveMaxTorque(Chaos::FVec3(Torque, Torque, Torque));
@@ -658,8 +695,10 @@ bool WriteRecord(const FSceneTables& Scene, const FPhysicsOptions& Options, int3
 	Header.version = Format::format_version;
 	Header.content_id = Scene.Header.content_id;
 	FCStringAnsi::Snprintf(Header.engine, sizeof(Header.engine), "chaos");
-	FCStringAnsi::Snprintf(Header.settings, sizeof(Header.settings), "iterations=%d velocity=%d projection=%d partition=%d ccd=%d",
-		Options.Iterations, Options.Velocity, Options.Projection, Options.Partition, Options.bCcd ? 1 : 0);
+	// Kısa adlar: alan 64 bayt.
+	FCStringAnsi::Snprintf(Header.settings, sizeof(Header.settings), "it=%d vel=%d proj=%d part=%d ccd=%d friction_speed=%g",
+		Options.Iterations, Options.Velocity, Options.Projection, Options.Partition, Options.bCcd ? 1 : 0,
+		static_cast<double>(Options.FrictionSpeed));
 	Header.body_count = Scene.Header.body_count;
 	Header.step_count = Scene.Header.step_count;
 	Header.frame_count = Scene.Header.step_count;
@@ -757,10 +796,11 @@ int32 RunPhysicsBench(int32 Threads)
 	FParse::Value(Line, TEXT("-partition="), Options.Partition);
 	FParse::Value(Line, TEXT("-rounds="), Options.Rounds);
 	FParse::Value(Line, TEXT("-pace="), Options.Pace);
+	FParse::Value(Line, TEXT("-friction_speed="), Options.FrictionSpeed);
 	Options.bCcd = FParse::Param(Line, TEXT("ccd"));
 	if (Options.Scene.IsEmpty() || Options.Out.IsEmpty() || Options.Iterations < 1 || Options.Velocity < 0 ||
 		Options.Projection < 0 || Options.Partition < 0 || Options.Partition > 2 || Options.Rounds < 1 ||
-		(Options.Pace != 0 && Options.Pace != 60))
+		(Options.Pace != 0 && Options.Pace != 60) || !(Options.FrictionSpeed >= 0))
 	{
 		return 2;
 	}

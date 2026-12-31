@@ -315,8 +315,11 @@ TEST_CASE(cooked_hull_pairs_match_brute_force) {
 TEST_CASE(cached_axis_follows_small_motion) {
     CookArena scope;
     std::mt19937 random(12);
+    // exact_separations, yavaş derlemede çağrı başına 20 ms sürer: orada değmeyen duruşların çoğunda atlanır.
+    constexpr u32 rounds = test::slow_divisor == 1 ? 60 : 3;
+    constexpr u32 apart_interval = test::slow_divisor == 1 ? 1 : 16;
     u32 touching = 0;
-    for (u32 round = 0; round < 60 / test::slow_divisor; ++round) {
+    for (u32 round = 0; round < rounds; ++round) {
         scope.arena.reset();
         const Hull* a = cook(scope.arena, random_cloud(random, 20, 0.5f));
         const Hull* b = cook(scope.arena, random_cloud(random, 20, 0.5f));
@@ -326,29 +329,58 @@ TEST_CASE(cached_axis_follows_small_motion) {
         const Vec3 spin = normalize(test::random_vec3(random));
         SatCache cache;
         // Uzaktan yaklaşıp 1 cm girene kadar, dönerek.
+        u32 place = 0;
         for (f32 distance = 1.6f; distance > 0.2f; distance -= 0.005f) {
-            const Mat3 turn = mat3_from_quat(rotation);
             const Vec3 position = direction * distance;
             const HullContact contact = collide_hulls(*a, *b, rotation, position, cache);
-            const ExactSeparation exact = exact_separations(*a, *b, turn, position);
-            REQUIRE_LT(contact.separation, exact.best + 1e-4f);
-            if (contact.point_count == 0) {
-                REQUIRE_GT(exact.best, 0.0f);
-            } else {
-                ++touching;
-                REQUIRE_LT(std::abs(separation_along(*a, *b, turn, position, contact.normal) - contact.separation),
-                           1e-4f);
-                // Saklanan eksen 5 mm'den derinde kullanılmaz, derinliği en çok 1 cm yanılır.
-                REQUIRE_GT(contact.separation, exact.facet - 0.0105f);
+            if (contact.point_count != 0 || place % apart_interval == 0) {
+                const Mat3 turn = mat3_from_quat(rotation);
+                const ExactSeparation exact = exact_separations(*a, *b, turn, position);
+                REQUIRE_LT(contact.separation, exact.best + 1e-4f);
+                if (contact.point_count == 0) {
+                    REQUIRE_GT(exact.best, 0.0f);
+                } else {
+                    ++touching;
+                    REQUIRE_LT(std::abs(separation_along(*a, *b, turn, position, contact.normal) - contact.separation),
+                               1e-4f);
+                    // Saklanan eksen 5 mm'den derinde kullanılmaz, derinliği en çok 1 cm yanılır.
+                    REQUIRE_GT(contact.separation, exact.facet - 0.0105f);
+                }
+                if (exact.best < -0.01f) {
+                    break;
+                }
             }
-            if (exact.best < -0.01f) {
-                break;
-            }
+            ++place;
             rotation = normalize(test::rotation_about(spin, 0.01f) * rotation);
         }
         test::progress();
     }
     REQUIRE_GT(touching, 60u / test::slow_divisor);
+}
+
+TEST_CASE(contact_includes_corners_beside_the_lowest_face) {
+    // Dar tabanının üstünde duran taş. Tabanın 25 cm yanında, 10 mm yukarıda kalan köşeleri de yüzeyin noktasıdır:
+    // olmasalar taş, yüzey yeniden hesaplanana kadar o yana devrilip içeri girerdi.
+    CookArena scope;
+    std::vector<Vec3> points;
+    for (const f32 x : {-1.0f, 1.0f}) {
+        for (const f32 z : {-0.2f, 0.2f}) {
+            points.push_back({0.1f * x, -0.2f, z});
+            points.push_back({0.35f * x, -0.19f, z});
+            points.push_back({0.35f * x, 0.2f, z});
+        }
+    }
+    const Hull* stone = cook(scope.arena, points);
+    REQUIRE(stone != nullptr);
+    const Hull ground = make_box({5.0f, 0.5f, 5.0f});
+    SatCache cache;
+    const HullContact contact = collide_hulls(ground, *stone, test::no_rotation, {0.0f, 0.7f, 0.0f}, cache);
+    REQUIRE_EQ(contact.point_count, 4u);
+    f32 farthest = 0.0f;
+    for (u32 i = 0; i < contact.point_count; ++i) {
+        farthest = std::fmax(farthest, std::abs(contact.points[i].on_b.x));
+    }
+    REQUIRE_GT(farthest, 0.3f);
 }
 
 TEST_CASE(cooked_hull_touches_round_shapes) {

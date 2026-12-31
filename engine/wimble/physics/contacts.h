@@ -82,11 +82,11 @@ struct alignas(64) ContactPair {
     u32 shape_b;
     u32 body_a;
     u32 body_b;
-    // Son tam hesaptaki duruş, B'nin A'ya göresi.
+    // Son tam hesaptaki duruş, B'nin A'ya göresi. Teması önceden kurulan hızlı çiftte değme anının tahmini.
     Vec3 position;
     Quat rotation;
     f32 allowed_motion; // o zamandan beri bu kadar oynadıysa yüzey yeniden hesaplanmaz
-    f32 reuse_motion; // noktası olan yüzey için allowed_motion
+    f32 reuse_motion; // noktası olan yüzey için en büyük allowed_motion
     f32 radius_b;
     u32 manifold; // yoksa no_index
     SatCache cache; // üçgen modelde a zincirin boyu, b değen yüzeyler; b büyükse çift zincirin uzamasını bekliyor
@@ -251,7 +251,8 @@ private:
 // cross(normal, bu). solver_prepare.cpp'deki sekizlisiyle aynı kural.
 [[nodiscard]] Vec3 contact_tangent(const Vec3& normal);
 
-// Çiftin temasını iki gövdenin bu duruşuna getirir. Az oynadıysa yalnızca uzaklıkları günceller ve true döner.
+// Çiftin temasını iki gövdenin bu duruşuna getirir. Az oynadıysa yalnızca uzaklıkları günceller ve true döner. Ayrık
+// ama kayıttaki hızlarla bu adımda derine girecek çiftin teması şimdiden kurulur, noktaların uzaklığı aradaki boşluktur.
 // manifold çiftin yüzeyidir. Çift o ana kadar değmiyorsa boş bir yuva verilir, değerse bütün alanları yazılır.
 bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a, const BodyRecord& b,
                      const ShapeTable& shapes);

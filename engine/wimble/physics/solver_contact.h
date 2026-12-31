@@ -47,9 +47,10 @@ struct alignas(64) ContactBatch {
     SymmetricW<W> inverse_inertia_a;
     SymmetricW<W> inverse_inertia_b;
     W bias_rate;
+    W deep_rate; // sabit cisimle 0
     W mass_scale;
     W impulse_scale;
-    Vec3W<W> center_a; // sürtünme noktası, gövdelerin merkezinden; ikisi aynı dünya noktasıdır
+    Vec3W<W> center_a; // sürtünme noktası, gövdelerin merkezinden; değen yüzeyde ikisi aynı dünya noktasıdır
     Vec3W<W> center_b;
     ContactBatchPoint<W> points[4];
     W coupling[6]; // 01, 02, 03, 12, 13, 23
@@ -85,6 +86,7 @@ struct ContactSources {
     Softness with_fixed;
     f32 inverse_dt;
     const Material* materials; // dünyanın tablosu
+    f32 deep_rate; // iki hareketli arasında, deep_contact'ten derindeki kısma eklenen bias_rate
 };
 
 // batches, rengin ilk grubu; begin ve end o renkteki gruplardır.

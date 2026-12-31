@@ -42,6 +42,9 @@ struct SatCache {
     u8 b = 0;
 };
 
+// Kimliğinde bu bit olan nokta, çaprazlaşan iki kenarın arasındadır.
+inline constexpr u32 edge_point_id = 1u << 19;
+
 struct HullContactPoint {
     Vec3 on_a; // A'nın ekseninde
     Vec3 on_b; // B'nin ekseninde
@@ -56,9 +59,10 @@ struct HullContact {
     u32 triangles[4]; // noktanın üçgeni, yalnızca collide_mesh ve collide_terrain yazar
 };
 
-// contact_margin'e kadar temas kurar.
+// contact_margin'e kadar temas kurar. reach daha uzaksa, değen yüzeyde boş kalan yerlere o uzaklığa kadar olan noktalar
+// da girer.
 [[nodiscard]] HullContact collide_hulls(const Hull& a, const Hull& b, const Quat& rotation, const Vec3& position,
-                                        SatCache& cache);
+                                        SatCache& cache, f32 reach = contact_margin);
 
 // Bir gövdeyi bir modelin üçgenleriyle sırayla dener. Üçgen A'dır.
 class TriangleHullCollider {

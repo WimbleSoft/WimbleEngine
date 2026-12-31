@@ -1,11 +1,15 @@
 #include "wimble/physics/solver_contact.h"
 
+#include "wimble/physics/tuning.h"
+
 namespace wimble::physics {
 
 namespace {
 
 constexpr f32 max_push_speed = 3.0f;
 constexpr f32 min_bounce_speed = 1.0f;
+// Dört köşesine düşen kutuda tek tur, geri sekme hızının %3,5'ini alır ve kutuyu döndürür. İkincisinde kalan %0,5'tir.
+constexpr u32 bounce_passes = 2;
 constexpr f32 tiny = 1e-30f;
 
 // Birkaç yuvada geçen gövdenin hızı, parçalarının ortalamasıdır. Farklar toplanır ki SolverBody'nin öbür alanları
@@ -177,7 +181,9 @@ void solve_batches(ContactBatch<W>* batches, SolverBody* bodies, u32 begin, u32 
             W wanted;
             if constexpr (use_bias) {
                 const auto open = less(zero, separation);
-                const W push_speed = max(separation * batch.bias_rate, splat<W>(-max_push_speed));
+                const W deeper = min(separation + splat<W>(tuning::deep_contact), zero);
+                const W push_speed =
+                    max(fma(deeper, batch.deep_rate, separation * batch.bias_rate), splat<W>(-max_push_speed));
                 const W bias = select(open, closing_speed, push_speed);
                 const W mass_scale = select(open, splat<W>(1.0f), batch.mass_scale);
                 const W impulse_scale = select(open, zero, batch.impulse_scale);
@@ -252,22 +258,25 @@ void apply_restitution(ContactBatch<W>* batches, SolverBody* bodies, u32 begin, 
         }
         Motion<W> a = load_motion<W>(bodies, batch.body_a);
         Motion<W> b = load_motion<W>(bodies, batch.body_b);
-        W speeds[4];
-        find_speeds(batch, a, b, speeds);
-        W changes[4];
-        solve_in_turn(batch, speeds, changes, [&](u32 index, const W& speed) -> W {
-            ContactBatchPoint<W>& point = batch.points[index];
-            const W& approach = batch.approach_speed[index];
-            // Impuls hiç oluşmadıysa cisimler birbirine değmemiştir.
-            const auto bounces = mask_and(mask_and(less(approach, threshold), less(zero, batch.largest_impulse[index])),
-                                          less(zero, batch.restitution));
-            const W old = point.impulse;
-            const W wanted = fnma(point.mass, fma(batch.restitution, approach, speed), old);
-            point.impulse = select(bounces, max(wanted, zero), old);
-            return point.impulse - old;
-        });
-        batch.total_impulse = batch.total_impulse + ((changes[0] + changes[1]) + (changes[2] + changes[3]));
-        push_along_normal(batch, a, b, changes);
+        for (u32 pass = 0; pass < bounce_passes; ++pass) {
+            W speeds[4];
+            find_speeds(batch, a, b, speeds);
+            W changes[4];
+            solve_in_turn(batch, speeds, changes, [&](u32 index, const W& speed) -> W {
+                ContactBatchPoint<W>& point = batch.points[index];
+                const W& approach = batch.approach_speed[index];
+                // Impuls hiç oluşmadıysa cisimler birbirine değmemiştir.
+                const auto bounces =
+                    mask_and(mask_and(less(approach, threshold), less(zero, batch.largest_impulse[index])),
+                             less(zero, batch.restitution));
+                const W old = point.impulse;
+                const W wanted = fnma(point.mass, fma(batch.restitution, approach, speed), old);
+                point.impulse = select(bounces, max(wanted, zero), old);
+                return point.impulse - old;
+            });
+            batch.total_impulse = batch.total_impulse + ((changes[0] + changes[1]) + (changes[2] + changes[3]));
+            push_along_normal(batch, a, b, changes);
+        }
         store_motions(batch, bodies, a, b);
     }
 }

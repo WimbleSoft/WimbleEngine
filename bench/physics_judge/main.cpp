@@ -3,11 +3,14 @@
 #include "wimble/core/file.h"
 #include "wimble/core/log.h"
 
+#include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 namespace {
@@ -41,6 +44,36 @@ std::string millimeters(const std::optional<double>& meters) {
     return meters ? number(*meters * 1000.0) : "null";
 }
 
+const char* geometry_name(std::uint32_t kind) {
+    switch (kind) {
+    case physics_scene::geometry_sphere:
+        return "sphere";
+    case physics_scene::geometry_capsule:
+        return "capsule";
+    case physics_scene::geometry_box:
+        return "box";
+    case physics_scene::geometry_hull:
+        return "hull";
+    case physics_scene::geometry_height_field:
+        return "height_field";
+    default:
+        return "unknown";
+    }
+}
+
+std::string list_pairs(const std::vector<physics_judge::DeepPair>& pairs) {
+    std::string text = "[";
+    for (const physics_judge::DeepPair& pair : pairs) {
+        text += text.size() == 1 ? "\n" : ",\n";
+        text += "        {\"step\": " + std::to_string(pair.step) + ", \"body_a\": " + std::to_string(pair.body_a) +
+                ", \"body_b\": " + std::to_string(pair.body_b) +
+                ", \"shape_a\": " + quoted(geometry_name(pair.geometry_a)) +
+                ", \"shape_b\": " + quoted(geometry_name(pair.geometry_b)) +
+                ", \"depth_mm\": " + number(pair.depth * 1000.0) + "}";
+    }
+    return text + (pairs.empty() ? "]" : "\n      ]");
+}
+
 std::string describe(const char* path, const physics_scene::RecordHeader& header,
                      const physics_judge::Judgement& result) {
     const bool measured = result.finite && result.contacts != 0;
@@ -68,6 +101,9 @@ std::string describe(const char* path, const physics_scene::RecordHeader& header
     add("joint_gap_max_mm", millimeters(result.joint_gap ? result.joint_gap->most : none));
     add("joint_samples_excluded_ratio", result.joint_gap ? number(result.excluded_joint_ratio) : "null");
     add("median_speed_m_s", result.median_speed ? number(*result.median_speed) : "null");
+    if (!result.deepest.empty()) {
+        add("deepest_pairs", list_pairs(result.deepest));
+    }
     text += std::string("      \"passed\": ") + (result.passed ? "true" : "false") + "\n    }";
     return text;
 }
@@ -79,6 +115,7 @@ int main(int argc, char** argv) {
     const char* scene_path = nullptr;
     const char* json_path = nullptr;
     std::vector<const char*> records;
+    std::uint32_t pair_count = 0; // kayıt başına yazılacak en derin çiftler
     bool known = true;
     for (int i = 1; i < argc; ++i) {
         const std::string_view argument = argv[i];
@@ -86,13 +123,17 @@ int main(int argc, char** argv) {
             scene_path = argv[++i];
         } else if (argument == "--out" && i + 1 < argc) {
             json_path = argv[++i];
+        } else if (argument == "--pairs" && i + 1 < argc) {
+            const std::string_view value = argv[++i];
+            const auto [end, failure] = std::from_chars(value.data(), value.data() + value.size(), pair_count);
+            known = known && failure == std::errc() && end == value.data() + value.size();
         } else {
             known = known && !argument.starts_with("--");
             records.push_back(argv[i]);
         }
     }
     if (!known || scene_path == nullptr || json_path == nullptr || records.empty()) {
-        wimble::log_error("usage: wimble_physics_judge --scene <file> --out <json> <record>...");
+        wimble::log_error("usage: wimble_physics_judge --scene <file> --out <json> [--pairs <count>] <record>...");
         return 2;
     }
 
@@ -113,7 +154,7 @@ int main(int argc, char** argv) {
         if (!samples::physics::read_record(records[i], record)) {
             return 1;
         }
-        if (!physics_judge::judge(scene, record, result, error)) {
+        if (!physics_judge::judge(scene, record, result, error, pair_count)) {
             wimble::log_error("%s: %s", records[i], error.c_str());
             return 1;
         }

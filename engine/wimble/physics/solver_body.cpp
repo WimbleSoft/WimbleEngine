@@ -177,11 +177,16 @@ void integrate_positions(const SolverBodies& bodies, u32 begin, u32 end) {
         const auto address = [&](u32 lane) { return as_floats(targets[lane]) + 8; };
         W delta[8];
         load_rows(delta, address);
+        // Kısıtlar hızı ilerletmedeki sınırın üstüne çıkarabilir: dağılan bir yığın adımda kilometrelerce giderdi.
+        Vec3W<W> velocity{motion[0], motion[1], motion[2]};
+        Vec3W<W> angular_velocity{motion[3], motion[4], motion[5]};
+        limit_length(velocity, max_speed);
+        limit_length(angular_velocity, max_substep_angle / bodies.dt);
 
         // math/quat.h'deki integrate'in sekizlisi: q += (w * dt / 2) * q, sonra birim uzunluk.
-        const W x = motion[3] * half_dt;
-        const W y = motion[4] * half_dt;
-        const W z = motion[5] * half_dt;
+        const W x = angular_velocity.x * half_dt;
+        const W y = angular_velocity.y * half_dt;
+        const W z = angular_velocity.z * half_dt;
         const QuatW<W> q{delta[4], delta[5], delta[6], delta[7]};
         const W next_x = fnma(z, q.y, fma(y, q.z, fma(x, q.w, q.x)));
         const W next_y = fnma(x, q.z, fma(z, q.x, fma(y, q.w, q.y)));
@@ -190,9 +195,9 @@ void integrate_positions(const SolverBodies& bodies, u32 begin, u32 end) {
         const W square = fma(next_w, next_w, fma(next_z, next_z, fma(next_y, next_y, next_x * next_x)));
         const W scale = one / sqrt(square);
 
-        W result[8] = {fma(motion[0], dt, delta[0]),
-                       fma(motion[1], dt, delta[1]),
-                       fma(motion[2], dt, delta[2]),
+        W result[8] = {fma(velocity.x, dt, delta[0]),
+                       fma(velocity.y, dt, delta[1]),
+                       fma(velocity.z, dt, delta[2]),
                        delta[3],
                        next_x * scale,
                        next_y * scale,

@@ -78,38 +78,53 @@ std::vector<u64> run(World& world, JobSystem& jobs, u32 steps) {
     return hashes;
 }
 
+// Dosyadan geçen sahne, doğrudan kurulanla aynı bitlere varır.
+void require_round_trip(const char* name) {
+    // Yavaş preset'te birkaç adım yeter: kurulumdaki fark ilk hash'te görünür.
+    const u32 steps = test::slow_divisor == 1 ? 150 : 5;
+    test::JobScope jobs(JobSystemDesc{.worker_count = 4});
+    SceneData made;
+    REQUIRE(samples::physics::make_scene(name, made));
+    const SceneData scene = write_and_read(made);
+    REQUIRE_EQ(std::string_view(scene.header.name), std::string_view(name));
+    REQUIRE_EQ(samples::physics::scene_content_id(scene), made.header.content_id);
+    REQUIRE_EQ(scene.header.content_id, made.header.content_id);
+    test::progress();
+
+    std::vector<u64> from_file;
+    {
+        const auto world = std::make_unique<SceneWorld>();
+        REQUIRE(world->init(scene, *jobs, 4));
+        from_file = run(world->world(), *jobs, steps);
+    }
+    test::progress();
+
+    Arena arena; // dünyadan sonra yok olmalı
+    REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 16 * mib}));
+    const auto world = std::make_unique<World>();
+    build_directly(name, *world, *jobs, arena);
+    const std::vector<u64> directly = run(*world, *jobs, steps);
+    for (usize i = 0; i < directly.size(); ++i) {
+        REQUIRE_EQ(from_file[i], directly[i]);
+    }
+}
+
 } // namespace
 
-TEST_CASE(scene_file_round_trip) {
-    const u32 steps = 150 / test::slow_divisor;
-    test::JobScope jobs(JobSystemDesc{.worker_count = 4});
-    for (const char* const name : samples::physics::scene_names) {
-        SceneData made;
-        REQUIRE(samples::physics::make_scene(name, made));
-        const SceneData scene = write_and_read(made);
-        REQUIRE_EQ(std::string_view(scene.header.name), std::string_view(name));
-        REQUIRE_EQ(samples::physics::scene_content_id(scene), made.header.content_id);
-        REQUIRE_EQ(scene.header.content_id, made.header.content_id);
-        test::progress();
+TEST_CASE(scene_file_round_trip_s1) {
+    require_round_trip("S1");
+}
 
-        std::vector<u64> from_file;
-        {
-            const auto world = std::make_unique<SceneWorld>();
-            REQUIRE(world->init(scene, *jobs, 4));
-            from_file = run(world->world(), *jobs, steps);
-        }
-        test::progress();
+TEST_CASE(scene_file_round_trip_s2) {
+    require_round_trip("S2");
+}
 
-        Arena arena; // dünyadan sonra yok olmalı
-        REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 16 * mib}));
-        const auto world = std::make_unique<World>();
-        build_directly(name, *world, *jobs, arena);
-        const std::vector<u64> directly = run(*world, *jobs, steps);
-        for (usize i = 0; i < directly.size(); ++i) {
-            REQUIRE_EQ(from_file[i], directly[i]);
-        }
-        test::progress();
-    }
+TEST_CASE(scene_file_round_trip_s3) {
+    require_round_trip("S3");
+}
+
+TEST_CASE(scene_file_round_trip_s4) {
+    require_round_trip("S4");
 }
 
 // S1-S4'te olmayan üçgen ağ: iki üçgenlik zeminde duran küre.
