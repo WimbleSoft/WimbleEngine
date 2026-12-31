@@ -61,11 +61,11 @@ HullContact collide_shapes(const Shape& a, const Shape& b, const Pose& pose, Sat
                : collide_round_shapes(a, b, shapes.rotation, shapes.position);
 }
 
-// B'nin en hızlı noktasının bu adımda A'ya göre alacağı yol.
-f32 step_distance(const BodyRecord& a, const BodyRecord& b, f32 radius_b) {
+// B'nin en hızlı noktasının seconds içinde A'ya göre alacağı yol.
+f32 distance_in(const BodyRecord& a, const BodyRecord& b, f32 radius_b, f32 seconds) {
     const Vec3 offset = to_vec3(b.position - a.position);
     const Vec3 linear = b.velocity - a.velocity - cross(a.angular_velocity, offset);
-    return (length(linear) + length(b.angular_velocity - a.angular_velocity) * radius_b) * step_dt;
+    return (length(linear) + length(b.angular_velocity - a.angular_velocity) * radius_b) * seconds;
 }
 
 // Gövdeler kayıttaki hızlarıyla seconds kadar gidince. Dönen gövdeye göre yol düz değildir, ikisi ayrı ilerletilir.
@@ -75,10 +75,10 @@ Pose pose_after(const BodyRecord& a, const BodyRecord& b, f32 seconds) {
     return {to_a * integrate(b.rotation, b.angular_velocity, seconds), rotate(to_a, offset)};
 }
 
-// Uzaklaşan ya da birbirinin yanından geçen hızlı çift, şimdi ayıran eksende adımın sonunda da ayrıksa iç içe olamaz:
+// Uzaklaşan ya da birbirinin yanından geçen hızlı çift, şimdi ayıran eksende sürenin sonunda da ayrıksa iç içe olamaz:
 // son duruşu denemek gerekmez. Eksen dünyada sabit tutulur, dönüşün payı en uzak noktalarınkidir.
 bool stays_apart(const Shape& shape_a, const Shape& shape_b, const BodyRecord& a, const BodyRecord& b, f32 gap,
-                 const SatCache& cache) {
+                 const SatCache& cache, f32 seconds) {
     if (shape_a.type != ShapeType::hull || shape_b.type != ShapeType::hull) {
         return false;
     }
@@ -90,20 +90,20 @@ bool stays_apart(const Shape& shape_a, const Shape& shape_b, const BodyRecord& a
     }
     const f32 along = dot(rotate(turn_a, axis), b.velocity - a.velocity);
     const f32 turning = length(a.angular_velocity) * shape_a.radius + length(b.angular_velocity) * shape_b.radius;
-    return gap + (along - turning) * step_dt >= 0.0f;
+    return gap + (along - turning) * seconds >= 0.0f;
 }
 
-// Ayrık çift adımın sonunda unpredicted_depth'ten derinde olacaksa teması, değmeye predicted_gap kala olan duruşta bulur
-// ve found_at'i oraya getirir. Yoksa noktasız döner. gap, şimdiki uzaklık.
+// Ayrık çift sürenin sonunda unpredicted_depth'ten derinde olacaksa teması, değmeye predicted_gap kala olan duruşta
+// bulur ve found_at'i oraya getirir. Yoksa noktasız döner. gap, şimdiki uzaklık.
 HullContact predict_contact(const Shape& shape_a, const Shape& shape_b, const BodyRecord& a, const BodyRecord& b,
-                            f32 gap, f32 reach, Pose& found_at, SatCache& cache) {
+                            f32 gap, f32 reach, f32 seconds, Pose& found_at, SatCache& cache) {
     SatCache end_cache = cache;
-    const HullContact end = collide_shapes(shape_a, shape_b, pose_after(a, b, step_dt), end_cache);
+    const HullContact end = collide_shapes(shape_a, shape_b, pose_after(a, b, seconds), end_cache);
     HullContact contact{};
     if (end.point_count == 0 || end.separation >= -tuning::unpredicted_depth) {
         return contact;
     }
-    // Adımın, çiftin ayrık ve iç içe olduğu bilinen iki anı. Aradaki uzaklık düz değişiyor sayılır, tutmazsa aralık
+    // Sürenin, çiftin ayrık ve iç içe olduğu bilinen iki anı. Aradaki uzaklık düz değişiyor sayılır, tutmazsa aralık
     // daralır.
     f32 before = 0.0f;
     f32 after = 1.0f;
@@ -111,7 +111,7 @@ HullContact predict_contact(const Shape& shape_a, const Shape& shape_b, const Bo
     for (u32 i = 0; i < prediction_tries; ++i) {
         const f32 target = gap > 2.0f * predicted_gap ? predicted_gap : 0.5f * gap;
         const f32 part = before + (after - before) * (gap - target) / (gap - overlap);
-        found_at = pose_after(a, b, part * step_dt);
+        found_at = pose_after(a, b, part * seconds);
         contact = collide_shapes(shape_a, shape_b, found_at, cache, reach);
         if (contact.point_count == 0) {
             before = part;
@@ -157,11 +157,12 @@ void update_separations(Manifold& manifold, const Mat3& turn, const Vec3& positi
     }
 }
 
-// Cisimler şu anda ayrık: düzlemin altında kalan nokta öbür cismin yanındadır ve uzaklaşıyordur, itmemeli.
-void drop_sunk_points(Manifold& manifold) {
+// Cisimler şu anda en çok -lowest kadar iç içe: düzlemin daha altında kalan nokta öbür cismin yanındadır ve
+// uzaklaşıyordur, itmemeli.
+void drop_sunk_points(Manifold& manifold, f32 lowest) {
     u32 kept = 0;
     for (u32 i = 0; i < manifold.point_count; ++i) {
-        if (manifold.points[i].separation >= 0.0f) {
+        if (manifold.points[i].separation >= lowest) {
             manifold.points[kept++] = manifold.points[i];
         }
     }
@@ -241,6 +242,96 @@ void write_surface(Manifold& manifold, const OldSurface& old, const Shape& shape
             }
         }
     }
+}
+
+// Noktası olan yüzey, çift found_at'ten bu kadar oynayana kadar yenilenmez.
+void keep_until_moved(ContactPair& pair, const Manifold& manifold, const Pose& found_at) {
+    pair.position = found_at.position;
+    pair.rotation = found_at.rotation;
+    // Yüz temasında 20 mm içindeki köşeler zaten yüzeyin noktasıdır. Kenar teması ise yakındaki öbür köşeleri bilmez.
+    const bool on_edges = pair.point_count == 1 && (manifold.points[0].id & edge_point_id) != 0;
+    pair.allowed_motion = on_edges ? tuning::edge_reuse * pair.reuse_motion : pair.reuse_motion;
+}
+
+f32 lowest_separation(const Manifold& manifold, const Pose& pose) {
+    const Mat3 turn = mat3_from_quat(pose.rotation);
+    f32 lowest = 1e30f;
+    for (u32 i = 0; i < manifold.point_count; ++i) {
+        const ManifoldPoint& point = manifold.points[i];
+        const f32 separation = dot(manifold.normal, turn * point.anchor_b + pose.position - point.anchor_a);
+        lowest = separation < lowest ? separation : lowest;
+    }
+    return lowest;
+}
+
+// Noktasız çiftin yeni yolundaki teması.
+bool find_first_points(ContactPair& pair, Manifold& surface, const BodyRecord& a, const BodyRecord& b, f32 seconds,
+                       const ShapeTable& shapes) {
+    const Pose now = relative_pose(a, b);
+    const f32 distance = distance_in(a, b, pair.radius_b, seconds);
+    if (has_kept_still(pair, now, distance - unpredicted_distance)) {
+        return false;
+    }
+    const Shape& shape_a = shapes[pair.shape_a];
+    const Shape& shape_b = shapes[pair.shape_b];
+    f32 reach = distance > contact_margin ? distance : contact_margin;
+    reach = reach < tuning::max_point_reach ? reach : tuning::max_point_reach;
+    HullContact contact = collide_shapes(shape_a, shape_b, now, pair.cache, reach);
+    Pose found_at = now;
+    const bool is_apart = contact.point_count == 0;
+    if (is_apart) {
+        const f32 gap = contact.separation;
+        if (gap >= distance - tuning::unpredicted_depth ||
+            stays_apart(shape_a, shape_b, a, b, gap, pair.cache, seconds)) {
+            return false;
+        }
+        contact = predict_contact(shape_a, shape_b, a, b, gap, reach, seconds, found_at, pair.cache);
+        if (contact.point_count == 0) {
+            return false;
+        }
+    }
+    start_surface(surface, pair);
+    write_surface(surface, OldSurface{}, shape_a, shape_b, contact);
+    if (is_apart) {
+        update_separations(surface, mat3_from_quat(now.rotation), now.position);
+        drop_sunk_points(surface, 0.0f);
+    } else if (lowest_separation(surface, pose_after(a, b, seconds)) >= -tuning::unpredicted_depth) {
+        return false; // sonraki adımın araması yeter
+    }
+    pair.point_count = surface.point_count;
+    keep_until_moved(pair, surface, found_at);
+    return pair.point_count != 0;
+}
+
+// Çözülen yüzeyin bilmediği bir köşe derine girecekse, onun yüzeyi.
+bool find_missing_points(const ContactPair& pair, const Manifold& solved, Manifold& surface, const BodyRecord& a,
+                         const BodyRecord& b, f32 seconds, const ShapeTable& shapes) {
+    const Pose end = pose_after(a, b, seconds);
+    const f32 known = lowest_separation(solved, end);
+    const f32 limit = (known < 0.0f ? known : 0.0f) - tuning::unpredicted_depth;
+    // Yüzey bulunurken B'nin hiçbir köşesi noktalarından alçakta değildi. O zamandan beri merkezle birlikte indiler,
+    // dönüş de en uzaktakini en çok bu kadar indirir. Taşların çoğu burada elenir, eksen aranmaz.
+    const Quat change = conjugate(pair.rotation) * end.rotation;
+    const f32 turned = 2.0f * length(Vec3{change.x, change.y, change.z}) * pair.radius_b;
+    const f32 lowest = lowest_separation(solved, {pair.rotation, pair.position}) +
+                       dot(solved.normal, end.position - pair.position) - turned;
+    if (lowest >= limit) {
+        return false;
+    }
+    const Shape& shape_a = shapes[pair.shape_a];
+    const Shape& shape_b = shapes[pair.shape_b];
+    SatCache cache = pair.cache;
+    const HullContact contact = collide_shapes(shape_a, shape_b, end, cache);
+    if (contact.point_count == 0 || contact.separation >= limit) {
+        return false;
+    }
+    start_surface(surface, pair);
+    write_surface(surface, OldSurface{}, shape_a, shape_b, contact);
+    const Pose now = relative_pose(a, b);
+    const f32 known_now = lowest_separation(solved, now);
+    update_separations(surface, mat3_from_quat(now.rotation), now.position);
+    drop_sunk_points(surface, (known_now < 0.0f ? known_now : 0.0f) - tuning::unpredicted_depth);
+    return surface.point_count != 0;
 }
 
 } // namespace
@@ -647,7 +738,7 @@ u32 find_still_pairs(const ContactPair* const (&pairs)[8], u32 lanes, const Body
     const W spin = sqrt(dot(turned, turned));
     W motion = fma(spin + spin, high[5], sqrt(dot(moved, moved)));
     if (any_apart) {
-        // step_distance'ın sekizlisi.
+        // distance_in'in sekizlisi, bütün adım için.
         W speeds_a[8];
         load_rows(speeds_a, [&](u32 lane) { return as_floats(*a[lane]) + 8; });
         W speeds_b[8];
@@ -667,7 +758,7 @@ u32 find_still_pairs(const ContactPair* const (&pairs)[8], u32 lanes, const Body
 bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a, const BodyRecord& b,
                      const ShapeTable& shapes) {
     const Pose pose = relative_pose(a, b);
-    const f32 distance = step_distance(a, b, pair.radius_b);
+    const f32 distance = distance_in(a, b, pair.radius_b, step_dt);
     const bool is_quick = distance > unpredicted_distance;
     const bool is_new = pair.point_count == 0;
     if (has_kept_still(pair, pose, is_new && is_quick ? distance - unpredicted_distance : 0.0f)) {
@@ -688,8 +779,8 @@ bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a,
     Pose found_at = pose;
     bool predicted = false;
     if (contact.point_count == 0 && is_quick && separation < distance - tuning::unpredicted_depth &&
-        !stays_apart(shape_a, shape_b, a, b, separation, pair.cache)) {
-        contact = predict_contact(shape_a, shape_b, a, b, separation, reach, found_at, pair.cache);
+        !stays_apart(shape_a, shape_b, a, b, separation, pair.cache, step_dt)) {
+        contact = predict_contact(shape_a, shape_b, a, b, separation, reach, step_dt, found_at, pair.cache);
         predicted = contact.point_count != 0;
     }
 
@@ -700,7 +791,7 @@ bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a,
     write_surface(manifold, old, shape_a, shape_b, contact);
     if (predicted) {
         update_separations(manifold, mat3_from_quat(pose.rotation), pose.position);
-        drop_sunk_points(manifold);
+        drop_sunk_points(manifold, 0.0f);
     }
     pair.point_count = manifold.point_count;
     if (pair.point_count == 0) {
@@ -710,12 +801,15 @@ bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a,
         pair.allowed_motion = separation - contact_margin;
         return false;
     }
-    pair.position = found_at.position;
-    pair.rotation = found_at.rotation;
-    // Yüz temasında 20 mm içindeki köşeler zaten yüzeyin noktasıdır. Kenar teması ise yakındaki öbür köşeleri bilmez.
-    const bool on_edges = pair.point_count == 1 && (manifold.points[0].id & edge_point_id) != 0;
-    pair.allowed_motion = on_edges ? tuning::edge_reuse * pair.reuse_motion : pair.reuse_motion;
+    keep_until_moved(pair, manifold, found_at);
     return false;
+}
+
+bool find_late_contact(ContactPair& pair, const Manifold* solved, Manifold& surface, const BodyRecord& a,
+                       const BodyRecord& b, f32 seconds, const ShapeTable& shapes) {
+    WIMBLE_ASSERT(!pair.has_mesh() && (solved != nullptr) == (pair.point_count != 0));
+    return solved == nullptr ? find_first_points(pair, surface, a, b, seconds, shapes)
+                             : find_missing_points(pair, *solved, surface, a, b, seconds, shapes);
 }
 
 bool refresh_mesh_contact(ContactSet& contacts, ContactPair& pair, const BodyRecord& a, const BodyRecord& b,

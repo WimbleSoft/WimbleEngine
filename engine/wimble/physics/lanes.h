@@ -1,5 +1,6 @@
 #pragma once
 
+#include "wimble/physics/body.h"
 #include "wimble/core/simd.h"
 #include "wimble/core/types.h"
 #include "wimble/math/vec.h"

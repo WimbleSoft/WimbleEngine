@@ -166,8 +166,27 @@ private:
         u32 swept_bodies;
         u32 lifted_bodies;
         u32 lively_bodies;
+        u32 quick_bodies;
         u32 suspended_bodies;
     };
+
+    // Çözücü gövdesinin, çiftlerine son bakıldığı andaki hızı.
+    struct SeenMotion {
+        Vec3 velocity;
+        Vec3 angular_velocity;
+        f32 radius;
+        f32 unused;
+    };
+    static_assert(sizeof(SeenMotion) == 8 * sizeof(f32));
+    // Adımın ortasında bulunan temas. Çiftin zaten çözülen yüzeyi varsa is_extra: yalnızca bu adımda yaşar.
+    struct LateContact {
+        Manifold surface;
+        ContactPair pair;
+        u32 index; // çiftin numarası
+        bool is_extra;
+    };
+    static constexpr u32 late_batch_capacity = 32;
+    static constexpr u32 late_capacity = late_batch_capacity * 8;
 
     static constexpr u32 event_candidates = 8192;
     struct EventCandidates {
@@ -236,6 +255,8 @@ private:
     void find_restless(u32 begin, u32 end, u32);
     void put_to_sleep(u32 begin, u32 end, u32);
     void drop_sleeping_colors(u32 begin, u32 end, u32);
+    void find_deflected(u32 begin, u32 end, u32); // sekizer gövdelik öbekler
+    void find_late_contacts(u32 begin, u32 end, u32); // deflected_ kelimeleri
     void gather_events(u32 begin, u32 end, u32); // yaşayan çiftler
     void fill_impacts(u32 begin, u32 end, u32);
     void fill_frictions(u32 begin, u32 end, u32);
@@ -306,6 +327,12 @@ private:
     [[nodiscard]] bool evict_dynamic_manifold(u32& end);
     void add_run(SolverRun* runs, u32& run_count, u32 color, u32 first_batch, u32 batch_count, bool splittable);
     void add_solver_stages();
+    void remember_motions(u32 begin, u32 end); // uyanıklar listesindeki yerler
+    [[nodiscard]] BodyRecord solved_record(u32 body) const;
+    [[nodiscard]] u32 place_late_contacts();
+    [[nodiscard]] u32 late_place(u32 manifold) const;
+    void drop_extra_surfaces();
+    [[nodiscard]] f32 late_seconds() const { return static_cast<f32>(late_substeps_) * substep_dt_; }
     // Bağlantı noktaları gövdelerin kökünde verilir.
     JointId add_joint(Joint& joint, BodyId a, BodyId b);
     void add_tree_stages(BoxTree& tree);
@@ -375,6 +402,21 @@ private:
     SolverRun runs_[ContactSet::color_count] = {};
     u32 run_count_ = 0;
     u32 color_first_batch_[ContactSet::color_count] = {};
+
+    // Temas adımda bir kez aranır. Adımın içinde başka bir cisme çarpıp yolundan sapan gövdenin çiftlerine her alt
+    // adımda, konumlar ilerlemeden yeniden bakılır. Bulunanların rengi yoktur, sırayla çözülürler.
+    bool any_quick_ = false; // bu adımda, bir komşusuna derin girecek kadar hızlı gövde olabilir
+    u32 late_substeps_ = 0; // sürenle birlikte, kalan alt adımlar
+    SeenMotion* seen_ = nullptr; // uyanıklar listesindeki yere göre
+    AtomicBits deflected_; // uyanıklar listesindeki yerler
+    LateContact* late_found_ = nullptr; // bu turda bulunanlar, sırasız
+    void* late_batches_ = nullptr; // ContactBatch<W>, W batches_'inkiyle aynı
+    u32 late_batch_count_ = 0;
+    u32 late_sizes_[late_batch_capacity] = {}; // grubun yüzey sayısı
+    u32 late_surfaces_[late_capacity] = {}; // grup başına sekiz yer
+    u32 late_extras_[late_capacity] = {}; // adım sonunda bırakılacak yüzeyler
+    u32 late_extra_count_ = 0;
+
     JointSet joints_;
     JointSources joint_sources_{}; // adım başında doldurulur
     void* joint_batches_ = nullptr; // JointBatch<W>, W batches_'inkiyle aynı
@@ -462,6 +504,7 @@ private:
     alignas(64) std::atomic<u32> new_pair_cursor_{0};
     std::atomic<u32> new_pair_overflow_{0};
     alignas(64) std::atomic<u32> staged_cursor_{0};
+    alignas(64) std::atomic<u32> late_found_count_{0}; // late_capacity'yi aşabilir
 
     alignas(64) StepStats stats_{};
     StageRunner runner_;

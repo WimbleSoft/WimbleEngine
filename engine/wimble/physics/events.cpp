@@ -156,18 +156,21 @@ bool World::measure_contact(const ContactPair& pair, ContactMeasure& result) con
     }
     // Referans çözücünün grupları da aynı düzendedir.
     const auto* const batches = static_cast<const ContactBatch<f32x8>*>(batches_);
+    const auto* const late_batches = static_cast<const ContactBatch<f32x8>*>(late_batches_);
     u32 strongest = no_index;
     f32 most = 0.0f;
     f32 impulse = 0.0f;
     f32 friction = 0.0f;
     contacts_.for_each_manifold(pair, [&](u32 index) {
         const Manifold& surface = contacts_.manifold(index);
-        if (surface.slot == no_index || surface.point_count == 0) {
+        const bool is_late = surface.slot == no_index; // ya da çözülmedi
+        const u32 place = is_late ? late_place(index) : ContactSet::slot_place(surface.slot);
+        if (place == no_index || surface.point_count == 0) {
             return;
         }
-        const u32 place = ContactSet::slot_place(surface.slot);
         const ContactBatch<f32x8>& batch =
-            batches[color_first_batch_[ContactSet::slot_color(surface.slot)] + place / 8];
+            is_late ? late_batches[place / 8]
+                    : batches[color_first_batch_[ContactSet::slot_color(surface.slot)] + place / 8];
         const f32 pushed = as_floats(batch.total_impulse)[place % 8];
         impulse += pushed;
         friction += std::sqrt(surface.friction_impulse[0] * surface.friction_impulse[0] +

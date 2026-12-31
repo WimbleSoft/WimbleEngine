@@ -31,5 +31,8 @@ inline constexpr f32 unpredicted_depth = 0.01f; // m
 inline constexpr f32 max_point_reach = 0.08f; // m
 // Tek noktada çaprazlaşan iki kenarın yüzeyi, başka köşe inmeden yenilenir. reuse_motion'ın katı.
 inline constexpr f32 edge_reuse = 0.25f;
+// Adımın içinde hızı değişen gövde, adımın sonunda çiftlerinin arandığı yoldan bu kadar sapacaksa çiftlerine yeniden
+// bakılır.
+inline constexpr f32 late_deviation = 0.01f; // m
 
 } // namespace wimble::physics::tuning

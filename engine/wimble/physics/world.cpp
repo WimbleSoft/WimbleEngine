@@ -357,11 +357,20 @@ void World::init(const WorldDesc& desc) {
     const usize joint_batch_bytes = joints_.group_capacity() * sizeof(JointBatch<f32x8>);
     joint_batches_ = memory_.alloc(joint_batch_bytes, alignof(JointBatch<f32x8>));
     check_memory(joint_batches_ != nullptr, MemoryTag::physics, joint_batch_bytes);
-    // Alt adımda iki gövde aşaması ve en çok üç tur renk. Dışında başta üç, sonda iki ağaç kurulumu, askıdakiler, çift,
-    // temas, iki uyandırma, hazırlama, sekme, bitirme, kayıtlar ve uyutma.
+    seen_ = require_array<SeenMotion>(memory_, solver_bodies);
+    deflected_.init(memory_, desc.max_awake);
+    late_found_ = require_array<LateContact>(memory_, late_capacity);
+    const usize late_batch_bytes = late_batch_capacity * sizeof(ContactBatch<f32x8>);
+    late_batches_ = memory_.alloc(late_batch_bytes, alignof(ContactBatch<f32x8>));
+    check_memory(late_batches_ != nullptr, MemoryTag::physics, late_batch_bytes);
+    late_batch_count_ = 0;
+    late_extra_count_ = 0;
+    any_quick_ = false;
+    // Alt adımda iki gövde aşaması, yoldan sapanlar için altı ve en çok üç tur renk. Dışında başta üç, sonda iki ağaç
+    // kurulumu, askıdakiler, çift, temas, iki uyandırma, hazırlama, iki sekme, bitirme, kayıtlar ve uyutma.
     constexpr u32 solver_colors = ContactSet::color_count + JointSet::color_count;
-    runner_.init(memory_, 44 +5 * BoxTree::max_build_stages + KeySort::max_stages + 2 * solver_colors +
-                              desc.substeps * (2 + 3 * solver_colors));
+    runner_.init(memory_, 45 + 5 * BoxTree::max_build_stages + KeySort::max_stages + 2 * solver_colors +
+                              desc.substeps * (8 + 3 * solver_colors));
 
     moved_.init(memory_, desc.max_shapes);
     searched_.init(memory_, desc.max_shapes);
@@ -447,6 +456,7 @@ BodyId World::create_body(const BodyDesc& desc) {
         record.angular_velocity = desc.angular_velocity;
         awake_bodies_[awake_count_++] = index;
         solver_index_[index] = awake_count_;
+        any_quick_ = true;
     } else {
         solver_index_[index] = 0;
     }
@@ -647,6 +657,7 @@ void World::set_velocity(BodyId id, Vec3 linear, Vec3 angular) {
             records_[i][id.index].angular_velocity = angular;
         }
     }
+    any_quick_ = true;
     cover_motion(id.index);
     request_wake(id.index);
     // Değdiklerini adım uyandırır, eklemle bağlı olanlarla ise teması yoktur.
@@ -790,6 +801,7 @@ void World::step(JobSystem& jobs) {
     search_started_ = false;
     any_held_ = false;
     apply_requests();
+    any_quick_ = any_quick_ || request_parts_ != 0;
     begin_events();
     retry_dropped_pairs();
     apply_tile_changes();
@@ -905,13 +917,17 @@ void World::add_tree_stages(BoxTree& tree) {
 
 // Kutular yazıldıktan sonra.
 void World::finish_step(u32, u32, u32) {
+    drop_extra_surfaces();
     u32 lively = 0;
+    u32 quick = 0;
     for (u32 i = 0; i < worker_count_; ++i) {
+        quick += workers_[i].quick_bodies;
         stats_.moved_shapes += workers_[i].moved_shapes;
         stats_.swept_bodies += workers_[i].swept_bodies;
         stats_.lifted_bodies += workers_[i].lifted_bodies;
         lively += workers_[i].lively_bodies;
     }
+    any_quick_ = quick != 0; // sonraki adım için
     // Durulmuş sahne kayıt aramaz.
     if (lively != 0) {
         add_event_stages();
@@ -1755,6 +1771,14 @@ void World::finish_bodies(u32 begin, u32 end, u32 worker) {
     u32 swept = 0;
     u32 lifted = 0;
     u32 lively = 0;
+    u32 quick = 0;
+    // En hızlı noktanın hızının karesi en çok bunun iki katıdır.
+    const auto motion_square = [this](u32 number, const BodyRecord& motion) {
+        return dot(motion.velocity, motion.velocity) + dot(motion.angular_velocity, motion.angular_velocity) *
+                                                           bodies_[number].radius * bodies_[number].radius;
+    };
+    // Bir çift, temas payını ve tahmin edilmeyen derinliği ancak iki cisimden biri bunun yarısı kadar giderse aşar.
+    constexpr f32 quick_speed = 0.5f * (contact_margin + tuning::unpredicted_depth) / step_dt;
     for (u32 i = begin; i < end; ++i) {
         const u32 index = awake_bodies_[i];
         const SolverBody& body = solver_bodies_[i + 1];
@@ -1764,6 +1788,7 @@ void World::finish_bodies(u32 begin, u32 end, u32 worker) {
         BodyRecord& record = to[index];
         if (bodies_[index].suspended) {
             record = from[index];
+            quick += motion_square(index, record) >= 0.5f * quick_speed * quick_speed ? 1u : 0u; // karosu gelince gider
             if (desc_.allow_sleep && update_rest_timer(index, record)) {
                 ++rested;
             }
@@ -1787,16 +1812,13 @@ void World::finish_bodies(u32 begin, u32 end, u32 worker) {
         }
 
         // Hiçbir noktası 5 cm/s'ye varmayan iki cismin göreli hızı kayıt eşiklerinin altındadır.
-        const f32 reach_square = bodies_[index].radius * bodies_[index].radius;
-        const auto is_lively = [reach_square](const BodyRecord& motion) {
-            return dot(motion.velocity, motion.velocity) +
-                       dot(motion.angular_velocity, motion.angular_velocity) * reach_square >=
-                   0.5f * 0.05f * 0.05f;
-        };
-        if (is_lively(from[index]) || is_lively(record)) {
+        constexpr f32 lively_square = 0.5f * 0.05f * 0.05f;
+        const f32 square = motion_square(index, record);
+        if (square >= lively_square || motion_square(index, from[index]) >= lively_square) {
             lively_.set(index);
             ++lively;
         }
+        quick += square >= 0.5f * quick_speed * quick_speed ? 1u : 0u;
 
         const Vec3 ahead = step_ahead(record.velocity);
         for (u32 number = bodies_[index].first_shape; number != no_index; number = shapes_[number].next) {
@@ -1814,6 +1836,7 @@ void World::finish_bodies(u32 begin, u32 end, u32 worker) {
     workers_[worker].swept_bodies += swept;
     workers_[worker].lifted_bodies += lifted;
     workers_[worker].lively_bodies += lively;
+    workers_[worker].quick_bodies += quick;
 }
 
 } // namespace wimble::physics

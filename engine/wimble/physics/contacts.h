@@ -256,6 +256,11 @@ private:
 // manifold çiftin yüzeyidir. Çift o ana kadar değmiyorsa boş bir yuva verilir, değerse bütün alanları yazılır.
 bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a, const BodyRecord& b,
                      const ShapeTable& shapes);
+// Adımın ortasında, hızları değişmiş iki gövdenin şimdiki kaydıyla: çift seconds içinde çözücünün görmediği bir yerden
+// derine girecekse o yerin yüzeyini yazar. solved, çiftin çözülen yüzeyi; yoksa null, o zaman bulunan yüzey çiftin
+// kendisininkidir ve pair de yazılır. Üçgen model çiftine çağrılmaz.
+[[nodiscard]] bool find_late_contact(ContactPair& pair, const Manifold* solved, Manifold& surface, const BodyRecord& a,
+                                     const BodyRecord& b, f32 seconds, const ShapeTable& shapes);
 // Üçgen model çiftininki. Zincir kısa kalırsa çifte dokunmaz, yalnızca cache.b'ye gereken sayıyı yazar. final ise
 // sığan en derin yüzeylerle yetinir ve sonraki adımda yeniden hesaplanır.
 bool refresh_mesh_contact(ContactSet& contacts, ContactPair& pair, const BodyRecord& a, const BodyRecord& b,

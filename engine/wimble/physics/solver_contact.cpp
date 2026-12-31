@@ -281,6 +281,19 @@ void apply_restitution(ContactBatch<W>* batches, SolverBody* bodies, u32 begin, 
     }
 }
 
+template <class W>
+void read_approach_speeds(ContactBatch<W>* batches, const SolverBody* bodies, u32 begin, u32 end) {
+    for (u32 i = begin; i < end; ++i) {
+        ContactBatch<W>& batch = batches[i];
+        if (batch.bouncy_lanes != 0) {
+            find_speeds(batch, load_motion<W>(bodies, batch.body_a), load_motion<W>(bodies, batch.body_b),
+                        batch.approach_speed);
+        }
+    }
+}
+
+template void read_approach_speeds<f32x8>(ContactBatch<f32x8>*, const SolverBody*, u32, u32);
+template void read_approach_speeds<f32x8_ref>(ContactBatch<f32x8_ref>*, const SolverBody*, u32, u32);
 template void warm_start_contacts<f32x8>(const ContactBatch<f32x8>*, SolverBody*, u32, u32);
 template void warm_start_contacts<f32x8_ref>(const ContactBatch<f32x8_ref>*, SolverBody*, u32, u32);
 template void solve_contacts<f32x8>(ContactBatch<f32x8>*, SolverBody*, u32, u32, bool);

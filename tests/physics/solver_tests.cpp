@@ -311,6 +311,38 @@ TEST_CASE(spinning_corner_does_not_sink_before_its_contact) {
     }
 }
 
+TEST_CASE(deflected_body_does_not_sink_into_its_neighbor) {
+    // Küre ile üstündeki kutu 3 cm arayla, yan yana 10 m/s gider: aralarında temas aranmaz. Küre 1,4 ms sonra 45
+    // derecelik sabit yüze çarpar ve kutuya 5 m/s ile sapar. Temas adımda yalnızca bir kez aransa 4 cm içeri girerdi.
+    const Hull box = make_box({0.15f, 0.15f, 0.15f});
+    const Hull ramp = make_box({0.2f, 0.2f, 0.2f});
+    constexpr f64 radius = 0.25;
+    constexpr f64 half_root = 0.70710678;
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    World world;
+    world.init(weightless());
+    world.set_material(0, {.friction = 0.0f});
+    const f64 away = half_root * (radius + 0.2 + 0.01);
+    test::add_body(world, ramp, BodyType::fixed, {away, -away, 0.0}, test::rotation_about(z_axis, 0.785398163f));
+    const BodyId ball = test::add_round(world, 0.25f, 0.0f, BodyType::dynamic, {}, test::no_rotation,
+                                        {10.0f, 0.0f, 0.0f});
+    const BodyId neighbor = test::add_body(world, box, BodyType::dynamic, {0.0, radius + 0.15 + 0.03, 0.0},
+                                           test::no_rotation, {10.0f, 0.0f, 0.0f});
+    for (u32 i = 0; i < 3; ++i) {
+        world.step(*jobs);
+        if (i == 0) {
+            REQUIRE_GT(world.stats().late_manifolds, 0u);
+        }
+        const BodyState a = world.state(ball);
+        const BodyState b = world.state(neighbor);
+        const Vec3 center = rotate(conjugate(b.rotation), to_vec3(a.position - b.position));
+        const auto outside = [](f32 value) { return std::fmax(std::abs(value) - 0.15f, 0.0f); };
+        const Vec3 between{outside(center.x), outside(center.y), outside(center.z)};
+        REQUIRE_GT(length(between), 0.25f - 0.015f);
+    }
+    REQUIRE_GT(world.state(neighbor).velocity.y, 1.0f);
+}
+
 TEST_CASE(grazing_box_is_not_hit_head_on) {
     // Adımda 0,5 m giden kutu öbürünü 5 mm sıyırır. Önceden kurulan temas ona hareketin yönünde çarpsa, eşit kütleli iki
     // kutu 15 m/s ile birlikte giderdi.

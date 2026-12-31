@@ -160,6 +160,7 @@ struct StepStats {
     u32 dropped_pairs; // bu adımda yer olmadığı için kurulmayan ya da çıkarılan, sonraki adımlarda sırayla aranır
     u32 manifolds; // temas noktası olan yüzeyler, bu adımda uyananlarınki hariç
     u32 reused_manifolds;
+    u32 late_manifolds; // adımın ortasında, yolundan sapan cisimler için kurulanlar; manifolds'a girmez
     u32 points;
     u32 swept_bodies; // hızlı olduğu için süpürülenler
     u32 lifted_bodies; // merkezi bu adımda araziyi yukarıdan aşağı geçip geri alınanlar

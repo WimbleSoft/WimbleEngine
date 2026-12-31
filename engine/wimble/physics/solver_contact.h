@@ -104,5 +104,8 @@ template <class W>
 void solve_contacts(ContactBatch<W>* batches, SolverBody* bodies, u32 begin, u32 end, bool use_bias);
 template <class W>
 void apply_restitution(ContactBatch<W>* batches, SolverBody* bodies, u32 begin, u32 end);
+// Adımın ortasında kurulan temas, adımın başındaki değil şimdiki yaklaşma hızıyla seker.
+template <class W>
+void read_approach_speeds(ContactBatch<W>* batches, const SolverBody* bodies, u32 begin, u32 end);
 
 } // namespace wimble::physics
