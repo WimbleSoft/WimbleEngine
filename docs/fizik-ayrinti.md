@@ -30,7 +30,7 @@ Adım, kendisine verilen `JobSystem` üzerinde çalışır ve bütün worker'lar
 ## Çözücü
 
 - Alt adım: hızları ilerlet, warm start, sapmalı çöz (temasta yalnızca normal), konumları ilerlet, sapmasız çöz (normal, burulma, sürtünme). Sonda bir kez sekme.
-- Yumuşaklık: iki hareketli arasında 30 Hz ve sönüm 10, sabit cisimle 60 Hz ve sönüm 5, eklemde 60 Hz ve sönüm 2. İtme hızı temasta en çok 3 m/s, eklem noktasında en çok 10 m/s (3 m/s çarpmada eklemi açık bırakırdı). Koni, burulma ve menteşe sınırı en çok 10 rad/s ile düzelir. `w = 2*pi*hz`, `a1 = 2*sönüm + h*w`, `a2 = h*w*a1`, `sapma = w/a1`, `kütle = a2/(1+a2)`, `impuls = 1/(1+a2)`.
+- Yumuşaklık: iki hareketli arasında alt adım hızının altıda biri (4 alt adımda 40 Hz, 6 ve üstünde 60) ve sönüm 10; 5 mm'den derinde 60 Hz'in dikliğiyle sertleşir. Sabit cisimle 60 Hz ve sönüm 5, eklemde alt adım hızının dörtte biri (30-60 Hz) ve sönüm 2. Sabitler `tuning.h`'de. Neden 40: 50 ve 60 Hz'te 4 alt adımda yüksek yığın kayıyor, 30'da ağır yükün altındaki uzuv 4 cm gömülüyor (31 Aralık ölçümü). İtme hızı temasta en çok 3 m/s, eklem noktasında en çok 10 m/s (3 m/s çarpmada eklemi açık bırakırdı). Koni, burulma ve menteşe sınırı en çok 10 rad/s ile düzelir. `w = 2*pi*hz`, `a1 = 2*sönüm + h*w`, `a2 = h*w*a1`, `sapma = w/a1`, `kütle = a2/(1+a2)`, `impuls = 1/(1+a2)`.
 - Sınırlar: 400 m/s, alt adım başına 45 derece. Sekme 1 m/s'nin üstünde. Sürtünme `sqrt(a*b)`, sekme büyük olanı. Yüzey başına ortada tek 2B sürtünme ve bir burulma satırı.
 - Dönen uzun cisim için jiroskop terimi, asal eylemsizlikler %20'den farklıysa alt adımda bir örtük tur.
 - Eklem: küresel (koni, burulma sınırı, sürtünme torku) ve menteşe (sınır, sürtünme torku). Eklemler de renk ve tür başına 8'li.
@@ -41,7 +41,7 @@ Adım, kendisine verilen `JobSystem` üzerinde çalışır ve bütün worker'lar
 ## Temas ve hızlı cisim
 
 - Küre ve kapsül çiftleri kapalı formülle. Gövde ile küre ve kapsül GJK, iç içeyken SAT. Gövde ile gövde ve üçgen SAT: önce önceki adımın ayıran ekseni, sonra yüzler, sonra Gauss haritasıyla kenarlar. Kenar, yüzü 2,5 mm geçerse seçilir. Yüzey başına en çok 4 nokta, arazide çift başına en çok 4 yüzey.
-- Temas 20 mm kala kurulur, dinlenme mesafesi her çiftte 0'dır.
+- Temas 20 mm kala kurulur, dinlenme mesafesi her çiftte 0'dır. Adım içinde değecek hızlı çiftin teması değeceği anda aranır ve önceden kurulur; adım sonunda 10 mm'den az girecek (sıyıran) çift önceden kurulmaz. Araziye ve üçgen modele bu tahmin yapılmaz.
 - Yeniden kullanma: göreli hareket `min(20 mm, 0,25 * küçük iç yarıçap)` altındaysa yüzey yeniden hesaplanmaz, yalnızca uzaklığı güncellenir. Temas noktası olmayan çift, göreli hareketi `kayıtlı uzaklık - 20 mm` değerini aşınca yeniden hesaplanır.
 - İç kenar: hazırlama her üçgen kenarı için düz, içbükey, dışbükey ya da açık bilgisini yazar (5 derecenin altı düz). Düz ve içbükey kenarda üçgenin kendi normali kullanılır.
 - Hızlı cisim: adımdaki hareketi, dönüşle en uzak şeklinin aldığı yol dahil, `min(0,5 * iç yarıçap, 0,10 m)` değerini aşan, sabit dünyaya karşı süpürülür. Ragdoll'da yalnızca kalça, göğüs ve baş. Hızlı cisim araziden geçemediği için yukarı alma yalnızca son çaredir: o adımda merkezi araziyi yukarıdan aşağı geçen ve merkezi bir şeklinin içinde olan cisim yüzeye geri konur. Delikten giren ya da arazinin altında doğan cisme dokunulmaz.
@@ -54,6 +54,15 @@ Adım, kendisine verilen `JobSystem` üzerinde çalışır ve bütün worker'lar
 - Sabit parça, karoya yerleştirilmiş bir gövde ya da üçgen model örneğidir (konum, dönüş, şekil, malzeme), gövde numarası harcamaz. Ağaçtaki payıyla en çok 100 bayt.
 - Uyuyanlar karo başına küçük ağaçta. Hareketli ağaç yalnızca uyanık cisimleri ve yakın NPC'leri tutar.
 - Çift arama yalnızca büyütülmüş kutusundan çıkan cisim için: pay `0,25 * yarıçap`, 2-10 cm arası, artı iki adımlık hız.
+
+## Malzeme
+
+Unreal'deki PhysicsMat'ın karşılığı, Fatih istedi (28 Aralık).
+
+- Dünya başına 255 satırlık tablo: `world.set_material(id, {.friction, .restitution, .friction_combine, .restitution_combine})`. Her satırın varsayılanı sürtünme 0,6 ve sekme 0. 255 deliktir.
+- Numara verilen yerler: şekil (`ShapeDesc::material`), gövde (`world.set_body_material`), üçgen modelde her üçgen (`cook_mesh`'e verilen dizi), arazide her 1 m'lik kare.
+- İki yüzey farklı kural isterse öncelik: geometrik ortalama < ortalama < en küçük < çarpım < en büyük. Sürtünmede varsayılan geometrik ortalama, sekmede en büyük. Sekmesi 0 olan bir yüzey, sekmeyi kısmak istiyorsa çarpım seçmeli: varsayılan en büyük, en küçüğü geçer.
+- Tablo değişince uyanık temas sonraki adımda yeni değeri alır, uyuyanlar uyandırılmaz. Gövdenin numarası değişince üstündekiler uyanır.
 
 ## Uyku
 
@@ -134,6 +143,6 @@ Uymayan bir eşik önce yavaş ama basit bir yöntemle doğrulanır, sonra gerek
 
 ## Bu sürümde olmayanlar
 
-2. bölümde önerilecekler (28 Aralık, Fatih sürtünmeyi sordu): malzeme tablosu, arazide hücre ve modelde üçgen başına sürtünme (bugün şekil başına tek katsayı, bütün arazi de tek katsayı), yuvarlanma direnci. Araçlar için gerekli.
+2. bölümde önerilecek: yuvarlanma direnci. Araçlar için gerekli.
 
 Yuvarlanma direnci (yerine açısal sönüm), tetik bölgeleri (yerine örtüşme sorgusu), kaynak ve motorlu eklem, hareketli üçgen model, NPC'ler arası çözücü teması, gövde başına alt adım sayısı, uzun kayıt halkası (ses thread'iyle gelir), karo yükleyen thread. Uzak NPC'ye ışın çarpmaz, gerekirse kalabalık ızgarasına ayrıca sorulur.
