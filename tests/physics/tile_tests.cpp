@@ -270,6 +270,31 @@ TEST_CASE(suspended_body_is_still_in_events) {
     }
 }
 
+// Askıdaki gövdenin saklı hızı 5 m/s yukarı, ama kendisi durur: üstündeki seken kutu ondan 2,5 m/s ile fırlamamalı.
+TEST_CASE(body_does_not_bounce_off_a_suspended_speed) {
+    CookArena scope;
+    const Tile* empty = cook_tile(scope.arena, TileDesc{});
+    REQUIRE(empty != nullptr);
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    World world;
+    world.init(tile_world());
+    world.set_material(0, {.friction = 0.6f, .restitution = 0.5f});
+    REQUIRE(world.set_tile(0, 0, empty));
+    world.step(*jobs);
+    // Alttakinin merkezi yüklenmemiş karoda, üsttekininki yüklenmiş olandadır.
+    const BodyId held = test::add_body(world, box, BodyType::dynamic, {-0.2, 5.0, 20.0}, test::no_rotation,
+                                       {0.0f, 5.0f, 0.0f});
+    const BodyId resting = test::add_body(world, box, BodyType::dynamic, {0.1, 6.0, 20.0});
+    for (u32 i = 0; i < 20; ++i) {
+        world.step(*jobs);
+        REQUIRE_EQ(world.stats().manifolds, 1u);
+        REQUIRE_LT(std::abs(world.state(resting).velocity.y), 0.1f);
+    }
+    REQUIRE_EQ(world.state(held).position.y, 5.0);
+    REQUIRE_EQ(world.state(held).velocity.y, 5.0f);
+}
+
 // Askıdaki gövde saklı hızıyla adımda 50 cm giderdi ama gitmez: 40 cm ötesindeki uyuyana dokunmuş sayılmamalı.
 TEST_CASE(suspended_body_lets_its_neighbour_sleep) {
     CookArena scope;

@@ -820,7 +820,8 @@ void World::step(JobSystem& jobs) {
                         make_softness(60.0f, 5.0f, substep_dt_),
                         substep_rate,
                         materials_,
-                        between_dynamic.bias_rate * (stiffening * stiffening - 1.0f)};
+                        between_dynamic.bias_rate * (stiffening * stiffening - 1.0f),
+                        bodies_};
 
     const f32 joint_hertz = limit_hertz(substep_rate * tuning::joint_hertz_ratio);
     joint_sources_ = {records(), inertias_, solver_index_,
@@ -1218,6 +1219,7 @@ void World::find_pairs(u32 begin, u32 end, u32 worker) {
         const u32 number = shape_list_[i];
         const u32 body = shapes_[number].body;
         const bool moves_freely = is_dynamic(body);
+        const bool is_free = moves_freely && solver_index_[body] != 0;
         const bool has_joints = bodies_[body].first_joint != no_index;
         const auto visit = [&](u32 other) {
             // Köşeden köşeye bakan kutular örtüşse de içlerindeki şekiller uzaktır.
@@ -1239,15 +1241,17 @@ void World::find_pairs(u32 begin, u32 end, u32 worker) {
             if (contacts_.has(key)) {
                 return;
             }
-            // Uyuyanın yanına sabit cisim konmuş ya da iki uyuyanın eklemi silinmiş. Uyanık gövdesi olmayan çift
-            // kurulmaz, değiyorlarsa uyanmaları istenir. Uyanan gövdenin çiftleri yeniden arandığı için bu şekil bir
-            // daha aranmaz.
-            if (solver_index_[body] == 0 && solver_index_[other_body] == 0) {
+            // Uyuyanın yanına sabit ya da kinematik cisim konmuş ya da iki uyuyanın eklemi silinmiş. Değiyorlarsa
+            // uyanmaları istenir: duran kinematiğin temasına wake_touched bakmaz. Uyanık gövdesi olmayan çift kurulmaz.
+            // Uyanan gövdenin çiftleri yeniden arandığı için bu şekil bir daha aranmaz.
+            if (!is_free && (!is_dynamic(other_body) || solver_index_[other_body] == 0)) {
                 if (are_touching(shapes_[number], shapes_[other], records()[body], records()[other_body])) {
                     request_wake(body);
                     request_wake(other_body);
                 }
-                return;
+                if (solver_index_[body] == 0 && solver_index_[other_body] == 0) {
+                    return;
+                }
             }
             push_new_pair(data, key);
         };

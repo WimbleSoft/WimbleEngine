@@ -87,6 +87,7 @@ struct ContactSources {
     f32 inverse_dt;
     const Material* materials; // dünyanın tablosu
     f32 deep_rate; // iki hareketli arasında, deep_contact'ten derindeki kısma eklenen bias_rate
+    const Body* bodies; // yalnızca seken temasta okunur
 };
 
 // batches, rengin ilk grubu; begin ve end o renkteki gruplardır.

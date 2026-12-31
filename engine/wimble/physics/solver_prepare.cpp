@@ -353,6 +353,15 @@ void prepare_contacts(const ContactSources& sources, const ContactSet& contacts,
         batch.restitution = weigh<W>(materials.restitution, weights, materials.has_border);
         batch.bouncy_lanes = static_cast<u8>(bits(less(zero, batch.restitution)));
         if (batch.bouncy_lanes != 0) {
+            // Askıdaki ve uyanmaya yer bekleyen gövde yerinde durur. Kayıttaki hızı sonrası içindir, ondan sekilmez.
+            for (u32 lane = 0; lane < 8; ++lane) {
+                if (batch.body_a[lane] == 0 || sources.bodies[manifolds[lane]->body_a].suspended) {
+                    records_a[lane] = &idle_record;
+                }
+                if (batch.body_b[lane] == 0 || sources.bodies[manifolds[lane]->body_b].suspended) {
+                    records_b[lane] = &idle_record;
+                }
+            }
             const RecordMotion<W> a = load_velocity<W>(records_a);
             const RecordMotion<W> b = load_velocity<W>(records_b);
             const W linear = dot(normal, b.linear - a.linear);

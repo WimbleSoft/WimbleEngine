@@ -86,6 +86,7 @@ Donanım bilgisi ve kaynaklar "Referans sayılar" bölümünde. PS6 rakamları s
 | 5 | PlayStation ve Xbox | Sony ve Microsoft onayına bağlı | Tahmin yok |
 
 - Lumen'le ilk karşılaştırma başlangıçtan 3-6 hafta sonra.
+- **Fizik, 3. aşamanın ilk parçası (28-31 Aralık):** 1. bölüm bitti, `claude/engine-goals` dalında, `main`'e birleştirilmedi. Chaos'a karşı eşit kararlılıkta 5,7 kat hızlı, tamburda gömülme sınırı açık: `docs/fizik-karsilastirma.md`. 2. bölüm (araç, NPC yürüyüşü, su) onay bekliyor.
 - Süreler haftada 4-5 akşam ve akşamda 3 test turu varsayıyor.
 - 3. aşama ve sonrası tahmin. Bir aşama bitince gerçek süre ve token kullanımıyla tabloyu güncelle.
 - 1. aşamada kodu yazdırmak tahminin üst sınırının 1,3 katına mal oldu. Planlama, inceleme ve doğrulama API fiyatıyla bunun yaklaşık 11 katı tuttu ve plan limitinden düştü. 2. aşamada iş bölümü değişince tahminin altında kaldı. Sonraki aşamaların rakamı aşama başlarken hesaplanacak.
@@ -97,7 +98,8 @@ Donanım bilgisi ve kaynaklar "Referans sayılar" bölümünde. PS6 rakamları s
 - **İş bölümü (Fatih'in isteği, 27 Aralık):** Etkileşimli oturum yalnızca yönetir: kısa sözleşme, iş tarifi, derleme, test, ölçüm, sonucu kontrol etme. Kod, testler, hata düzeltme ve inceleme CLI işlerine verilir. Etkileşimli oturumda inceleme ajanı açılmaz, düzeltme önce burada denenip sonra CLI'ya yazdırılmaz.
 - Her `claude -p` çalıştırmasına `--max-budget-usd` ile üst sınır koy.
 - İşler medium eforla çalışıyor. Yetti: 1. aşamada on iki işin dokuzu, 2. aşamada beş kod işinin beşi ilk seferde derlendi ve testleri geçti. Fatih'in kararı: kod zayıf kalırsa max efor ve UltraCode. Zayıf olup olmadığını bağımsız inceleme söyler.
-- Fatih, CLI işlerinin alt ajan açmasına, max efora ve UltraCode'a izin verdi (27 Aralık). İş dosyasında `"ultracode": true`. Harcama sınırları değişmedi: iş başına 10 $, 31 günde 180 $. 1. aşamadaki 26 inceleme ajanı API fiyatıyla yaklaşık 200 $ tuttu, yani böyle bir inceleme krediye sığmaz. Az ajan aç, kapsamlarını dar tut.
+- Fatih, CLI işlerinin alt ajan açmasına, max efora ve UltraCode'a izin verdi (27 Aralık). İş dosyasında `"ultracode": true`. Harcama sınırları: iş başına 10 $, 31 günde 200 $ (Fatih 31 Aralık'ta 180'den çıkardı). 1. aşamadaki 26 inceleme ajanı API fiyatıyla yaklaşık 200 $ tuttu, yani böyle bir inceleme krediye sığmaz. Az ajan aç, kapsamlarını dar tut.
+- **Düşünme işi de CLI'da (Fatih'in isteği, 31 Aralık):** Neden arama ve çözüm tasarımı da işe verilir. İşe ölçüm tablosu ve adım adım iz ver, denenecek sabitleri sor. İşler derleyemez, hedef ve kabul sınırı yazılı olsun.
 - `claude -p` işlerini Fatih'e girdirme. `.claude-runner\inbox` klasörüne iş dosyası bırak, Windows oturumu açılınca arka planda başlayan çalıştırıcı işler. Biçim: `tools/claude-runner/README.md`. Çalıştırıcıyı Claude başlatmaz, çünkü masaüstü uygulamasından başlayan işler krediden düşmüyor.
 - API anahtarı çalıştırıcı için Fatih'in bilgisayarında Windows şifrelemesiyle saklanır, anahtarı yalnızca Fatih girer. Depoya, bu dosyaya ya da sohbete yazılmaz. Claude anahtar dosyasını açmaz.
 - Kullanılmayan kredi her fatura döneminin sonunda silinir.

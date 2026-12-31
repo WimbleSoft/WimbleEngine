@@ -185,6 +185,31 @@ TEST_CASE(moving_a_fixed_body_into_a_sleeper_wakes_it) {
     REQUIRE_LT(world.state(sleeper).position.x, -0.1);
 }
 
+// Duran kinematik kapı uzaktan gelir, uyuyanla çifti yoktur. Hızı 0 olduğu için teması tek başına uyandırmaz.
+TEST_CASE(moving_a_still_kinematic_body_into_a_sleeper_wakes_it) {
+    const Hull ground = make_box({5.0f, 0.5f, 5.0f});
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 2});
+    World world;
+    WorldDesc desc = test::small_world();
+    desc.allow_sleep = true;
+    world.init(desc);
+    test::add_body(world, ground, BodyType::fixed, {0.0, -0.5, 0.0});
+    const BodyId door = test::add_body(world, box, BodyType::kinematic, {20.0, 0.5, 0.0});
+    const BodyId sleeper = test::add_body(world, box, BodyType::dynamic, {0.0, 0.5, 0.0});
+    for (u32 i = 0; i < 200 && world.is_awake(sleeper); ++i) {
+        world.step(*jobs);
+    }
+    REQUIRE(!world.is_awake(sleeper));
+    world.requests(0, 0).move(door, {0.8, 0.5, 0.0}, test::no_rotation);
+    world.step(*jobs);
+    REQUIRE(world.is_awake(sleeper));
+    for (u32 i = 0; i < 60; ++i) {
+        world.step(*jobs);
+    }
+    REQUIRE_LT(world.state(sleeper).position.x, -0.1);
+}
+
 // Uyanmaya yer yokken verilen kuvvet, yer açılınca birikmiş olarak gelmez.
 TEST_CASE(force_is_lost_when_there_is_no_room_to_wake) {
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
