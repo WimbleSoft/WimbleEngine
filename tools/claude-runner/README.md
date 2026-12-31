@@ -24,7 +24,7 @@ Arka planda başlayamazsa nedeni `.claude-runner\background-error.txt` dosyasın
 
 Betik başlarken `claude auth status` ile CLI'ın API anahtarını kullandığını doğrular. Masaüstü uygulamasının içinden başlatılırsa CLI abonelik oturumunu kullanır, bu yüzden betik orada çalışmayı reddeder.
 
-Elle başlatılınca pencere açık kaldığı sürece çalışır, Ctrl+C ile durur. `-TotalBudgetUsd` son 31 günün toplam sınırını (varsayılan 180), `-MaxJobBudgetUsd` tek işin sınırını (varsayılan 10) değiştirir.
+Elle başlatılınca pencere açık kaldığı sürece çalışır, Ctrl+C ile durur. `-TotalBudgetUsd` son 31 günün toplam sınırını (varsayılan 200), `-MaxJobBudgetUsd` tek işin sınırını (varsayılan 10) değiştirir.
 
 ## İş dosyası
 

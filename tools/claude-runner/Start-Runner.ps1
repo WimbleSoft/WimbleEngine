@@ -11,7 +11,7 @@
 [CmdletBinding()]
 param(
     # Son 31 günde harcanabilecek toplam üst sınır. Yeniden başlatmak sıfırlamaz.
-    [ValidateRange(0.01, 200)][double]$TotalBudgetUsd = 180,
+    [ValidateRange(0.01, 200)][double]$TotalBudgetUsd = 200,
     # Tek bir işin isteyebileceği en yüksek sınır.
     [ValidateRange(0.01, 200)][double]$MaxJobBudgetUsd = 10,
     [string]$ClaudePath,
