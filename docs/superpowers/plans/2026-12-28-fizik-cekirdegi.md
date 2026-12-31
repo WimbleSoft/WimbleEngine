@@ -68,7 +68,7 @@ Tasarımın ima ettiği ama kolayca atlanan durumlar. Her birinin testi sahibi o
 
 1. bölümün on görevi bitti, sonuç `docs/fizik-karsilastirma.md`. Sonradan eklenenler: malzeme tablosu (Fatih istedi), önceden temas ve derinde sertleşen temas, üçüncü bağımsız inceleme (6 bulgu, hepsi düzeltildi).
 
-Açık kalan: S2 tamburda en çok gömülme 60 mm (sınır 30). Alt adımlar arasında sapan cismin çiftlerine yeniden bakmak denendi: 37 mm'ye indi ama tambur %35, moloz %50 yavaşladı. `late_deviation` 15, 20 ve 40 mm de sınırı geçirmedi (65, 38, 48 mm).
+Açık kalan: S2 tamburda en çok gömülme 60 mm (sınır 30). Alt adımlar arasında sapan cismin çiftlerine yeniden bakmak denendi: 37 mm'ye indi ama tambur %35, moloz %50 yavaşladı. `late_deviation` 15, 20 ve 40 mm de sınırı geçirmedi (65, 38, 48 mm). Kod `claude/tambur-denemesi` dalında, birleştirilmedi. Gerçek çözüm temasın adımda birden çok aranmasını ister.
 
 2. bölüm Fatih'in ayrı onayını bekler.
 
