@@ -268,6 +268,18 @@ Her tur tek işe tek parça verir: en yavaş evre, ölçüm tablosu, denenecek s
 
 - [ ] **Kapı:** 1/120'de en çok gömülme 30 mm ya da altı. Değilse 21b yazılmaz, soru 3'ün yanıtı uygulanır.
 
+**21a yapıldı (31 Aralık, geçici kopyada, 7 çekirdek, art arda, tek ölçüm turu):**
+
+| Bir karede arama x alt adım | S2 ms | S2 %99 / en çok mm | S1 ms | S3 ms | S4 ms |
+|---|---|---|---|---|---|
+| 1 x 4 (şimdiki) | 1,15 | 9,0 / 60 | 0,17 | 0,27 | 0,47 |
+| 2 x 2 | 1,52 | 7,7 / 40 | 0,22 | 0,37 | 0,62 |
+| **2 x 4** | 1,57 | 4,6 / 27 | 0,42 | 0,53 | 0,78 |
+| 4 x 1 | 2,12 | 7,4 / 60 | 0,36 | 0,52 | 0,92 |
+| 4 x 2 | 2,28 | 4,3 / 26 | 0,51 | 0,76 | 1,08 |
+
+2 x 4 dört sahnede de sınırı geçiyor. Pay dar: 2 x 3, 5, 6, 7 ve 8'de S2'nin en çoğu 32, 35, 27, 24 ve 28 mm. Yalnızca alt adımı artırmak yetmiyor (1 x 8: 44-67 mm). Kapı geçildi. 21b'nin %10 süre sınırına bu yolla ulaşılamaz (%36), ucuzlaması aramanın yalnızca hızlı cisimlerde tekrarlanmasına bağlı. Sahneye göre açılan bir ayar olmalı, varsayılan kapalı.
+
 **21b, kod (5-9 $):** Alt adımların ortasında temas, renk ve hazırlama evreleri güncel duruşla bir kez daha çalışır. Çift arama tekrarlanmaz.
 
 **Dosyalar:** `world.*`, `contacts.*`, `solver.cpp`, `solver_prepare.cpp`, `events.cpp`. **Üretir:** `u32 WorldDesc::contact_passes = 1` (1 ya da 2).
