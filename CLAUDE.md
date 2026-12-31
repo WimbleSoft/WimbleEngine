@@ -86,7 +86,7 @@ Donanım bilgisi ve kaynaklar "Referans sayılar" bölümünde. PS6 rakamları s
 | 5 | PlayStation ve Xbox | Sony ve Microsoft onayına bağlı | Tahmin yok |
 
 - Lumen'le ilk karşılaştırma başlangıçtan 3-6 hafta sonra.
-- **Fizik, 3. aşamanın ilk parçası (28-31 Aralık):** 1. bölüm bitti, `claude/engine-goals` dalında, `main`'e birleştirilmedi. Chaos'a karşı eşit kararlılıkta 5,7 kat hızlı, tamburda gömülme sınırı açık: `docs/fizik-karsilastirma.md`. 2. bölüm (araç, NPC yürüyüşü, su) onay bekliyor.
+- **Fizik, 3. aşamanın ilk parçası (28-31 Aralık):** 1. bölüm bitti ve `main`'de. Chaos'a karşı eşit kararlılıkta 5,7 kat hızlı, tamburda gömülme sınırı açık: `docs/fizik-karsilastirma.md`. 2. bölüm (araç, NPC yürüyüşü, su) onay bekliyor.
 - Süreler haftada 4-5 akşam ve akşamda 3 test turu varsayıyor.
 - 3. aşama ve sonrası tahmin. Bir aşama bitince gerçek süre ve token kullanımıyla tabloyu güncelle.
 - 1. aşamada kodu yazdırmak tahminin üst sınırının 1,3 katına mal oldu. Planlama, inceleme ve doğrulama API fiyatıyla bunun yaklaşık 11 katı tuttu ve plan limitinden düştü. 2. aşamada iş bölümü değişince tahminin altında kaldı. Sonraki aşamaların rakamı aşama başlarken hesaplanacak.
