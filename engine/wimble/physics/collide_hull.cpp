@@ -33,6 +33,9 @@ constexpr f32 near_face_cosine = 0.98f;
 // The axis of two nearly parallel edges is nothing but rounding error, sine squared.
 constexpr f32 min_edge_sine_squared = 4e-6f;
 
+// Of a distance of a few meters, computed in two ways.
+constexpr f32 bound_rounding = 0.00001f;
+
 using Wide3 = Vec3W<f32x8>;
 
 struct alignas(64) FramePoints {
@@ -112,10 +115,58 @@ FaceQuery query_faces(const Hull& hull, const FramePoints& points, u32 point_cou
     return best;
 }
 
+// Edges through which an axis better than floor can pass. The axis lies on the arc between the normals of the edge's two
+// faces, and along it the other body reaches back from its center at least by the radius of the sphere inside it. So the
+// separation is at most the largest dot(n, center - edge) on the arc minus that radius. center is the other body's, in
+// this one's axes. Returns how many there are.
+u32 find_edges_above(const Hull& hull, const Vec3& center, f32 inner_radius, f32 floor, u8 (&found)[Hull::edge_capacity]) {
+    const Wide3 wide_center = splat3(center);
+    const f32x8 zero = splat<f32x8>(0.0f);
+    const f32x8 limit = splat<f32x8>(floor + inner_radius - bound_rounding);
+    u32 count = 0;
+    for (u32 first = 0; first < hull.edge_count; first += 8) {
+        const Wide3 to_center = wide_center - load_lanes(hull.edge_points, first);
+        const Wide3 left = load_lanes(hull.edge_left, first);
+        const Wide3 right = load_lanes(hull.edge_right, first);
+        const f32x8 on_left = dot(left, to_center);
+        const f32x8 on_right = dot(right, to_center);
+        const f32x8 along = dot(load_lanes(hull.edge_directions, first), to_center);
+        const f32x8 cosine = dot(left, right);
+        // The two sides of a triangle have opposite normals, every direction around the edge lies between them.
+        const auto inside =
+            mask_or(less(cosine, splat<f32x8>(-0.9999f)),
+                    mask_and(less_equal(cosine * on_right, on_left), less_equal(cosine * on_left, on_right)));
+        const f32x8 across = sqrt(max(fnma(along, along, dot(to_center, to_center)), zero));
+        const f32x8 highest = select(inside, across, max(on_left, on_right));
+        for (u32 lanes = bits(less(limit, highest)); lanes != 0; lanes &= lanes - 1) {
+            const u32 edge = first + static_cast<u32>(std::countr_zero(lanes));
+            if (edge < hull.edge_count) {
+                found[count++] = static_cast<u8>(edge);
+            }
+        }
+    }
+    return count;
+}
+
 // An edge pair can be the closest axis only if their arcs on the Gauss map intersect. Since E = left x right, the
 // intersection is read from the sign of the products of the face normals with the direction of the other edge. The
 // direction of the axis that points out of A comes from the same sign.
-EdgeQuery query_edges(const Hull& a, const Hull& b, const Mat3& rotation, const Vec3& position) {
+//
+// Pairs that cannot separate by more than floor may be left out.
+EdgeQuery query_edges(const Hull& a, const Hull& b, const Mat3& rotation, const Vec3& position, f32 floor) {
+    const EdgeQuery nothing{no_separation, 0, 0};
+    u8 edges_a[Hull::edge_capacity];
+    u8 edges_b[Hull::edge_capacity];
+    const u32 count_a = find_edges_above(a, rotation * b.center + position, b.inner_radius, floor, edges_a);
+    if (count_a == 0) {
+        return nothing;
+    }
+    const u32 count_b =
+        find_edges_above(b, transpose(rotation) * (a.center - position), a.inner_radius, floor, edges_b);
+    if (count_b == 0) {
+        return nothing;
+    }
+
     struct alignas(64) FrameEdges {
         f32 points[3][Hull::edge_capacity];
         f32 directions[3][Hull::edge_capacity];
@@ -123,13 +174,22 @@ EdgeQuery query_edges(const Hull& a, const Hull& b, const Mat3& rotation, const 
         f32 right[3][Hull::edge_capacity];
     };
     FrameEdges edges;
+    // Zero directions are never chosen.
+    for (u32 i = 0; i < ((count_b + 7) & ~7u); ++i) {
+        const bool used = i < count_b;
+        const u32 edge = used ? edges_b[i] : 0;
+        set_lane(edges.points, i, get_lane(b.edge_points, edge));
+        set_lane(edges.directions, i, used ? get_lane(b.edge_directions, edge) : Vec3{});
+        set_lane(edges.left, i, get_lane(b.edge_left, edge));
+        set_lane(edges.right, i, get_lane(b.edge_right, edge));
+    }
     const WideRotation wide_rotation = widen(rotation);
     const Wide3 wide_position = splat3(position);
-    for (u32 i = 0; i < b.edge_count; i += 8) {
-        store_lanes(edges.points, i, turn(wide_rotation, load_lanes(b.edge_points, i)) + wide_position);
-        store_lanes(edges.directions, i, turn(wide_rotation, load_lanes(b.edge_directions, i)));
-        store_lanes(edges.left, i, turn(wide_rotation, load_lanes(b.edge_left, i)));
-        store_lanes(edges.right, i, turn(wide_rotation, load_lanes(b.edge_right, i)));
+    for (u32 i = 0; i < count_b; i += 8) {
+        store_lanes(edges.points, i, turn(wide_rotation, load_lanes(edges.points, i)) + wide_position);
+        store_lanes(edges.directions, i, turn(wide_rotation, load_lanes(edges.directions, i)));
+        store_lanes(edges.left, i, turn(wide_rotation, load_lanes(edges.left, i)));
+        store_lanes(edges.right, i, turn(wide_rotation, load_lanes(edges.right, i)));
     }
 
     alignas(simd_alignment) static constexpr f32 lane_numbers[8] = {0.0f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f};
@@ -139,13 +199,14 @@ EdgeQuery query_edges(const Hull& a, const Hull& b, const Mat3& rotation, const 
     f32x8 best = splat<f32x8>(no_separation);
     f32x8 best_a = zero;
     f32x8 best_b = zero;
-    for (u32 i = 0; i < a.edge_count; ++i) {
+    for (u32 k = 0; k < count_a; ++k) {
+        const u32 i = edges_a[k];
         const Wide3 point_a = splat3(get_lane(a.edge_points, i));
         const Wide3 direction_a = splat3(get_lane(a.edge_directions, i));
         const Wide3 left_a = splat3(get_lane(a.edge_left, i));
         const Wide3 right_a = splat3(get_lane(a.edge_right, i));
         const f32x8 number_a = splat<f32x8>(static_cast<f32>(i));
-        for (u32 j = 0; j < b.edge_count; j += 8) {
+        for (u32 j = 0; j < count_b; j += 8) {
             const Wide3 direction_b = load_lanes(edges.directions, j);
             const f32x8 left_a_b = dot(left_a, direction_b);
             const f32x8 right_a_b = dot(right_a, direction_b);
@@ -178,7 +239,7 @@ EdgeQuery query_edges(const Hull& a, const Hull& b, const Mat3& rotation, const 
             chosen = lane;
         }
     }
-    return {separations[chosen], static_cast<u32>(numbers_a[chosen]), static_cast<u32>(numbers_b[chosen])};
+    return {separations[chosen], static_cast<u32>(numbers_a[chosen]), edges_b[static_cast<u32>(numbers_b[chosen])]};
 }
 
 // The unit axis of the edge pair pointing from A to B, in A's axes.
@@ -516,7 +577,7 @@ void build_edge_contact(const Hull& a, const Hull& b, const Mat3& rotation, cons
 }
 
 HullSeparation find_separation_with(const Hull& a, const Hull& b, const Mat3& rotation, const Vec3& position,
-                                    f32 margin) {
+                                    f32 margin, bool all_edges) {
     HullSeparation result{{no_separation, 0}, {no_separation, 0}, {no_separation, 0, 0}};
     FramePoints points;
     transform_vertices(b, rotation, position, points);
@@ -530,7 +591,10 @@ HullSeparation find_separation_with(const Hull& a, const Hull& b, const Mat3& ro
     if (result.face_b.separation > margin) {
         return result;
     }
-    result.edge = query_edges(a, b, rotation, position);
+    // An edge that is not above both faces is never chosen.
+    const f32 face = result.face_a.separation > result.face_b.separation ? result.face_a.separation
+                                                                        : result.face_b.separation;
+    result.edge = query_edges(a, b, rotation, position, all_edges ? no_separation : face);
     return result;
 }
 
@@ -611,8 +675,9 @@ bool touch_again(const Hull& a, const Hull& b, const Mat3& rotation, const Vec3&
 
 } // namespace
 
-HullSeparation find_separation(const Hull& a, const Hull& b, const Quat& rotation, const Vec3& position, f32 margin) {
-    return find_separation_with(a, b, mat3_from_quat(rotation), position, margin);
+HullSeparation find_separation(const Hull& a, const Hull& b, const Quat& rotation, const Vec3& position, f32 margin,
+                               bool all_edges) {
+    return find_separation_with(a, b, mat3_from_quat(rotation), position, margin, all_edges);
 }
 
 Vec3 separating_axis(const Hull& a, const Hull& b, const Quat& rotation, const SatCache& cache) {
@@ -644,7 +709,7 @@ HullContact collide_hulls(const Hull& a, const Hull& b, const Quat& rotation, co
         }
     }
 
-    const HullSeparation found = find_separation_with(a, b, turned, position, contact_margin);
+    const HullSeparation found = find_separation_with(a, b, turned, position, contact_margin, false);
     if (found.face_a.separation > contact_margin) {
         cache = {SatAxis::face_a, static_cast<u8>(found.face_a.face), 0};
         contact.separation = found.face_a.separation;
@@ -751,6 +816,10 @@ NormalUse TriangleHullCollider::collide(const TriangleView& triangle, u32 number
         return NormalUse::own;
     }
 
+    const bool use_b = face_b.separation > face_a.separation + face_preference;
+    const f32 face_separation = use_b ? face_b.separation : face_a.separation;
+
+    triangle_.center = (triangle.corners[0] + triangle.corners[1] + triangle.corners[2]) * (1.0f / 3.0f);
     set_lane(triangle_.normals, 0, triangle.normal);
     triangle_.offsets[0] = offset;
     for (u32 k = 0; k < 8; ++k) {
@@ -764,14 +833,12 @@ NormalUse TriangleHullCollider::collide(const TriangleView& triangle, u32 number
         set_lane(triangle_.edge_right, k, -triangle.normal);
         triangle_.edge_lengths[k] = length(along);
     }
-    const EdgeQuery edge = query_edges(triangle_, hull_, rotation_, position_);
+    const EdgeQuery edge = query_edges(triangle_, hull_, rotation_, position_, face_separation);
     if (edge.separation > contact_margin) {
         contact.separation = edge.separation;
         return NormalUse::own;
     }
 
-    const bool use_b = face_b.separation > face_a.separation + face_preference;
-    const f32 face_separation = use_b ? face_b.separation : face_a.separation;
     bool use_edge = edge.separation > face_separation + edge_preference;
     const auto edge_normal = [&] {
         return edge_axis(triangle_, edge.edge_a, rotation_ * get_lane(hull_.edge_directions, edge.edge_b));

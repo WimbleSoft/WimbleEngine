@@ -1,7 +1,9 @@
 #include "physics/physics_support.h"
 #include "support/job_scope.h"
 #include "support/test.h"
+#include "wimble/memory/arena.h"
 #include "wimble/physics/collide_hull.h"
+#include "wimble/physics/cook/hull_cook.h"
 #include "wimble/physics/hull.h"
 
 #include <algorithm>
@@ -289,6 +291,53 @@ TEST_CASE(sat_matches_brute_force) {
     REQUIRE_GT(overlapping, count / 10);
     REQUIRE_LT(overlapping, count);
     REQUIRE_GT(by_edge, count / 100);
+}
+
+TEST_CASE(skipped_edge_pairs_never_hold_the_axis) {
+    std::mt19937 random(21);
+    Arena arena;
+    REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 16 * mib}));
+    std::vector<const Hull*> hulls;
+    const Hull boxes[2] = {random_box(random), random_box(random)};
+    hulls.push_back(&boxes[0]);
+    hulls.push_back(&boxes[1]);
+    while (hulls.size() < 40) {
+        Vec3 points[20];
+        const u32 count = 8 + static_cast<u32>(hulls.size()) % 13;
+        const Vec3 size = test::random_vec3(random);
+        for (u32 i = 0; i < count; ++i) {
+            const Vec3 at = normalize(test::random_vec3(random));
+            points[i] = {at.x * (0.2f + std::abs(size.x) * 0.3f), at.y * (0.2f + std::abs(size.y) * 0.3f),
+                         at.z * (0.2f + std::abs(size.z) * 0.3f) + 0.1f};
+        }
+        const Hull* const hull = cook_hull(arena, points, count);
+        if (hull != nullptr) {
+            hulls.push_back(hull);
+        }
+    }
+    u32 by_edge = 0;
+    u32 skipped = 0;
+    const u32 pairs = 100'000 / test::slow_divisor;
+    for (u32 i = 0; i < pairs; ++i) {
+        const Hull& a = *hulls[random() % hulls.size()];
+        const Hull& b = *hulls[random() % hulls.size()];
+        const Quat rotation = test::random_rotation(random);
+        const Vec3 position = test::random_vec3(random) * 0.9f;
+        const HullSeparation full = find_separation(a, b, rotation, position, 1e9f);
+        const HullSeparation quick = find_separation(a, b, rotation, position, 1e9f, false);
+        const f32 by_faces = std::max(full.face_a.separation, full.face_b.separation);
+        REQUIRE_EQ(quick.face_a.separation, full.face_a.separation);
+        REQUIRE_EQ(quick.face_b.separation, full.face_b.separation);
+        if (full.edge.separation > by_faces) {
+            REQUIRE_EQ(quick.edge.separation, full.edge.separation);
+            ++by_edge;
+        } else {
+            REQUIRE_LE(quick.edge.separation, by_faces);
+            skipped += quick.edge.separation != full.edge.separation ? 1u : 0u;
+        }
+    }
+    REQUIRE_GT(by_edge, pairs / 100);
+    REQUIRE_GT(skipped, pairs / 100);
 }
 
 TEST_CASE(contact_points_lie_on_both_boxes) {

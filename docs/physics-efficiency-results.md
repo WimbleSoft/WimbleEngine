@@ -86,3 +86,13 @@ The suspicion about the friction anchors was wrong. What drifted was the contact
 | 2 substeps, after | 0.070 ms | 3.5 mm | 8.1 mm | 5/5 |
 
 The margin is narrow on one side: 15, 18 and 20 Hz pass, 22 Hz creeps 24 mm. The other three scenes do not pass with two substeps, so the default stays 4 and its results are the same bits as before.
+
+## 9. Edge pairs that cannot be the separating direction are skipped: kept
+
+The direction of an edge pair lies between the normals of the two faces at each edge, and the other body reaches back from its center at least by the sphere inside it. Edges whose bound is not above the better face are left out before any pair is formed. Same bits. A test compares it with the full search on 100,000 random pairs.
+
+| 14 threads, four turns | Before | After | Change |
+|---|---|---|---|
+| S2 | 0.752 ms | 0.624 ms | -17.1% |
+| S3 | 0.160 ms | 0.161 ms | +0.8% |
+| S4 | 0.274 ms | 0.253 ms | -7.4% |

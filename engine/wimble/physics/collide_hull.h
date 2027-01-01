@@ -28,9 +28,10 @@ struct HullSeparation {
     EdgeQuery edge;
 };
 
-// Once an axis farther than margin is found it does not look at the rest.
+// Once an axis farther than margin is found it does not look at the rest. Without all_edges the edge pairs that cannot
+// be a better axis than the faces are left out, as in collide_hulls.
 [[nodiscard]] HullSeparation find_separation(const Hull& a, const Hull& b, const Quat& rotation, const Vec3& position,
-                                             f32 margin);
+                                             f32 margin, bool all_edges = true);
 
 // face_a, face_b and edge are the axis of a separated pair, tried first in the next computation. reference_b: the
 // contact was built on B's face. touching_*: the axis of a touching pair, only for hulls that are expensive to search.
