@@ -22,6 +22,20 @@ namespace {
 constexpr u32 rounds = 5;
 constexpr u64 frame_ns = 1'000'000'000 / 60;
 
+struct StepPart {
+    const char* name;
+    u64 physics::StepStats::*ns;
+};
+constexpr StepPart step_parts[] = {
+    {"tree", &physics::StepStats::tree_ns},         {"pairs", &physics::StepStats::pairs_ns},
+    {"contacts", &physics::StepStats::contacts_ns}, {"colors", &physics::StepStats::colors_ns},
+    {"prepare", &physics::StepStats::prepare_ns},   {"joints", &physics::StepStats::joints_ns},
+    {"solve", &physics::StepStats::solve_ns},       {"finish", &physics::StepStats::finish_ns},
+    {"events", &physics::StepStats::events_ns},     {"sleep", &physics::StepStats::sleep_ns},
+    {"(serial)", &physics::StepStats::serial_ns},
+};
+constexpr usize part_count = sizeof(step_parts) / sizeof(step_parts[0]);
+
 // 0 unless it is a number between 1 and limit.
 u32 parse_count(const char* text, u32 limit) {
     char* end = nullptr;
@@ -32,7 +46,8 @@ u32 parse_count(const char* text, u32 limit) {
 // One round. If record is not null the positions are added to it at the end of each step, and the times of that round
 // must not be used.
 bool run_round(const samples::physics::SceneData& scene, JobSystem& jobs, u32 substeps, bool paced,
-               std::vector<u64>& step_ns, samples::physics::RecordData* record, u64& hash) {
+               std::vector<u64>& step_ns, u64 (&part_ns)[part_count], samples::physics::RecordData* record,
+               u64& hash) {
     samples::physics::SceneWorld scene_world;
     if (!scene_world.init(scene, jobs, substeps)) {
         return false;
@@ -49,6 +64,9 @@ bool run_round(const samples::physics::SceneData& scene, JobSystem& jobs, u32 su
         world.step(jobs);
         step_ns.push_back(process_meter::now_ns() - start);
         const physics::StepStats& stats = world.stats();
+        for (usize i = 0; i < part_count; ++i) {
+            part_ns[i] += stats.*step_parts[i].ns;
+        }
         if (stats.dropped_pairs != 0 || stats.dropped_manifolds != 0) {
             // A scene with missing contacts is faster, but that is not what we want to measure.
             log_error("step %u dropped %u pairs and %u surfaces", step, stats.dropped_pairs, stats.dropped_manifolds);
@@ -132,9 +150,10 @@ int run_physics(int argc, char** argv) {
     // or the workers' sleep.
     std::vector<u64> measured[rounds];
     u64 hashes[rounds] = {};
+    u64 part_ns[rounds + 1][part_count] = {};
     for (u32 round = 0; round < rounds; ++round) {
         measured[round].reserve(steps);
-        if (!run_round(scene, jobs, substeps, paced, measured[round], nullptr, hashes[round])) {
+        if (!run_round(scene, jobs, substeps, paced, measured[round], part_ns[round], nullptr, hashes[round])) {
             return 1;
         }
     }
@@ -142,7 +161,7 @@ int run_physics(int argc, char** argv) {
     record.poses.reserve(static_cast<usize>(steps) * scene.bodies.size());
     std::vector<u64> unused_ns;
     u64 recorded_hash = 0;
-    if (!run_round(scene, jobs, substeps, false, unused_ns, &record, recorded_hash)) {
+    if (!run_round(scene, jobs, substeps, false, unused_ns, part_ns[rounds], &record, recorded_hash)) {
         return 1;
     }
     for (const u64 hash : hashes) {
@@ -150,6 +169,16 @@ int run_physics(int argc, char** argv) {
             log_error("rounds did not compute the same scene");
             return 1;
         }
+    }
+    // Where the time goes, microseconds per step, the median round of each part.
+    for (usize i = 0; i < part_count; ++i) {
+        u64 values[rounds];
+        for (u32 round = 0; round < rounds; ++round) {
+            values[round] = part_ns[round][i];
+        }
+        std::sort(values, values + rounds);
+        std::printf("%s %.1f%s", step_parts[i].name, static_cast<f64>(values[rounds / 2]) / steps / 1000.0,
+                    i + 1 == part_count ? "\n" : "  ");
     }
     for (u32 step = 0; step < steps; ++step) {
         u64 values[rounds];

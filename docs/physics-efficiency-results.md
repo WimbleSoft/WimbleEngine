@@ -96,3 +96,9 @@ The direction of an edge pair lies between the normals of the two faces at each 
 | S2 | 0.752 ms | 0.624 ms | -17.1% |
 | S3 | 0.160 ms | 0.161 ms | +0.8% |
 | S4 | 0.274 ms | 0.253 ms | -7.4% |
+
+## 10. Events look only at pairs with points: kept
+
+Five of six pairs in S2 have no contact point. A bit per pair says so, and the events no longer read the others; what they do read is asked from memory a few pairs ahead. Same bits. 14 threads, four turns: S1 +0.1%, S2 -2.5%, S3 +0.1%, S4 -2.7%.
+
+Filtering eight at a time inside the solver, as the design proposed, was not written: in S2 62% of the pairs that get measured really are friction events, so there is little to filter. Of the 86 us the events take there, 8 are the selection on one core.

@@ -67,6 +67,17 @@ inline void cpu_relax() {
 #endif
 }
 
+// Asks for a cache line that will be read soon. Any address is allowed.
+inline void prefetch(const void* address) {
+#if defined(WIMBLE_X64)
+    _mm_prefetch(static_cast<const char*>(address), _MM_HINT_T0);
+#elif defined(__clang__)
+    __builtin_prefetch(address);
+#else
+    __prefetch(address);
+#endif
+}
+
 // Relaxed atomic access to a plain word. libc++ got std::atomic_ref only with LLVM 19.
 #if defined(__cpp_lib_atomic_ref)
 [[nodiscard]] inline u64 load_relaxed(u64& word) {

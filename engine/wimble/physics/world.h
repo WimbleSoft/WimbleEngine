@@ -245,6 +245,7 @@ private:
     void put_to_sleep(u32 begin, u32 end, u32);
     void drop_sleeping_colors(u32 begin, u32 end, u32);
     void gather_events(u32 begin, u32 end, u32); // living pairs
+    void gather_event_block(u32 begin, u32 end); // at most gather_grain of them
     void fill_impacts(u32 begin, u32 end, u32);
     void fill_frictions(u32 begin, u32 end, u32);
     // Stages with one part. The size of the following ones depends on their result, and they add those to the list
@@ -309,7 +310,8 @@ private:
     void mark_surface(u32 manifold);
     [[nodiscard]] u32 count_touched_pairs();
     void make_room_for_surfaces(u32 mesh_surfaces);
-    void finish_mesh_pair(WorkerData& data, ContactPair& pair, bool reused);
+    void finish_mesh_pair(WorkerData& data, u32 number, ContactPair& pair, bool reused);
+    void note_points(u32 number, const ContactPair& pair);
     void count_contact(WorkerData& data, const ContactPair& pair, bool reused);
     void retry_overflow();
     [[nodiscard]] bool evict_dynamic_manifold(u32& end);
@@ -425,6 +427,9 @@ private:
     u32 waiting_cursor_ = 0; // the next word in waiting_
     AtomicBits ended_; // pairs whose boxes separated
     AtomicBits grown_; // triangle mesh pairs whose surfaces did not fit in their chain
+    // Pairs with a contact point, so that the events do not have to read the others. The slot of an ended pair may stay
+    // marked.
+    AtomicBits with_points_;
     // The pairs that start touching in this step, except those of triangle meshes. Their surfaces wait in staged_: the
     // real numbers are given on one core, in pair number order. The manifold of a pair that found no space in staged_
     // stays no_index.

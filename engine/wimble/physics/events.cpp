@@ -12,6 +12,7 @@ namespace wimble::physics {
 namespace {
 
 constexpr u32 gather_grain = 128;
+constexpr u32 gather_ahead = 8;
 constexpr u32 fill_grain = 32;
 
 constexpr f32 min_approach_speed = 0.5f;
@@ -253,15 +254,54 @@ f32 World::ContactMeasure::friction_power() const {
     return normal_force * (slide_speed > rolling_speed ? slide_speed : rolling_speed);
 }
 
+// With a single worker the whole list arrives as one part.
 void World::gather_events(u32 begin, u32 end, u32) {
+    for (u32 from = begin; from < end; from += gather_grain) {
+        gather_event_block(from, end - from < gather_grain ? end : from + gather_grain);
+    }
+}
+
+void World::gather_event_block(u32 begin, u32 end) {
     const auto push = [](EventCandidates& list, u64 key) {
         const u32 place = list.count.fetch_add(1, std::memory_order_relaxed);
         if (place < event_candidates) {
             list.keys[place] = key;
         }
     };
+    // A measurement reads about ten cache lines from as many places. They are asked for a few pairs ahead, first the
+    // pair, then what it points to.
+    u32 numbers[gather_grain];
+    u32 count = 0;
+    WIMBLE_ASSERT(end - begin <= gather_grain);
     for (u32 i = begin; i < end; ++i) {
         const u32 number = contacts_.live_pairs()[i];
+        WIMBLE_ASSERT(with_points_.test(number) || contacts_.pair(number).point_count == 0);
+        if (with_points_.test(number)) {
+            numbers[count++] = number;
+            prefetch(&contacts_.pair(number));
+        }
+    }
+    const BodyRecord* const before = records();
+    const BodyRecord* const after = records_[(current_ + 1) % 3];
+    const auto fetch_ahead = [&](u32 number) {
+        const ContactPair& pair = contacts_.pair(number);
+        const auto* const surface = reinterpret_cast<const std::byte*>(&contacts_.manifold(pair.manifold));
+        prefetch(surface);
+        prefetch(surface + 64);
+        prefetch(surface + 128);
+        prefetch(&before[pair.body_a]);
+        prefetch(&before[pair.body_b]);
+        prefetch(&after[pair.body_a]);
+        prefetch(&after[pair.body_b]);
+    };
+    for (u32 i = 0; i < count && i < gather_ahead; ++i) {
+        fetch_ahead(numbers[i]);
+    }
+    for (u32 i = 0; i < count; ++i) {
+        if (i + gather_ahead < count) {
+            fetch_ahead(numbers[i + gather_ahead]);
+        }
+        const u32 number = numbers[i];
         ContactMeasure measure;
         if (!measure_contact(contacts_.pair(number), measure)) {
             continue;

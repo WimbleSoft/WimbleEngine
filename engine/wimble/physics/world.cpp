@@ -376,6 +376,7 @@ void World::init(const WorldDesc& desc) {
     waiting_cursor_ = 0;
     grown_.init(memory_, desc.max_pairs);
     touched_.init(memory_, desc.max_pairs);
+    with_points_.init(memory_, desc.max_pairs);
     changed_.init(memory_, desc.max_manifolds);
     // Waking and the newly touching ones use the same array for pairs.
     color_change_first_ = require_array<u32>(
@@ -1413,6 +1414,17 @@ void World::count_contact(WorkerData& data, const ContactPair& pair, bool reused
     }
 }
 
+// After every computation of the pair that can change whether it has points.
+void World::note_points(u32 number, const ContactPair& pair) {
+    if (with_points_.test(number) != (pair.point_count != 0)) {
+        if (pair.point_count != 0) {
+            with_points_.set(number);
+        } else {
+            with_points_.reset(number);
+        }
+    }
+}
+
 // If the recomputed surface will enter the solver or has no points left. update_colors gives the slot without points
 // back.
 void World::mark_surface(u32 manifold) {
@@ -1422,11 +1434,12 @@ void World::mark_surface(u32 manifold) {
     }
 }
 
-void World::finish_mesh_pair(WorkerData& data, ContactPair& pair, bool reused) {
+void World::finish_mesh_pair(WorkerData& data, u32 number, ContactPair& pair, bool reused) {
     if (!reused) {
         contacts_.for_each_manifold(pair, [this](u32 index) { mark_surface(index); });
         contacts_.cut_chain(pair);
     }
+    note_points(number, pair);
     count_contact(data, pair, reused);
 }
 
@@ -1569,7 +1582,8 @@ void World::finish_new_surfaces(u32 begin, u32 end, u32 worker) {
     for (u32 word = begin; word < end; ++word) {
         u32 next = color_change_first_[word];
         for (u64 left = touched_.take_word(word); left != 0; left &= left - 1) {
-            ContactPair& pair = contacts_.pair(word * 64 + static_cast<u32>(std::countr_zero(left)));
+            const u32 index = word * 64 + static_cast<u32>(std::countr_zero(left));
+            ContactPair& pair = contacts_.pair(index);
             const u32 number = new_surfaces_[next++];
             if (pair.manifold != no_index) {
                 contacts_.manifold(number) = staged_[pair.manifold];
@@ -1580,15 +1594,17 @@ void World::finish_new_surfaces(u32 begin, u32 end, u32 worker) {
             }
             pair.manifold = number;
             changed_.set(number);
+            note_points(index, pair);
             count_contact(data, pair, false);
         }
         // Triangle mesh pairs whose chain was too short are computed again.
         for (u64 left = grown_.take_word(word); left != 0; left &= left - 1) {
-            ContactPair& pair = contacts_.pair(word * 64 + static_cast<u32>(std::countr_zero(left)));
+            const u32 number = word * 64 + static_cast<u32>(std::countr_zero(left));
+            ContactPair& pair = contacts_.pair(number);
             const u32 wanted = pair.cache.b;
             (void)refresh_mesh_contact(contacts_, pair, from[pair.body_a], from[pair.body_b], all_shapes_, true);
             data.unlisted_surfaces += wanted - pair.cache.b;
-            finish_mesh_pair(data, pair, false);
+            finish_mesh_pair(data, number, pair, false);
         }
     }
 }
@@ -1641,7 +1657,7 @@ void World::collide_pairs(u32 begin, u32 end, u32 worker) {
                 if (pair.cache.b > pair.cache.a) {
                     grown_.set(numbers[lane]);
                 } else {
-                    finish_mesh_pair(data, pair, reused);
+                    finish_mesh_pair(data, numbers[lane], pair, reused);
                 }
                 continue;
             }
@@ -1657,6 +1673,7 @@ void World::collide_pairs(u32 begin, u32 end, u32 worker) {
             if (pair.point_count == 0) {
                 pair.manifold = no_index;
             }
+            note_points(numbers[lane], pair);
             count_contact(data, pair, reused);
         }
     }
