@@ -70,10 +70,38 @@ struct alignas(64) JobSystem::Worker {
     // Does not change after setup.
     alignas(64) JobSystem* system = nullptr;
     u64 group_workers = 0; // bits of the workers in the same L3 group
+    Group* group = nullptr;
     u64 mask = 0;
     u32 index = 0;
+    u32 group_index = 0;
+    u32 rank = 0; // in the group
     u8 victims[max_workers] = {}; // steal order, the same group first
     platform::Thread thread;
+};
+
+// Jobs only the workers of one L3 group may run. They are rare, one per worker and step, so a lock is enough. A worker
+// that finds it locked does not wait, it counts as having lost a race.
+struct alignas(64) JobSystem::Group {
+    alignas(64) std::atomic<u32> locked{0};
+    std::atomic<u32> count{0}; // changes only under the lock
+    u32 first = 0;
+    u32 staying = 0; // workers that have not left at shutdown; if 0 nobody runs a new job
+
+    // Does not change after setup.
+    alignas(64) Job* jobs = nullptr;
+    u32 capacity = 0;
+    u32 worker_count = 0;
+    u64 workers = 0; // bits
+
+    [[nodiscard]] bool try_lock() {
+        return locked.load(std::memory_order_relaxed) == 0 && locked.exchange(1, std::memory_order_acquire) == 0;
+    }
+    void lock() {
+        while (!try_lock()) {
+            cpu_relax();
+        }
+    }
+    void unlock() { locked.store(0, std::memory_order_release); }
 };
 
 JobSystem::~JobSystem() {
@@ -101,13 +129,24 @@ void JobSystem::init(const JobSystemDesc& desc) {
 
     const usize worker_bytes = count * sizeof(Worker);
     const usize queue_bytes = desc.queue_capacity * sizeof(JobDeque::Slot);
-    const usize total_bytes = worker_bytes + count * queue_bytes;
+    const u32 group_count = desc.pin_workers ? topology.group_count : 1;
+    const usize groups_at = worker_bytes + count * queue_bytes;
+    const usize bound_at = groups_at + group_count * sizeof(Group);
+    const usize bound_bytes = desc.queue_capacity * sizeof(Job);
+    const usize total_bytes = bound_at + group_count * bound_bytes;
     check_memory(storage_.init({.tag = MemoryTag::jobs, .reserve_bytes = total_bytes}), MemoryTag::jobs, total_bytes);
     u8* const memory = static_cast<u8*>(storage_.alloc(total_bytes, alignof(Worker)));
     check_memory(memory != nullptr, MemoryTag::jobs, total_bytes);
 
     workers_ = reinterpret_cast<Worker*>(memory);
     worker_count_ = count;
+    groups_ = reinterpret_cast<Group*>(memory + groups_at);
+    group_count_ = group_count;
+    for (u32 i = 0; i < group_count; ++i) {
+        Group* const group = new (&groups_[i]) Group;
+        group->jobs = reinterpret_cast<Job*>(memory + bound_at + i * bound_bytes);
+        group->capacity = desc.queue_capacity;
+    }
     spin_ns_ = desc.spin_ns;
     sleepers_.store(0, std::memory_order_relaxed);
     stopping_.store(0, std::memory_order_relaxed);
@@ -119,6 +158,11 @@ void JobSystem::init(const JobSystemDesc& desc) {
         worker->system = this;
         worker->mask = placements[i].mask;
         worker->index = i;
+        worker->group_index = placements[i].group;
+        worker->group = &groups_[placements[i].group];
+        worker->rank = worker->group->worker_count++;
+        worker->group->workers |= u64{1} << i;
+        ++worker->group->staying;
         // Each worker starts scanning from the one after itself, so thieves do not pile onto the same queue.
         u32 victim_count = 0;
         for (u32 offset = 1; offset < count; ++offset) {
@@ -133,6 +177,16 @@ void JobSystem::init(const JobSystemDesc& desc) {
             if (placements[other].group != placements[i].group) {
                 worker->victims[victim_count++] = static_cast<u8>(other);
             }
+        }
+    }
+
+    largest_group_ = placements[0].group;
+    for (u32 i = 0; i < group_count; ++i) {
+        const u64 l3 = desc.pin_workers ? topology.groups[i].l3_bytes : 0;
+        const u64 best_l3 = desc.pin_workers ? topology.groups[largest_group_].l3_bytes : 0;
+        if (groups_[i].worker_count != 0 &&
+            (l3 > best_l3 || (l3 == best_l3 && groups_[i].worker_count > groups_[largest_group_].worker_count))) {
+            largest_group_ = i;
         }
     }
 
@@ -155,7 +209,7 @@ void JobSystem::shutdown() {
         const StealResult result = search(worker, job);
         if (result == StealResult::taken) {
             execute(worker, job);
-        } else if (result == StealResult::empty) {
+        } else if (result == StealResult::empty && leave_group(*worker.group)) {
             break;
         } else {
             cpu_relax();
@@ -175,6 +229,9 @@ void JobSystem::shutdown() {
     for (u32 i = 0; i < worker_count_; ++i) {
         WIMBLE_CHECK(workers_[i].deque.size() == 0, "worker %u left jobs behind", i);
     }
+    for (u32 i = 0; i < group_count_; ++i) {
+        WIMBLE_CHECK(groups_[i].count.load(std::memory_order_relaxed) == 0, "core group %u left jobs behind", i);
+    }
     WIMBLE_ASSERT(sleepers_.load(std::memory_order_relaxed) == 0);
 
     if (caller_mask_ != 0) {
@@ -182,7 +239,9 @@ void JobSystem::shutdown() {
     }
     t_binding = {nullptr, invalid_worker};
     workers_ = nullptr;
+    groups_ = nullptr;
     worker_count_ = 0;
+    group_count_ = 0;
     storage_.destroy();
 }
 
@@ -253,6 +312,61 @@ void JobSystem::submit_batch(JobCounter& counter, Job* jobs, u32 count) {
     }
 }
 
+// The sleep protocol is as in try_submit_job.
+void JobSystem::submit_bound_job(u32 group_index, const Job& job) {
+    Worker& worker = current_worker();
+    WIMBLE_CHECK(group_index < group_count_ && groups_[group_index].worker_count != 0, "core group %u has no worker",
+                 group_index);
+    Group& group = groups_[group_index];
+    if (job.counter != nullptr) {
+        job.counter->add();
+    }
+    group.lock();
+    WIMBLE_RACE_POINT();
+    if (group.staying == 0) {
+        group.unlock();
+        Job copy = job;
+        bump(worker.executed_inline);
+        execute(worker, copy);
+        return;
+    }
+    const u32 count = group.count.load(std::memory_order_relaxed);
+    WIMBLE_CHECK(count < group.capacity, "more than %u jobs wait for core group %u", group.capacity, group_index);
+    group.jobs[(group.first + count) & (group.capacity - 1)] = job;
+    group.count.store(count + 1, std::memory_order_relaxed);
+    group.unlock();
+    WIMBLE_RACE_POINT();
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    wake_bound_sleeper(worker, group);
+}
+
+StealResult JobSystem::take_bound(Group& group, Job& job) {
+    if (group.count.load(std::memory_order_relaxed) == 0) {
+        return StealResult::empty;
+    }
+    if (!group.try_lock()) {
+        return StealResult::lost;
+    }
+    WIMBLE_RACE_POINT();
+    const u32 count = group.count.load(std::memory_order_relaxed);
+    if (count != 0) {
+        job = group.jobs[group.first & (group.capacity - 1)];
+        ++group.first;
+        group.count.store(count - 1, std::memory_order_relaxed);
+    }
+    group.unlock();
+    return count != 0 ? StealResult::taken : StealResult::empty;
+}
+
+// For a worker that is about to leave at shutdown. False if it is the last one and a bound job has arrived meanwhile.
+bool JobSystem::leave_group(Group& group) {
+    group.lock();
+    const bool can_leave = group.staying > 1 || group.count.load(std::memory_order_relaxed) == 0;
+    group.staying -= can_leave ? 1u : 0u;
+    group.unlock();
+    return can_leave;
+}
+
 void JobSystem::wait(JobCounter& counter) {
     Worker& worker = current_worker();
 #if defined(WIMBLE_ASSERTS)
@@ -298,10 +412,11 @@ void JobSystem::execute(Worker& worker, Job& job) {
 // --- Looking for jobs and sleeping ---
 
 StealResult JobSystem::search(Worker& worker, Job& job) {
-    if (worker.deque.pop(job)) {
+    const StealResult bound = take_bound(*worker.group, job);
+    if (bound == StealResult::taken || worker.deque.pop(job)) {
         return StealResult::taken;
     }
-    bool lost = false;
+    bool lost = bound == StealResult::lost;
     for (u32 i = 0; i + 1 < worker_count_; ++i) {
         WIMBLE_RACE_POINT();
         const StealResult result = workers_[worker.victims[i]].deque.steal(job);
@@ -327,7 +442,7 @@ bool JobSystem::next_job(Worker& worker, JobCounter* counter, Job& job) {
             // Returning without looking for a job. If the wake were not passed on, everyone would sleep while the job
             // waits in the queue.
             if (owes_search) {
-                wake_sleeper(worker);
+                pass_wake_on(worker);
             }
             return false;
         }
@@ -336,6 +451,9 @@ bool JobSystem::next_job(Worker& worker, JobCounter* counter, Job& job) {
             // The job taken may not be the waker's job. If the one woken for this job had also looked and returned
             // empty, nobody would be responsible for the job left behind. Never dropping the debt is not enough: a
             // worker woken twice holds two debts as one. A worker without a debt does not do this scan.
+            if (owes_search && worker.group->count.load(std::memory_order_relaxed) != 0) {
+                wake_bound_sleeper(worker, *worker.group);
+            }
             for (u32 i = 0; owes_search && i + 1 < worker_count_; ++i) {
                 if (workers_[worker.victims[i]].deque.size() != 0) {
                     wake_sleeper(worker);
@@ -347,7 +465,7 @@ bool JobSystem::next_job(Worker& worker, JobCounter* counter, Job& job) {
         if (result == StealResult::empty) {
             // All queues were empty: someone else took the waker's job.
             owes_search = false;
-            if (counter == nullptr && stopping_.load(std::memory_order_acquire) != 0) {
+            if (counter == nullptr && stopping_.load(std::memory_order_acquire) != 0 && leave_group(*worker.group)) {
                 return false;
             }
         }
@@ -422,7 +540,7 @@ JobSystem::SleepResult JobSystem::sleep(Worker& worker, JobCounter* counter, Job
     if (result == StealResult::taken) {
         // The job found may not be the waker's job.
         if (claimed) {
-            wake_sleeper(worker);
+            pass_wake_on(worker);
         }
         return SleepResult::job;
     }
@@ -445,6 +563,31 @@ void JobSystem::wake_sleeper(Worker& waker) {
         }
         sleepers = before;
     }
+}
+
+// The same among the workers of group only: the others do not see its jobs.
+void JobSystem::wake_bound_sleeper(Worker& waker, const Group& group) {
+    u64 sleepers = sleepers_.load(std::memory_order_relaxed) & group.workers;
+    while (sleepers != 0) {
+        const u32 target = static_cast<u32>(std::countr_zero(sleepers));
+        const u64 bit = u64{1} << target;
+        WIMBLE_RACE_POINT();
+        const u64 before = sleepers_.fetch_and(~bit, std::memory_order_acq_rel);
+        if ((before & bit) != 0) {
+            WIMBLE_RACE_POINT();
+            wake_worker(waker, target);
+            return;
+        }
+        sleepers = before & group.workers;
+    }
+}
+
+// A wake whose job was not looked for may have been for a job of the group or for any other.
+void JobSystem::pass_wake_on(Worker& worker) {
+    if (worker.group->count.load(std::memory_order_relaxed) != 0) {
+        wake_bound_sleeper(worker, *worker.group);
+    }
+    wake_sleeper(worker);
 }
 
 void JobSystem::wake_worker(Worker& waker, u32 target) {
@@ -503,6 +646,42 @@ void JobSystem::run_ranges(usize count, usize grain, RangeFunction function, con
     wait(set.counter);
 }
 
+// --- Calls on a whole group ---
+
+struct JobSystem::GroupCall {
+    JobSystem* system;
+    RangeFunction function;
+    const void* context;
+    u32 group;
+    JobCounter counter;
+};
+
+void JobSystem::spread_call(GroupCall* call, u32 first, u32 last, u32 worker) {
+    while (last - first > 1) {
+        const u32 middle = first + (last - first) / 2;
+        submit_bound(call->group, &call->counter, [call, middle, last](u32 runner) {
+            call->system->spread_call(call, middle, last, runner);
+        });
+        last = middle;
+    }
+    call->function(call->context, first, last, worker);
+}
+
+void JobSystem::run_group(u32 group, RangeFunction function, const void* context) {
+    const Worker& worker = current_worker();
+    WIMBLE_CHECK(group < group_count_ && groups_[group].worker_count != 0, "core group %u has no worker", group);
+    const u32 count = groups_[group].worker_count;
+    GroupCall call{this, function, context, group, {}};
+    if (worker.group_index == group) {
+        spread_call(&call, 0, count, worker.index);
+    } else {
+        submit_bound(group, &call.counter, [target = &call, count](u32 runner) {
+            target->system->spread_call(target, 0, count, runner);
+        });
+    }
+    wait(call.counter);
+}
+
 // --- Information ---
 
 JobSystem::Worker& JobSystem::current_worker() const {
@@ -512,6 +691,20 @@ JobSystem::Worker& JobSystem::current_worker() const {
 
 u32 JobSystem::worker_index() const {
     return current_worker().index;
+}
+
+u32 JobSystem::worker_group(u32 worker) const {
+    WIMBLE_ASSERT(worker < worker_count_);
+    return workers_[worker].group_index;
+}
+
+u32 JobSystem::worker_rank(u32 worker) const {
+    WIMBLE_ASSERT(worker < worker_count_);
+    return workers_[worker].rank;
+}
+
+u32 JobSystem::group_worker_count(u32 group) const {
+    return group < group_count_ ? groups_[group].worker_count : 0;
 }
 
 u64 JobSystem::worker_mask(u32 worker) const {

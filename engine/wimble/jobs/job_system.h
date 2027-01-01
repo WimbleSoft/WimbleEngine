@@ -76,6 +76,23 @@ public:
         return try_submit_job(make_job(counter, function));
     }
 
+    // Only the workers of group run the job, and they take it before any other. From any worker. The group must have a
+    // worker, and at most queue_capacity jobs can wait for it. During shutdown, once the group's workers have left, the
+    // job runs on the submitting thread.
+    template <class F>
+    void submit_bound(u32 group, JobCounter* counter, const F& function) {
+        submit_bound_job(group, make_job(counter, function));
+    }
+
+    // Calls function(u32 worker) once for every worker the group has, usually one call on each. Returns when all are
+    // done. The workers wake each other, so the caller pays for only a few wake calls.
+    template <class F>
+    void run_on_group(u32 group, const F& function) {
+        run_group(group, [](const void* context, usize, usize, u32 worker) {
+            (*static_cast<const F*>(context))(worker);
+        }, &function);
+    }
+
     void wait(JobCounter& counter);
 
     // function(usize begin, usize end, u32 worker). Returns when all are done. The parts are always the ranges
@@ -93,6 +110,14 @@ public:
     [[nodiscard]] u32 worker_count() const { return worker_count_; }
     // The number of the calling thread.
     [[nodiscard]] u32 worker_index() const;
+    // The L3 groups, as in CpuTopology. Without pinning there is one group with all workers.
+    [[nodiscard]] u32 group_count() const { return group_count_; }
+    [[nodiscard]] u32 worker_group(u32 worker) const;
+    // The place of a worker among those of its group, from 0.
+    [[nodiscard]] u32 worker_rank(u32 worker) const;
+    [[nodiscard]] u32 group_worker_count(u32 group) const;
+    // The one with the largest L3 among those that have a worker, then the one with more workers.
+    [[nodiscard]] u32 largest_group() const { return largest_group_; }
     // 0 if pinning is off.
     [[nodiscard]] u64 worker_mask(u32 worker) const;
     // From any thread, between init and shutdown.
@@ -101,6 +126,8 @@ public:
 private:
     struct Worker;
     struct RangeSet;
+    struct Group;
+    struct GroupCall;
     using RangeFunction = void (*)(const void* context, usize begin, usize end, u32 worker);
     enum class SleepResult : u8 { job, claimed, released };
 
@@ -132,11 +159,21 @@ private:
     [[nodiscard]] StealResult search(Worker& worker, Job& job);
     [[nodiscard]] bool next_job(Worker& worker, JobCounter* counter, Job& job);
     [[nodiscard]] SleepResult sleep(Worker& worker, JobCounter* counter, Job& job);
+    void submit_bound_job(u32 group, const Job& job);
+    [[nodiscard]] StealResult take_bound(Group& group, Job& job);
+    [[nodiscard]] bool leave_group(Group& group);
+    void run_group(u32 group, RangeFunction function, const void* context);
+    void spread_call(GroupCall* call, u32 first, u32 last, u32 worker);
     void wake_sleeper(Worker& waker);
+    void wake_bound_sleeper(Worker& waker, const Group& group);
+    void pass_wake_on(Worker& worker);
     void wake_worker(Worker& waker, u32 target);
 
     Worker* workers_ = nullptr;
+    Group* groups_ = nullptr;
     u32 worker_count_ = 0;
+    u32 group_count_ = 0;
+    u32 largest_group_ = 0;
     u64 spin_ns_ = 0;
     u64 caller_mask_ = 0; // worker 0's mask before it was pinned
     Arena storage_;

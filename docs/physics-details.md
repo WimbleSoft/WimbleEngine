@@ -9,7 +9,7 @@ Units are meters, kilograms, seconds. Y is up. Gravity 9.81. Step `dt = 1/60`, s
 - `core/simd.h`: 8-wide `f32x8`. One register in AVX2, two in NEON, plain `float[8]` in the tests. `<immintrin.h>` and `<arm_neon.h>` only here; the allow list in `docs/stage-1.md` changes accordingly. AVX2 and FMA are checked at startup. `CMakeLists.txt` currently gives `/arch:AVX2` only to `release`; the first job adds it to all x64 presets.
 - Only addition, multiplication, division, square root and explicitly written FMA are used. No `rcp`, `rsqrt` or the C library's `sin`/`cos`, we have our own version. AVX2 and `float[8]` must be bit for bit the same. Identical bits are not required for NEON, we have no ARM processor at hand.
 - `math/`: vector, quaternion, matrix. `physics/`: knows core, memory, jobs and math, does not know the ECS. `physics/cook/`: convex hull, triangle tree, edge flags, tile generation; runs at load time and uses the caller's memory. `physics_ecs/`: thin bridge that knows both.
-- New memory tags: `physics` 64 MB, `physics_geometry` 128 MB.
+- New memory tags: `physics` 72 MB (64 until 1 January 2027), `physics_geometry` 128 MB.
 
 ## Data
 

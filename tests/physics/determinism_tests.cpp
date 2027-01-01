@@ -60,6 +60,38 @@ TEST_CASE(same_hash_any_workers) {
     }
 }
 
+// Every group in turn, then a number without a group. Two worlds also step at the same time, each in its own group.
+TEST_CASE(same_hash_any_core_group) {
+    constexpr u32 steps = 60 / test::slow_divisor;
+    test::JobScope jobs{JobSystemDesc{}};
+    const auto build = [](World& world, u32 group) {
+        WorldDesc desc = samples::physics::pyramid_world();
+        desc.core_group = group;
+        world.init(desc);
+        samples::physics::build_pyramids(world, 4, 10);
+    };
+    u64 expected = 0;
+    for (u32 group = 0; group <= jobs->group_count(); ++group) {
+        World world;
+        build(world, group);
+        for (u32 i = 0; i < steps; ++i) {
+            world.step(*jobs);
+        }
+        expected = group == 0 ? world.state_hash() : expected;
+        REQUIRE_EQ(world.state_hash(), expected);
+        test::progress();
+    }
+    World worlds[2];
+    build(worlds[0], 0);
+    build(worlds[1], jobs->group_count() - 1);
+    for (u32 i = 0; i < steps; ++i) {
+        jobs->parallel_for(2, 1, [&](usize begin, usize, u32) { worlds[begin].step(*jobs); });
+        test::progress();
+    }
+    REQUIRE_EQ(worlds[0].state_hash(), expected);
+    REQUIRE_EQ(worlds[1].state_hash(), expected);
+}
+
 TEST_CASE(toppled_pyramids_same_hash_any_workers) {
     // In a slow build too the bottom rows travel far enough to get under the other pyramid.
     constexpr u32 steps = test::slow_divisor == 1 ? 120 : 24;

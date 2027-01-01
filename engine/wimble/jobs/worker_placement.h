@@ -11,9 +11,8 @@ struct WorkerPlacement {
 };
 
 // If all workers fit on the physical cores of one L3 group they all go there; if several groups fit, the one with the
-// largest L3, the first one on a tie. Otherwise the workers are dealt out to the L3 groups in turn. A group that has as
-// many workers as logical cores is full and is skipped; when all groups are full the distribution starts over in the
-// same proportion.
+// largest L3, the first one on a tie. Otherwise the groups are filled one after another, the largest L3 first: one worker
+// per physical core in all of them, then the second threads. When everything is full it starts over.
 void place_workers(const platform::CpuTopology& topology, u32 worker_count, WorkerPlacement* placements);
 
 } // namespace wimble

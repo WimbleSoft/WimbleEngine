@@ -111,6 +111,8 @@ struct HingeDesc {
     f32 friction_torque = 0.0f;
 };
 
+inline constexpr u32 any_core_group = 0xFFFFFFFF;
+
 struct WorldDesc {
     u32 max_bodies = 32768;
     // Including kinematic ones. A group woken while it is full acts as static until there is space.
@@ -124,6 +126,9 @@ struct WorldDesc {
     bool allow_sleep = true;
     // The ground comes from tiles: if the tile below its center of mass is not loaded, a moving body waits where it is.
     bool has_tiles = false;
+    // The number of the JobSystem group whose workers run the step. any_core_group, or a group without workers: the one
+    // with the largest L3. Does not change the results.
+    u32 core_group = any_core_group;
 };
 
 struct BodyState {

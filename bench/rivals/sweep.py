@@ -22,7 +22,7 @@ ENGINES = {"wimble": os.path.join(ROOT, "build", "release", "wimble_bench.exe"),
            "physx": os.path.join(ROOT, "build", "rivals", "physx_bench.exe"),
            "box3d": os.path.join(ROOT, "build", "rivals", "box3d_bench.exe")}
 # The first 7 or 8 physical cores of the first L3 group, as in run_physics.ps1; with 14 and 16 both threads of each.
-MASKS = {1: 0x1, 7: 0x1555, 8: 0x5555, 14: 0x3FFF, 16: 0xFFFF}
+MASKS = {32: 0xFFFFFFFF, 1: 0x1, 7: 0x1555, 8: 0x5555, 14: 0x3FFF, 16: 0xFFFF}
 # PhysX keeps the calling thread besides its workers, mostly asleep. It gets the cores' second threads, so that it does
 # not push a worker aside.
 PHYSX_MASKS = {**MASKS, 1: 0x3, 7: 0x3FFF, 8: 0xFFFF}

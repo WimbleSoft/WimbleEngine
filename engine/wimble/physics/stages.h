@@ -12,7 +12,8 @@ namespace wimble::physics {
 // do not run jobs while they wait for this part.
 using StageFunction = void (*)(void* context, u32 begin, u32 end, u32 worker);
 
-// The parallel loops of one step. Each worker stays inside a single job for the whole step and they finish the stages
+// The parallel loops of one step, run by the workers of one core group: waiting for a worker of another group costs ten
+// times more, and a step waits about a hundred times. Each worker stays inside a single job for the whole step and they finish the stages
 // together in order; a stage does not start before all parts of the previous one are done.
 //
 // The last worker to finish a stage opens the next, there is no fixed manager. The parts of a worker that never arrives
@@ -25,7 +26,7 @@ public:
     // WIMBLE_CHECK if there is no space.
     void init(Arena& arena, u32 max_stages);
 
-    // Empties the list. worker_count jobs are submitted and the parts are divided by this number too.
+    // Empties the list. The parts are divided by worker_count, the number of workers of the group given to run.
     void begin(u32 worker_count);
     // The time of the stages added afterwards is gathered in phase_ns(phase).
     void set_phase(u32 phase);
@@ -36,7 +37,8 @@ public:
     // takes half of what is left of a share at a time: few calls, and the end of a share can still be stolen.
     u32 add_even(StageFunction function, void* context, u32 item_count);
     // Returns when all stages are done and no worker touches this object any more.
-    void run(JobSystem& jobs);
+    void run(JobSystem& jobs, u32 group);
+    void run(JobSystem& jobs) { run(jobs, jobs.largest_group()); }
 
     // The measurement of the last run. The clock is read only when the phase changes.
     [[nodiscard]] u64 phase_ns(u32 phase) const { return phase_ns_[phase]; }
@@ -71,7 +73,7 @@ private:
 
     static_assert(std::atomic<u64>::is_always_lock_free);
 
-    void work(u32 worker);
+    void work(u32 home, u32 worker);
     [[nodiscard]] u64 wait_for_change(u64 ticket, u64& yields) const;
     [[nodiscard]] u32 run_parts(const Stage& stage, u64 ticket, u32 owner, u32 worker);
     void finish_parts(u64 ticket, u32 done, u32 worker);

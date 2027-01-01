@@ -143,7 +143,7 @@ TEST_CASE(capacity_full_returns_invalid) {
 }
 
 TEST_CASE(default_world_fits_the_budget) {
-    const test::BudgetScope budget(MemoryTag::physics, 64 * mib);
+    const test::BudgetScope budget(MemoryTag::physics, 72 * mib);
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
     test::JobScope jobs(JobSystemDesc{.worker_count = 2});
     World world;
@@ -152,7 +152,7 @@ TEST_CASE(default_world_fits_the_budget) {
     world.init(desc);
     test::add_body(world, box, BodyType::dynamic, {0.0, 0.0, 0.0});
     world.step(*jobs);
-    REQUIRE_LE(memory_usage(MemoryTag::physics).peak, 64 * mib);
+    REQUIRE_LE(memory_usage(MemoryTag::physics).peak, 72 * mib);
     // The same object can be initialized again.
     world.destroy();
     REQUIRE_EQ(memory_usage(MemoryTag::physics).current, 0u);

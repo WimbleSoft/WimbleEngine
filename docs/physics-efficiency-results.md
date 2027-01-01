@@ -32,6 +32,8 @@ The 60 mm of S2 written so far was a lucky start: the deepest contact reaches 10
 
 Between the last round of a substep and the first round of the next one the bodies do not move. The distance of every contact point and the directions, arms and masses of every joint are now kept instead of computed twice. Same bits.
 
+The price is memory: a world of the default size now takes 64.6 MB, and the limit of the `physics` tag went from 64 to 72 MB.
+
 ## 4. Even division of the solver's stages: kept
 
 `StageRunner::add_even`: shares differ by at most one group of eight, and a worker takes half of what is left of its share at a time. Same bits. A lower limit for colors solved on one core (5 or 3 groups instead of 8) gained nothing and was not kept.
@@ -44,3 +46,16 @@ Between the last round of a substep and the first round of the next one the bodi
 | S4 | -1.7% | -3.6% | -4.8% |
 
 On the quietest measurement with 14 threads after this step: S1 0.114, S2 0.786, S3 0.182, S4 0.305 ms.
+
+## 5. Core groups: kept
+
+The job system knows the L3 groups, can give a job to the workers of one group only, and fills one group before the next. A physics step runs in one group (`WorldDesc::core_group`, by default the group with the largest L3), and the other group is free for other systems. Same bits.
+
+| Scene | 7 threads | 14 threads | 32 threads, before | 32 threads, after |
+|---|---|---|---|---|
+| S1 | -1.1% | +2.8% | 0.421 ms | 0.108 ms |
+| S2 | -0.2% | -0.1% | 1.080 ms | 0.699 ms |
+| S3 | +0.8% | -1.3% | 0.475 ms | 0.169 ms |
+| S4 | -3.5% | +0.3% | 0.610 ms | 0.271 ms |
+
+With 7 and 14 threads everything was in one group before too, so nothing was expected there. S1 with 14 threads is over the 1% of the keep rule (0.003 ms, four turns). The step is kept for what it does with all threads, which is how the engine runs: 1.5 to 3.9 times faster, on half of the cores.

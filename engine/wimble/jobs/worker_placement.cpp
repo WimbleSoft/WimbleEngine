@@ -33,6 +33,11 @@ u32 find_single_group(const platform::CpuTopology& topology, u32 worker_count) {
     return best;
 }
 
+// The largest L3 first, then the one with more cores.
+bool goes_before(const platform::CacheGroup& a, const platform::CacheGroup& b) {
+    return a.l3_bytes != b.l3_bytes ? a.l3_bytes > b.l3_bytes : a.core_count > b.core_count;
+}
+
 } // namespace
 
 void place_workers(const platform::CpuTopology& topology, u32 worker_count, WorkerPlacement* placements) {
@@ -47,20 +52,31 @@ void place_workers(const platform::CpuTopology& topology, u32 worker_count, Work
         return;
     }
 
-    u32 members[platform::max_logical_cores] = {};
-    u32 round = 1;
-    for (u32 i = 0; i < worker_count; ++i) {
-        u32 group = i % group_count;
-        u32 tried = 0;
-        while (members[group] >= round * static_cast<u32>(std::popcount(topology.groups[group].logical_mask))) {
-            group = (group + 1) % group_count;
-            if (++tried == group_count) {
-                tried = 0;
-                ++round;
-            }
+    u32 order[platform::max_logical_cores];
+    for (u32 i = 0; i < group_count; ++i) {
+        u32 at = i;
+        for (; at != 0 && goes_before(topology.groups[i], topology.groups[order[at - 1]]); --at) {
+            order[at] = order[at - 1];
         }
-        ++members[group];
-        placements[i].group = group;
+        order[at] = i;
+    }
+
+    u32 members[platform::max_logical_cores] = {};
+    u32 placed = 0;
+    const auto fill = [&](u32 group, u32 count) {
+        for (u32 i = 0; i < count && placed < worker_count; ++i) {
+            placements[placed++].group = group;
+            ++members[group];
+        }
+    };
+    while (placed < worker_count) {
+        for (u32 i = 0; i < group_count; ++i) {
+            fill(order[i], topology.groups[order[i]].core_count);
+        }
+        for (u32 i = 0; i < group_count; ++i) {
+            const platform::CacheGroup& group = topology.groups[order[i]];
+            fill(order[i], static_cast<u32>(std::popcount(group.logical_mask)) - group.core_count);
+        }
     }
     // The mask depends on the final count in the group, so it is computed after the distribution is done.
     for (u32 i = 0; i < worker_count; ++i) {

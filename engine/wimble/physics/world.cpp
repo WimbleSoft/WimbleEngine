@@ -834,14 +834,16 @@ void World::step(JobSystem& jobs) {
                       make_softness(joint_hertz, tuning::joint_damping, substep_dt_), substep_dt_};
     joints_.update_groups();
 
-    runner_.begin(worker_count_);
+    const u32 group =
+        jobs.group_worker_count(desc_.core_group) != 0 ? desc_.core_group : jobs.largest_group();
+    runner_.begin(jobs.group_worker_count(group));
     // The pairs of a body woken between steps must be searched in this step: it may have been accelerated or its tile
     // may have just arrived.
     if (sleeping_count_ == 0 || !wake_islands()) {
         start_search(0, 1, 0);
     }
     const u64 stages_start = platform::now_ns();
-    runner_.run(jobs);
+    runner_.run(jobs, group);
     const u64 stages_done = platform::now_ns();
     current_ = (current_ + 1) % 3;
 

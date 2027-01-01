@@ -820,6 +820,117 @@ TEST_CASE(jobs_steal_from_the_same_group_first) {
     }
 }
 
+// --- Jobs bound to a core group ---
+
+TEST_CASE(jobs_bound_jobs_run_only_in_their_group) {
+    for (const bool pin : {true, false}) {
+        // All logical cores: every group has workers.
+        test::JobScope jobs(JobSystemDesc{.pin_workers = pin});
+        REQUIRE_EQ(jobs->group_count(), pin ? platform::query_cpu_topology().group_count : 1u);
+        REQUIRE(jobs->group_worker_count(jobs->largest_group()) != 0);
+        struct Shared {
+            JobSystem* system;
+            std::atomic<u32> ran{0};
+            std::atomic<u32> strayed{0};
+        } shared{.system = &*jobs};
+        Shared* const s = &shared;
+        constexpr u32 rounds = 2'000 / test::slow_divisor;
+        for (u32 round = 0; round < rounds; ++round) {
+            JobCounter counter;
+            JobCounter* const own = &counter;
+            for (u32 group = 0; group < jobs->group_count(); ++group) {
+                // From the calling worker and from wherever an unbound job lands.
+                const auto bound = [s, group](u32 worker) {
+                    s->ran.fetch_add(1, std::memory_order_relaxed);
+                    s->strayed.fetch_add(s->system->worker_group(worker) != group ? 1 : 0, std::memory_order_relaxed);
+                };
+                jobs->submit_bound(group, own, bound);
+                jobs->submit(own, [s, group, own, bound](u32) { s->system->submit_bound(group, own, bound); });
+            }
+            jobs->wait(counter);
+            test::progress();
+        }
+        REQUIRE_EQ(s->ran.load(), rounds * 2 * jobs->group_count());
+        REQUIRE_EQ(s->strayed.load(), 0u);
+    }
+}
+
+// Every submission must wake a worker of the right group by itself: the others sleep and see nothing.
+TEST_CASE(jobs_bound_job_wakes_a_sleeping_group) {
+    constexpr u32 turns = 2'000 / test::slow_divisor;
+    test::JobScope jobs(JobSystemDesc{.spin_ns = 0});
+    for (u32 turn = 0; turn < turns; ++turn) {
+        const u32 group = turn % jobs->group_count();
+        if (jobs->group_worker_count(group) == 1 && group == jobs->worker_group(0)) {
+            continue; // only this thread could run it
+        }
+        jobs.wait_until_others_sleep();
+        std::atomic<bool> ran{false};
+        std::atomic<bool>* const flag = &ran;
+        JobCounter counter;
+        jobs->submit_bound(group, &counter, [flag](u32) { flag->store(true, std::memory_order_release); });
+        spin_until(ran); // this thread does not help
+        jobs->wait(counter);
+        test::progress();
+    }
+}
+
+TEST_CASE(jobs_run_on_group_calls_once_per_worker) {
+    for (const u32 workers : {1u, 2u, 9u, 32u}) {
+        test::JobScope jobs(JobSystemDesc{.worker_count = workers, .spin_ns = workers % 2 == 0 ? 0u : 20'000u});
+        JobSystem* const system = &*jobs;
+        for (u32 round = 0; round < 1'000 / test::slow_divisor; ++round) {
+            for (u32 group = 0; group < jobs->group_count(); ++group) {
+                const u32 members = jobs->group_worker_count(group);
+                if (members == 0) {
+                    continue;
+                }
+                std::atomic<u32> calls{0};
+                std::atomic<u32> wrong{0};
+                jobs->run_on_group(group, [&](u32 worker) {
+                    calls.fetch_add(1, std::memory_order_relaxed);
+                    const bool right = system->worker_group(worker) == group && system->worker_rank(worker) < members;
+                    wrong.fetch_add(right ? 0 : 1, std::memory_order_relaxed);
+                });
+                REQUIRE_EQ(calls.load(), members);
+                REQUIRE_EQ(wrong.load(), 0u);
+            }
+            test::progress();
+        }
+    }
+}
+
+// A chain that hops between the groups while the system shuts down. None may be lost.
+TEST_CASE(jobs_shutdown_finishes_bound_jobs) {
+    struct Chain {
+        JobSystem* system;
+        std::atomic<u32> ran{0};
+        void hop(u32 left) {
+            ran.fetch_add(1, std::memory_order_relaxed);
+            if (left != 0) {
+                u32 group = left % system->group_count();
+                group = system->group_worker_count(group) != 0 ? group : system->largest_group();
+                system->submit_bound(group, nullptr, [this, left](u32) { hop(left - 1); });
+            }
+        }
+    };
+    constexpr u32 hops = 50;
+    for (const u32 workers : {1u, 2u, 9u, 32u}) {
+        for (u32 turn = 0; turn < 200 / test::slow_divisor + 1; ++turn) {
+            Chain chain{};
+            {
+                test::JobScope jobs(JobSystemDesc{.worker_count = workers});
+                chain.system = &*jobs;
+                Chain* const target = &chain;
+                jobs->submit(nullptr, [target](u32) { target->hop(hops); });
+                relax(turn * 20);
+            }
+            REQUIRE_EQ(chain.ran.load(), hops + 1);
+            test::progress();
+        }
+    }
+}
+
 // --- Setup and shutdown ---
 
 namespace {
@@ -1001,11 +1112,11 @@ TEST_CASE(jobs_placement_keeps_workers_in_the_first_of_two_equal_groups) {
     const platform::CpuTopology topology = make_topology({{8, 32 * mib}, {8, 32 * mib}});
     require_all_in(place(topology, 1), 0, 0x5555);
     require_all_in(place(topology, 8), 0, 0x5555);
-    // One more is spread over two groups.
+    // One more goes to the second group, the first does not open its second threads yet.
     const std::vector<WorkerPlacement> placements = place(topology, 9);
     for (u32 i = 0; i < 9; ++i) {
-        REQUIRE_EQ(placements[i].group, i % 2);
-        REQUIRE_EQ(placements[i].mask, i % 2 == 0 ? 0x5555u : 0x55550000u);
+        REQUIRE_EQ(placements[i].group, i / 8);
+        REQUIRE_EQ(placements[i].mask, i < 8 ? 0x5555u : 0x55550000u);
     }
 }
 
@@ -1013,7 +1124,8 @@ TEST_CASE(jobs_placement_prefers_the_largest_l3) {
     const platform::CpuTopology topology = make_topology({{8, 32 * mib}, {8, 96 * mib}});
     require_all_in(place(topology, 1), 1, 0x55550000);
     require_all_in(place(topology, 8), 1, 0x55550000);
-    REQUIRE_EQ(count_in_group(place(topology, 9), 0), 5);
+    REQUIRE_EQ(count_in_group(place(topology, 9), 0), 1);
+    REQUIRE_EQ(place(topology, 9)[0].group, 1u);
 }
 
 TEST_CASE(jobs_placement_uses_the_group_that_fits) {
@@ -1022,20 +1134,22 @@ TEST_CASE(jobs_placement_uses_the_group_that_fits) {
     require_all_in(place(topology, 4), 0, 0x55);
     require_all_in(place(topology, 5), 1, 0x555500);
     require_all_in(place(topology, 8), 1, 0x555500);
-    REQUIRE_EQ(count_in_group(place(topology, 9), 0), 5);
+    REQUIRE_EQ(count_in_group(place(topology, 9), 0), 4);
 }
 
 TEST_CASE(jobs_placement_uses_one_thread_per_core_until_the_group_is_full) {
     const platform::CpuTopology topology = make_topology({{8, 32 * mib}, {8, 32 * mib}});
     std::vector<WorkerPlacement> placements = place(topology, 16);
     for (u32 i = 0; i < 16; ++i) {
-        REQUIRE_EQ(placements[i].group, i % 2);
-        REQUIRE_EQ(placements[i].mask, i % 2 == 0 ? 0x5555u : 0x55550000u);
+        REQUIRE_EQ(placements[i].group, i / 8);
+        REQUIRE_EQ(placements[i].mask, i < 8 ? 0x5555u : 0x55550000u);
     }
     // Worker 17 overflows the first group, the second stays as it is.
     placements = place(topology, 17);
     REQUIRE_EQ(placements[0].mask, 0xFFFFu);
-    REQUIRE_EQ(placements[1].mask, 0x55550000u);
+    REQUIRE_EQ(placements[8].mask, 0x55550000u);
+    REQUIRE_EQ(placements[16].group, 0u);
+    REQUIRE_EQ(count_in_group(place(topology, 20), 0), 12);
     placements = place(topology, 32);
     REQUIRE_EQ(count_in_group(placements, 0), 16);
     REQUIRE_EQ(placements[31].mask, 0xFFFF0000u);

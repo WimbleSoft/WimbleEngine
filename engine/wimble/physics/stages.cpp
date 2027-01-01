@@ -58,7 +58,7 @@ u32 StageRunner::add_even(StageFunction function, void* context, u32 item_count)
     return index;
 }
 
-void StageRunner::run(JobSystem& jobs) {
+void StageRunner::run(JobSystem& jobs, u32 group) {
     for (u64& phase : phase_ns_) {
         phase = 0;
     }
@@ -77,21 +77,20 @@ void StageRunner::run(JobSystem& jobs) {
     open_.store(not_open, std::memory_order_relaxed);
     started_.store(0, std::memory_order_relaxed);
 
-    // One job per worker. It spreads by halving, so the caller wakes only log2 as many workers. A job that has not
+    // One call per worker. They wake each other, so the caller wakes only log2 as many workers. A job that has not
     // passed to any worker runs here in the wait at the end, sees the closed list and returns at once; one that has
     // started is waited for, so nobody is inside after returning.
-    jobs.parallel_for(worker_count_, 1, [this](usize, usize, u32 worker) { work(worker); });
+    jobs.run_on_group(group, [this, &jobs](u32 worker) { work(jobs.worker_rank(worker) % worker_count_, worker); });
 
     first_ticket_ += stage_count_;
 }
 
-void StageRunner::work(u32 worker) {
+void StageRunner::work(u32 home, u32 worker) {
     // The first one to enter opens the first stage, not a particular job: when the queue is full any job runs inside a
     // submission and would wait forever for one whose turn cannot come.
     if (started_.exchange(1, std::memory_order_relaxed) == 0) {
         open_from(0, worker);
     }
-    const u32 home = worker % worker_count_;
     u64 yields = 0;
     u64 ticket = not_open;
     for (;;) {
