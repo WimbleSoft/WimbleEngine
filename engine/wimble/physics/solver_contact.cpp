@@ -1,5 +1,6 @@
 #include "wimble/physics/solver_contact.h"
 
+#include "wimble/core/config.h"
 #include "wimble/physics/tuning.h"
 
 namespace wimble::physics {
@@ -158,7 +159,7 @@ void solve_friction(ContactBatch<W>& batch, const W& normal_impulse, Motion<W>& 
 }
 
 template <bool use_bias, class W>
-void solve_batches(ContactBatch<W>* batches, SolverBody* bodies, u32 begin, u32 end) {
+WIMBLE_FLATTEN void solve_batches(ContactBatch<W>* batches, SolverBody* bodies, u32 begin, u32 end) {
     const W zero = splat<W>(0.0f);
     for (u32 i = begin; i < end; ++i) {
         ContactBatch<W>& batch = batches[i];
@@ -223,7 +224,7 @@ Softness make_softness(f32 hertz, f32 damping, f32 dt) {
 }
 
 template <class W>
-void warm_start_contacts(const ContactBatch<W>* batches, SolverBody* bodies, u32 begin, u32 end) {
+WIMBLE_FLATTEN void warm_start_contacts(const ContactBatch<W>* batches, SolverBody* bodies, u32 begin, u32 end) {
     for (u32 i = begin; i < end; ++i) {
         const ContactBatch<W>& batch = batches[i];
         const ContactBatchPoint<W>(&points)[4] = batch.points;
@@ -249,7 +250,7 @@ void solve_contacts(ContactBatch<W>* batches, SolverBody* bodies, u32 begin, u32
 }
 
 template <class W>
-void apply_restitution(ContactBatch<W>* batches, SolverBody* bodies, u32 begin, u32 end) {
+WIMBLE_FLATTEN void apply_restitution(ContactBatch<W>* batches, SolverBody* bodies, u32 begin, u32 end) {
     const W zero = splat<W>(0.0f);
     const W threshold = splat<W>(-min_bounce_speed);
     for (u32 i = begin; i < end; ++i) {

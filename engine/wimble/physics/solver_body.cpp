@@ -67,7 +67,7 @@ void apply_gyroscopic_torque(Vec3W<W>& angular_velocity, const QuatW<W>& delta_r
 } // namespace
 
 template <class W>
-void begin_bodies(const SolverBodies& bodies, u32 begin, u32 end) {
+WIMBLE_FLATTEN void begin_bodies(const SolverBodies& bodies, u32 begin, u32 end) {
     alignas(simd_alignment) static constexpr f32 no_motion[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
     const W zero = splat<W>(0.0f);
     for (u32 group = begin; group < end; ++group) {
@@ -143,7 +143,7 @@ void begin_bodies(const SolverBodies& bodies, u32 begin, u32 end) {
 }
 
 template <class W>
-void integrate_velocities(const SolverBodies& bodies, u32 begin, u32 end) {
+WIMBLE_FLATTEN void integrate_velocities(const SolverBodies& bodies, u32 begin, u32 end) {
     const W dt = splat<W>(bodies.dt);
     for (u32 group = begin; group < end; ++group) {
         SolverBody* const targets = bodies.solver_bodies + 1 + group * 8;
@@ -167,7 +167,7 @@ void integrate_velocities(const SolverBodies& bodies, u32 begin, u32 end) {
 }
 
 template <class W>
-void integrate_positions(const SolverBodies& bodies, u32 begin, u32 end) {
+WIMBLE_FLATTEN void integrate_positions(const SolverBodies& bodies, u32 begin, u32 end) {
     const W dt = splat<W>(bodies.dt);
     const W half_dt = splat<W>(0.5f * bodies.dt);
     const W one = splat<W>(1.0f);

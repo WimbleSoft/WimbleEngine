@@ -313,7 +313,7 @@ void solve_point(JointBatch<W>& batch, [[maybe_unused]] const WideSoftness<W>& s
 }
 
 template <bool use_bias, class W>
-void solve_batches(const JointSources& sources, JointBatch<W>* batches, SolverBody* bodies, u32 begin, u32 end) {
+WIMBLE_FLATTEN void solve_batches(const JointSources& sources, JointBatch<W>* batches, SolverBody* bodies, u32 begin, u32 end) {
     const W zero = splat<W>(0.0f);
     const WideSoftness<W> soft{splat<W>(sources.softness.bias_rate), splat<W>(sources.softness.mass_scale),
                                splat<W>(sources.softness.impulse_scale), splat<W>(1.0f / sources.dt)};
@@ -346,7 +346,7 @@ QuatW<W> load_rotation(const BodyRecord* const (&records)[8]) {
 } // namespace
 
 template <class W>
-void prepare_joints(const JointSources& sources, const JointSet& joints, JointBatch<W>* batches, u32 begin, u32 end) {
+WIMBLE_FLATTEN void prepare_joints(const JointSources& sources, const JointSet& joints, JointBatch<W>* batches, u32 begin, u32 end) {
     const W zero = splat<W>(0.0f);
     for (u32 i = begin; i < end; ++i) {
         const JointGroup& group = joints.group(i);
@@ -421,7 +421,7 @@ void prepare_joints(const JointSources& sources, const JointSet& joints, JointBa
 }
 
 template <class W>
-void warm_start_joints(const JointBatch<W>* batches, SolverBody* bodies, u32 begin, u32 end) {
+WIMBLE_FLATTEN void warm_start_joints(const JointBatch<W>* batches, SolverBody* bodies, u32 begin, u32 end) {
     for (u32 i = begin; i < end; ++i) {
         const JointBatch<W>& batch = batches[i];
         Motion<W> a = load_motion<W>(bodies, batch.body_a);

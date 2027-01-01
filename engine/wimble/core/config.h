@@ -28,6 +28,14 @@
 #error "Unsupported compiler"
 #endif
 
+// Every call inside the function is inlined. MSVC otherwise leaves calls between the 8-wide operations of a large loop,
+// and every value goes through memory there. Does not change results.
+#if defined(__clang__)
+#define WIMBLE_FLATTEN [[gnu::flatten]]
+#else
+#define WIMBLE_FLATTEN [[msvc::flatten]]
+#endif
+
 #if defined(__SANITIZE_ADDRESS__)
 #define WIMBLE_ASAN
 #elif defined(__has_feature)

@@ -172,7 +172,7 @@ void split_repeated_bodies(ContactBatch<W>& batch) {
 } // namespace
 
 template <class W>
-void prepare_contacts(const ContactSources& sources, const ContactSet& contacts, const ContactColor& color,
+WIMBLE_FLATTEN void prepare_contacts(const ContactSources& sources, const ContactSet& contacts, const ContactColor& color,
                       ContactBatch<W>* batches, u32 begin, u32 end) {
     const W zero = splat<W>(0.0f);
     const W one = splat<W>(1.0f);
