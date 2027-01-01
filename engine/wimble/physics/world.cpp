@@ -357,6 +357,8 @@ void World::init(const WorldDesc& desc) {
     color_changes_ = reinterpret_cast<ColorRequest*>(sort_scratch_ + key_count);
     staged_ = static_cast<Manifold*>(batches_);
     staged_capacity_ = static_cast<u32>(batch_bytes / sizeof(Manifold));
+    near_pairs_ = static_cast<NearPair*>(batches_);
+    near_pair_capacity_ = static_cast<u32>(batch_bytes / sizeof(NearPair));
     overflow_cursor_ = 0;
     joints_.init(memory_, desc.max_joints);
     const usize joint_batch_bytes = joints_.group_capacity() * sizeof(JointBatch<f32x8>);
@@ -366,12 +368,15 @@ void World::init(const WorldDesc& desc) {
     // tree builds at the end, the suspended ones, pairs, contacts, two wake-ups, preparation, bounce, finishing, events
     // and putting to sleep.
     constexpr u32 solver_colors = ContactSet::color_count + JointSet::color_count;
-    runner_.init(memory_, 44 + 5 * BoxTree::max_build_stages + KeySort::max_stages + 2 * solver_colors +
-                              desc.substeps * (2 + 2 * solver_colors));
+    runner_.init(memory_, 46 + 2 * tuning::separation_rounds + 5 * BoxTree::max_build_stages + KeySort::max_stages +
+                              2 * solver_colors + desc.substeps * (2 + 2 * solver_colors));
 
     moved_.init(memory_, desc.max_shapes);
     searched_.init(memory_, desc.max_shapes);
     ended_.init(memory_, desc.max_pairs);
+    near_.init(memory_, desc.max_pairs);
+    pushed_.init(memory_, desc.max_bodies);
+    separated_.init(memory_, desc.max_bodies);
     waiting_.init(memory_, desc.max_shapes);
     waiting_count_ = 0;
     waiting_cursor_ = 0;
@@ -874,11 +879,13 @@ void World::step(JobSystem& jobs) {
     stats_.joints_ns = runner_.phase_ns(phase_joints);
     stats_.solve_ns = runner_.phase_ns(phase_solve);
     stats_.finish_ns = runner_.phase_ns(phase_finish);
+    stats_.separate_ns = runner_.phase_ns(phase_find_deep) + runner_.phase_ns(phase_separate);
     stats_.events_ns = runner_.phase_ns(phase_events) + runner_.phase_ns(phase_event_lists);
     stats_.sleep_ns = runner_.phase_ns(phase_sleep) +runner_.phase_ns(phase_sleep_lists);
     stats_.total_ns = end - start;
     stats_.serial_ns = outside_stages + runner_.phase_ns(phase_new_pairs) + runner_.phase_ns(phase_colors) +
-                       runner_.phase_ns(phase_sleep_lists) + runner_.phase_ns(phase_event_lists);
+                       runner_.phase_ns(phase_sleep_lists) + runner_.phase_ns(phase_event_lists) +
+                       runner_.phase_ns(phase_separate);
     stats_.yields = runner_.yields();
 }
 
@@ -927,7 +934,7 @@ void World::finish_step(u32, u32, u32) {
         stats_.lifted_bodies += workers_[i].lifted_bodies;
         lively += workers_[i].lively_bodies;
     }
-    // A settled scene looks for no events.
+    // A settled scene looks for no events, and nothing in it gets deeper.
     if (lively != 0) {
         add_event_stages();
     } else {
@@ -1469,7 +1476,7 @@ void World::refresh_new_pair(WorkerData& data, u32 index) {
         data.staged_surface = place < staged_capacity_ ? place : no_index;
     }
     if (data.staged_surface != no_index) {
-        (void)refresh_contact(pair, staged_[data.staged_surface], a, b, all_shapes_, desc_.spread_fast_contacts);
+        (void)refresh_contact(pair, staged_[data.staged_surface], a, b, all_shapes_);
         if (pair.point_count != 0) {
             pair.manifold = data.staged_surface;
             data.staged_surface = no_index;
@@ -1481,7 +1488,7 @@ void World::refresh_new_pair(WorkerData& data, u32 index) {
     // own slot.
     ContactPair trial = pair;
     Manifold unused{};
-    (void)refresh_contact(trial, unused, a, b, all_shapes_, desc_.spread_fast_contacts);
+    (void)refresh_contact(trial, unused, a, b, all_shapes_);
     if (trial.point_count != 0) {
         touched_.set(index);
     } else {
@@ -1543,6 +1550,7 @@ void World::make_room_for_surfaces(u32 mesh_surfaces) {
         pair.rotation = {};
         pair.cache = {};
         pair.allowed_motion = -1.0f;
+        pair.separation = no_separation;
         pair.point_count = 0;
         pair.manifold = no_index;
         ++stats_.dropped_manifolds;
@@ -1591,7 +1599,7 @@ void World::finish_new_surfaces(u32 begin, u32 end, u32 worker) {
             } else {
                 BodyRecord copies[2];
                 (void)refresh_contact(pair, contacts_.manifold(number), contact_record(pair.body_a, copies[0]),
-                                      contact_record(pair.body_b, copies[1]), all_shapes_, desc_.spread_fast_contacts);
+                                      contact_record(pair.body_b, copies[1]), all_shapes_);
             }
             pair.manifold = number;
             changed_.set(number);
@@ -1633,7 +1641,7 @@ void World::collide_pairs(u32 begin, u32 end, u32 worker) {
             continue;
         }
 
-        u32 still = find_still_pairs(pairs, alive, from, desc_.spread_fast_contacts);
+        u32 still = find_still_pairs(pairs, alive, from);
         // The 8-wide measure uses the velocity in the record. For a separated pair of a body held in place
         // refresh_contact looks again.
         for (u32 left = any_held_ ? still : 0u; left != 0; left &= left - 1) {
@@ -1669,7 +1677,7 @@ void World::collide_pairs(u32 begin, u32 end, u32 worker) {
             BodyRecord copies[2];
             const bool reused =
                 refresh_contact(pair, contacts_.manifold(pair.manifold), contact_record(pair.body_a, copies[0]),
-                                contact_record(pair.body_b, copies[1]), all_shapes_, desc_.spread_fast_contacts);
+                                contact_record(pair.body_b, copies[1]), all_shapes_);
             mark_surface(pair.manifold);
             if (pair.point_count == 0) {
                 pair.manifold = no_index;
@@ -1714,9 +1722,10 @@ bool World::is_fast(u32 body, const SolverBody& moved) const {
 
 // The sphere at the middle of each shape, half as large as its inner radius, is swept from its old place to the new.
 // Not the body itself: a body sliding on the ground would get stuck on it. The body stops slightly inside the surface,
-// and the contact of the next step takes its velocity. angle is the rotation in the step.
-void World::stop_at_surface(u32 body, f32 angle, const BodyRecord& from, BodyRecord& to) const {
+// and the contact of the next step takes its velocity.
+void World::stop_at_surface(u32 body, const BodyRecord& from, BodyRecord& to) const {
     constexpr u32 most_parts = 16;
+    const f32 angle = angle_of(to.rotation * conjugate(from.rotation));
     const auto place_at = [&from, &to](f64 fraction) {
         const f32 after = static_cast<f32>(fraction);
         const f32 before = 1.0f - after;
@@ -1798,9 +1807,21 @@ bool World::lift_above_terrain(u32 body, const BodyRecord& from, BodyRecord& rec
 
 // --- Writing the result ---
 
+// True if the shape has left its enlarged box and got a new one.
+bool World::cover_shape(u32 number, const BodyRecord& record) {
+    const ShapeBounds bounds = shape_bounds(shapes_[number], record);
+    if (stays_inside(fat_boxes_[number], bounds, step_ahead(record.velocity))) {
+        return false;
+    }
+    fat_boxes_[number] = grow_box(bounds, outer_radius(shapes_[number]), record.velocity);
+    moved_.set(number);
+    moving_tree_.mark_changed(number);
+    return true;
+}
+
 void World::finish_bodies(u32 begin, u32 end, u32 worker) {
     const BodyRecord* const from = records();
-    BodyRecord* const to = records_[(current_ + 1) % 3];
+    BodyRecord* const to = next_records();
     u32 moved = 0;
     u32 rested = 0;
     u32 swept = 0;
@@ -1827,7 +1848,7 @@ void World::finish_bodies(u32 begin, u32 end, u32 worker) {
         record.angular_velocity = body.angular_velocity;
         if (is_dynamic(index)) {
             if (bodies_[index].sweeps && is_fast(index, body)) {
-                stop_at_surface(index, angle_of(body.delta_rotation), from[index], record);
+                stop_at_surface(index, from[index], record);
                 ++swept;
             }
             if (tile_count_ != 0 && lift_above_terrain(index, from[index], record)) {
@@ -1850,15 +1871,8 @@ void World::finish_bodies(u32 begin, u32 end, u32 worker) {
             ++lively;
         }
 
-        const Vec3 ahead = step_ahead(record.velocity);
         for (u32 number = bodies_[index].first_shape; number != no_index; number = shapes_[number].next) {
-            const ShapeBounds bounds = shape_bounds(shapes_[number], record);
-            if (!stays_inside(fat_boxes_[number], bounds, ahead)) {
-                fat_boxes_[number] = grow_box(bounds, outer_radius(shapes_[number]), record.velocity);
-                moved_.set(number);
-                moving_tree_.mark_changed(number);
-                ++moved;
-            }
+            WIMBLE_INLINE_CALLS moved += cover_shape(number, record) ? 1u : 0u;
         }
     }
     workers_[worker].moved_shapes += moved;

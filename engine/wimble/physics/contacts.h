@@ -90,7 +90,9 @@ struct alignas(64) ContactPair {
     Vec3 position;
     Quat rotation;
     f32 allowed_motion; // the surface is not computed again unless it has moved this much since then
-    f32 reuse_motion; // the largest allowed_motion for a surface with points
+    // In that pose, along the axis that separates them or overlaps the least. no_separation if it is not known: for a
+    // triangle mesh and a pair for which there was no room.
+    f32 separation;
     f32 radius_b;
     u32 manifold; // no_index if there is none
     // For a triangle mesh a is the length of the chain and b the touching surfaces; if b is larger the pair is waiting
@@ -254,8 +256,42 @@ private:
 // Those that have not moved enough since the last full computation to need a new one. Looks only at the pairs in lanes,
 // the address of the others is not read. In a settled scene all pairs pass through here and refresh_contact is never
 // reached.
-[[nodiscard]] u32 find_still_pairs(const ContactPair* const (&pairs)[8], u32 lanes, const BodyRecord* records,
-                                   bool spread = false);
+[[nodiscard]] u32 find_still_pairs(const ContactPair* const (&pairs)[8], u32 lanes, const BodyRecord* records);
+
+// The ones in lanes that can overlap by more than depth: an overlap does not grow by more than the two have moved since
+// the last full computation. Not for triangle meshes.
+[[nodiscard]] u32 find_deep_candidates(const ContactPair* const (&pairs)[8], u32 lanes, const BodyRecord* records,
+                                       f32 depth);
+[[nodiscard]] bool is_deep_candidate(const ContactPair& pair, const BodyRecord& a, const BodyRecord& b, f32 depth);
+// The separation along the axis of the last full computation, all corners included. The true one is not smaller, so a
+// pair that is not deep along it is not deep. manifold is the pair's surface, null if it has none. no_separation if no
+// axis is known. Where enough is certain the result can be less than the separation, but not less than enough.
+[[nodiscard]] f32 known_axis_separation(const ContactPair& pair, const Manifold* manifold, const BodyRecord& a,
+                                        const BodyRecord& b, const ShapeTable& shapes, f32 enough);
+
+// A surface in the current pose of its bodies.
+struct CurrentSurface {
+    Vec3 normal; // from A to B, in world axes
+    // Negative is overlap. It can be deeper than every point: the deepest corner can lie beside the face, and then the
+    // points are only where the edges cross.
+    f32 separation;
+    u32 point_count;
+    Vec3 anchors_a[4]; // as in ManifoldPoint
+    Vec3 anchors_b[4];
+
+    [[nodiscard]] f32 point_separation(u32 i, const BodyRecord& a, const BodyRecord& b) const {
+        return dot(normal, to_vec3(b.position - a.position) + rotate(b.rotation, anchors_b[i]) -
+                               rotate(a.rotation, anchors_a[i]));
+    }
+};
+// Computes the contact of a pair that is not a triangle mesh, the pair does not change.
+[[nodiscard]] CurrentSurface find_current_surface(const ContactPair& pair, const BodyRecord& a, const BodyRecord& b,
+                                                  const ShapeTable& shapes);
+// The separation along a direction in world axes, from A to B.
+[[nodiscard]] f32 separation_along(const ContactPair& pair, const BodyRecord& a, const BodyRecord& b,
+                                   const ShapeTable& shapes, const Vec3& direction);
+// The same points in the new pose. Does not look for new ones.
+[[nodiscard]] CurrentSurface move_surface(const Manifold& manifold, const BodyRecord& a, const BodyRecord& b);
 
 // A unit vector perpendicular to the normal, both in A's axes. It is the first friction direction of the surface, the
 // second is cross(normal, this). The same rule as the 8-wide version in solver_prepare.cpp.
@@ -266,7 +302,7 @@ private:
 // now, the distance of its points is the gap between them. manifold is the pair's surface. If the pair was not touching
 // until then an empty slot is given, and if it touches all of its fields are written.
 bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a, const BodyRecord& b,
-                     const ShapeTable& shapes, bool spread = false);
+                     const ShapeTable& shapes);
 // That of a triangle mesh pair. If the chain is too short it does not touch the pair, it only writes the needed count
 // to cache.b. With final it settles for the deepest surfaces that fit and is computed again in the next step.
 bool refresh_mesh_contact(ContactSet& contacts, ContactPair& pair, const BodyRecord& a, const BodyRecord& b,

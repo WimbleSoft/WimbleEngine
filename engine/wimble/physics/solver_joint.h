@@ -71,6 +71,10 @@ struct alignas(64) JointBatch {
     Vec3W<W> arm_a;
     Vec3W<W> arm_b;
     Vec3W<W> torque; // the total of the angular impulses, to B
+    // The warm start repeats what the impulses did to the bodies with the arms and axes of that time. These are the
+    // torques missing from it because the bodies have turned since.
+    Vec3W<W> lag_a;
+    Vec3W<W> lag_b;
 };
 static_assert(sizeof(JointBatch<f32x8>) == sizeof(JointBatch<f32x8_ref>));
 

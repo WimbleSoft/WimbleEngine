@@ -29,18 +29,14 @@
 #endif
 
 // Every call inside the function is inlined. MSVC otherwise leaves calls between the 8-wide operations of a large loop,
-// and every value goes through memory there. Does not change results.
+// and every value goes through memory there. WIMBLE_INLINE_CALLS does the same for a single statement. Does not change
+// results.
 #if defined(__clang__)
 #define WIMBLE_FLATTEN [[gnu::flatten]]
+#define WIMBLE_INLINE_CALLS [[clang::always_inline]]
 #else
 #define WIMBLE_FLATTEN [[msvc::flatten]]
-#endif
-
-// For rarely taken code that would make a hot loop longer.
-#if defined(__clang__)
-#define WIMBLE_NOINLINE [[gnu::noinline]]
-#else
-#define WIMBLE_NOINLINE [[msvc::noinline]]
+#define WIMBLE_INLINE_CALLS [[msvc::forceinline_calls]]
 #endif
 
 #if defined(__SANITIZE_ADDRESS__)

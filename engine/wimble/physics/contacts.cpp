@@ -131,174 +131,6 @@ HullContact predict_contact(const Shape& shape_a, const Shape& shape_b, const Bo
     return contact;
 }
 
-// --- The corners a fast pair can land on ---
-
-// Points closer than this on B are the same corner.
-constexpr f32 same_corner_distance = 0.02f;
-// The points at the end of the step join the surface only if the normal turns less than 60 degrees until then.
-constexpr f32 coming_plane_cosine = 0.5f;
-constexpr u32 side_corner_id = 1u << 24; // no id made by collide_hulls has this bit
-
-// Where the line from start enters the hull, as a distance along direction; negative if it is already inside. False if
-// it misses.
-bool enter_hull(const Hull& hull, const Vec3& start, const Vec3& direction, f32& enter) {
-    using W = f32x8;
-    const Vec3W<W> from{splat<W>(start.x), splat<W>(start.y), splat<W>(start.z)};
-    const Vec3W<W> along{splat<W>(direction.x), splat<W>(direction.y), splat<W>(direction.z)};
-    const W zero = splat<W>(0.0f);
-    const W parallel = splat<W>(1e-4f);
-    W entered = splat<W>(-1e9f);
-    W left = splat<W>(1e9f);
-    u32 outside = 0; // parallel to a face and above it
-    for (u32 first = 0; first < hull.face_count; first += 8) {
-        const Vec3W<W> normal = load_lanes(hull.normals, first);
-        const W cosine = dot(normal, along);
-        const W below = load_aligned<W>(hull.offsets + first) - dot(normal, from);
-        const auto facing = less(cosine, neg(parallel));
-        const auto leaving = less(parallel, cosine);
-        const W at = below / select(facing, cosine, select(leaving, cosine, splat<W>(1.0f)));
-        entered = max(entered, select(facing, at, entered));
-        left = min(left, select(leaving, at, left));
-        outside |= bits(less(below, zero)) & ~(bits(facing) | bits(leaving));
-    }
-    alignas(simd_alignment) f32 entries[8];
-    alignas(simd_alignment) f32 exits[8];
-    store(entries, entered);
-    store(exits, left);
-    enter = entries[0];
-    f32 leave = exits[0];
-    for (u32 lane = 1; lane < 8; ++lane) {
-        enter = entries[lane] > enter ? entries[lane] : enter;
-        leave = exits[lane] < leave ? exits[lane] : leave;
-    }
-    return outside == 0 && enter <= leave;
-}
-
-// Adds the points that will touch at the end of the step if nothing pushes the pair. Of more than four the ones that
-// come closest during the step stay. now and later are the poses of the shapes.
-void add_coming_points(const Hull& a, const Hull& b, const Pose& now, const Pose& later, const SatCache& cache,
-                       HullContact& contact) {
-    SatCache end_cache = cache;
-    const HullContact end = collide_hulls(a, b, later.rotation, later.position, end_cache);
-    if (end.point_count == 0 || end.separation >= 0.0f || dot(end.normal, contact.normal) < coming_plane_cosine) {
-        return;
-    }
-    const auto closest = [&](const HullContactPoint& point) {
-        const f32 last =
-            dot(end.normal, later.position + rotate(later.rotation, point.on_b) - point.on_a);
-        return last < point.separation ? last : point.separation;
-    };
-    f32 heights[4];
-    for (u32 i = 0; i < contact.point_count; ++i) {
-        heights[i] = closest(contact.points[i]);
-    }
-    for (u32 i = 0; i < end.point_count; ++i) {
-        HullContactPoint point = end.points[i];
-        if (point.separation >= 0.0f) {
-            continue;
-        }
-        bool known = false;
-        u32 highest = 0;
-        for (u32 k = 0; k < contact.point_count; ++k) {
-            const Vec3 apart = contact.points[k].on_b - point.on_b;
-            known = known || dot(apart, apart) < same_corner_distance * same_corner_distance;
-            highest = heights[k] > heights[highest] ? k : highest;
-        }
-        if (known) {
-            continue;
-        }
-        point.separation = dot(contact.normal, now.position + rotate(now.rotation, point.on_b) - point.on_a);
-        const f32 height = closest(point);
-        u32 place = contact.point_count;
-        if (place == 4) {
-            if (heights[highest] <= height) {
-                continue;
-            }
-            place = highest;
-        } else {
-            ++contact.point_count;
-        }
-        contact.points[place] = point;
-        heights[place] = height;
-    }
-}
-
-// The hit of a neighbor can turn a stone about its contact within the step, and no velocity at the start of the step
-// tells it. One of the four points is given to the corner that needs the smallest turn to land, whichever body it
-// belongs to. Its distance is measured to the surface below it, not to the plane of the contact.
-void add_side_points(const Hull& a, const Hull& b, const Pose& now, HullContact& contact) {
-    HullContactPoint corners[2 * Hull::vertex_capacity];
-    u32 count = 0;
-    const Quat to_b = conjugate(now.rotation);
-    const Vec3 normal = contact.normal;
-    const Vec3 normal_in_b = rotate(to_b, normal);
-    f32 gap = 0.0f;
-    for (u32 i = 0; i < b.vertex_count; ++i) {
-        const Vec3 on_b = get_lane(b.vertices, i);
-        const Vec3 at = now.position + rotate(now.rotation, on_b);
-        if (enter_hull(a, at, -normal, gap) && gap < tuning::max_side_gap) {
-            corners[count++] = {at - normal * gap, on_b, gap, side_corner_id | i};
-        }
-    }
-    for (u32 i = 0; i < a.vertex_count; ++i) {
-        const Vec3 on_a = get_lane(a.vertices, i);
-        const Vec3 at = rotate(to_b, on_a - now.position);
-        if (enter_hull(b, at, normal_in_b, gap) && gap < tuning::max_side_gap) {
-            corners[count++] = {on_a, at + normal_in_b * gap, gap, side_corner_id | (Hull::vertex_capacity + i)};
-        }
-    }
-
-    // Of the two points closest to each other the higher one makes room.
-    if (contact.point_count == 4) {
-        u32 removed = 0;
-        f32 least = 1e30f;
-        for (u32 i = 1; i < 4; ++i) {
-            for (u32 k = 0; k < i; ++k) {
-                const Vec3 apart = contact.points[i].on_a - contact.points[k].on_a;
-                if (dot(apart, apart) < least) {
-                    least = dot(apart, apart);
-                    removed = contact.points[i].separation > contact.points[k].separation ? i : k;
-                }
-            }
-        }
-        contact.points[removed] = contact.points[3];
-        contact.point_count = 3;
-    }
-    while (contact.point_count < 4) {
-        f32 smallest = 1e30f;
-        u32 chosen = count;
-        for (u32 i = 0; i < count; ++i) {
-            f32 arm_square = 1e30f;
-            for (u32 k = 0; k < contact.point_count; ++k) {
-                const Vec3 apart = corners[i].on_a - contact.points[k].on_a;
-                const f32 along = dot(apart, normal);
-                const f32 square = dot(apart, apart) - along * along;
-                arm_square = square < arm_square ? square : arm_square;
-            }
-            if (arm_square < tuning::min_side_arm * tuning::min_side_arm) {
-                continue;
-            }
-            const f32 turn = (corners[i].separation + tuning::unpredicted_depth) / std::sqrt(arm_square);
-            if (turn < smallest) {
-                smallest = turn;
-                chosen = i;
-            }
-        }
-        if (chosen == count) {
-            return;
-        }
-        contact.points[contact.point_count++] = corners[chosen];
-    }
-}
-
-// Not inlined: a world without spread_fast_contacts must not carry this in its hot loop.
-WIMBLE_NOINLINE void spread_points(const Shape& shape_a, const Shape& shape_b, const Pose& pose, const Pose& end,
-                                   const SatCache& cache, HullContact& contact) {
-    const Pose now = shape_pose(shape_a, shape_b, pose);
-    add_coming_points(*shape_a.hull, *shape_b.hull, now, shape_pose(shape_a, shape_b, end), cache, contact);
-    add_side_points(*shape_a.hull, *shape_b.hull, now, contact);
-}
-
 // The order in the pair: A is the triangle mesh, or else the one with the larger radius.
 bool belongs_second(const Shape& shape, const Shape& other) {
     return is_made_of_triangles(other) || (!is_made_of_triangles(shape) && shape.radius < other.radius);
@@ -313,13 +145,37 @@ u32 collide_surfaces(const Shape& a, const Shape& b, const Pose& pose, HullConta
                : collide_mesh(*a.mesh, b, shape.rotation, shape.position, surfaces, separation);
 }
 
-// ahead: the distance they can approach in this step beyond the contact margin.
-bool has_kept_still(const ContactPair& pair, const Pose& pose, f32 ahead = 0.0f) {
+// Along an axis in the axes of its body, from the body's position.
+HullRange project_shape(const Shape& shape, const Vec3& axis) {
+    const Vec3 local = rotate(conjugate(shape.rotation), axis);
+    const f32 center = dot(shape.offset, axis);
+    if (shape.type != ShapeType::hull) {
+        const f32 half = std::abs(local.y) * shape.round.half_height + shape.round.radius;
+        return {center - half, center + half};
+    }
+    const HullRange range = project_hull(*shape.hull, local);
+    return {center + range.lower, center + range.upper};
+}
+
+// How far the points of B have moved relative to A since the last full computation, at most.
+f32 motion_since(const ContactPair& pair, const Pose& pose) {
     // A rotation by theta moves a point at distance r by at most 2 sin(theta / 2) r.
     const Quat change = conjugate(pair.rotation) * pose.rotation;
-    const f32 motion = length(pose.position - pair.position) +
-                       2.0f * length(Vec3{change.x, change.y, change.z}) * pair.radius_b;
-    return motion + ahead <= pair.allowed_motion;
+    return length(pose.position - pair.position) +
+           2.0f * length(Vec3{change.x, change.y, change.z}) * pair.radius_b;
+}
+
+// ahead: the distance they can approach in this step beyond the contact margin.
+bool has_kept_still(const ContactPair& pair, const Pose& pose, f32 ahead = 0.0f) {
+    return motion_since(pair, pose) + ahead <= pair.allowed_motion;
+}
+
+// A surface with points is not computed again before its pair has moved this much.
+f32 reuse_motion(const Shape& a, const Shape& b) {
+    const f32 inner_a = inner_radius(a);
+    const f32 inner_b = inner_radius(b);
+    const f32 part = tuning::reuse_radius_part * (inner_a < inner_b ? inner_a : inner_b);
+    return part < tuning::max_reuse_motion ? part : tuning::max_reuse_motion;
 }
 
 void update_separations(Manifold& manifold, const Mat3& turn, const Vec3& position) {
@@ -525,9 +381,6 @@ u32 ContactSet::fill(const NewPairs& reserved, u32 i, u64 key, const ShapeTable&
         a = b;
         b = kept;
     }
-    const f32 inner_a = inner_radius(shapes[a]);
-    const f32 inner_b = inner_radius(shapes[b]);
-    const f32 quarter = 0.25f * (inner_a < inner_b ? inner_a : inner_b);
 
     const u32 index = reserved.pairs[i];
     ContactPair& pair = pairs_[index];
@@ -537,7 +390,7 @@ u32 ContactSet::fill(const NewPairs& reserved, u32 i, u64 key, const ShapeTable&
     pair.body_a = shapes.body_of(a);
     pair.body_b = shapes.body_of(b);
     pair.allowed_motion = -1.0f; // always computed in the first step
-    pair.reuse_motion = quarter < 0.02f ? quarter : 0.02f;
+    pair.separation = no_separation;
     pair.radius_b = shapes[b].radius;
     pair.manifold = no_index;
     if (is_made_of_triangles(shapes[a])) {
@@ -757,11 +610,16 @@ Vec3 contact_tangent(const Vec3& normal) {
                                      : normalize(Vec3{0.0f, normal.z, -normal.y});
 }
 
-u32 find_still_pairs(const ContactPair* const (&pairs)[8], u32 lanes, const BodyRecord* records,
-                     bool spread) {
+namespace {
+
+// Measures how far eight pairs have moved since the last full computation. With for_depth returns the ones of
+// find_deep_candidates, without it those of find_still_pairs.
+template <bool for_depth>
+u32 compare_motions(const ContactPair* const (&pairs)[8], u32 lanes, const BodyRecord* records, f32 depth) {
     static_assert(offsetof(ContactPair, position) == 4 * sizeof(f32));
     static_assert(offsetof(ContactPair, rotation) == 7 * sizeof(f32));
     static_assert(offsetof(ContactPair, allowed_motion) == 11 * sizeof(f32));
+    static_assert(offsetof(ContactPair, separation) == 12 * sizeof(f32));
     static_assert(offsetof(ContactPair, radius_b) == 13 * sizeof(f32));
     static_assert(offsetof(BodyRecord, rotation) == 6 * sizeof(f32));
     static_assert(offsetof(BodyRecord, velocity) == 10 * sizeof(f32));
@@ -772,14 +630,14 @@ u32 find_still_pairs(const ContactPair* const (&pairs)[8], u32 lanes, const Body
     const BodyRecord* a[8];
     const BodyRecord* b[8];
     alignas(simd_alignment) f32 offsets[3][8];
-    alignas(simd_alignment) f32 apart[8]; // 1 for a pair whose movement in this step counts too
+    alignas(simd_alignment) f32 apart[8]; // 1 for a pair whose moment of touching is predicted
     bool any_apart = false;
     for (u32 lane = 0; lane < 8; ++lane) {
         const bool used = ((lanes >> lane) & 1) != 0;
         const ContactPair& pair = used ? *pairs[lane] : no_pair;
-        const bool looks_ahead = used && (spread || pair.point_count == 0) && !pair.has_mesh();
-        apart[lane] = looks_ahead ? 1.0f : 0.0f;
-        any_apart = any_apart || looks_ahead;
+        const bool is_apart = !for_depth && used && pair.point_count == 0 && !pair.has_mesh();
+        apart[lane] = is_apart ? 1.0f : 0.0f;
+        any_apart = any_apart || is_apart;
         sources[lane] = &pair;
         a[lane] = &records[pair.body_a];
         b[lane] = &records[pair.body_b];
@@ -822,31 +680,121 @@ u32 find_still_pairs(const ContactPair* const (&pairs)[8], u32 lanes, const Body
     const Vec3W<W> moved = position - Vec3W<W>{low[4], low[5], low[6]};
     const W spin = sqrt(dot(turned, turned));
     W motion = fma(spin + spin, high[5], sqrt(dot(moved, moved)));
-    if (any_apart) {
-        // The 8-wide version of step_distance.
-        W speeds_a[8];
-        load_rows(speeds_a, [&](u32 lane) { return as_floats(*a[lane]) + 8; });
-        W speeds_b[8];
-        load_rows(speeds_b, [&](u32 lane) { return as_floats(*b[lane]) + 8; });
-        const Vec3W<W> spin_a{speeds_a[5], speeds_a[6], speeds_a[7]};
-        const Vec3W<W> spin_b{speeds_b[5], speeds_b[6], speeds_b[7]};
-        const Vec3W<W> linear = Vec3W<W>{speeds_b[2], speeds_b[3], speeds_b[4]} -
-                                Vec3W<W>{speeds_a[2], speeds_a[3], speeds_a[4]} - cross(spin_a, offset);
-        const Vec3W<W> angular = spin_b - spin_a;
-        const W speed = fma(sqrt(dot(angular, angular)), high[5], sqrt(dot(linear, linear)));
-        const W ahead = max(speed * splat<W>(step_dt) - splat<W>(unpredicted_distance), splat<W>(0.0f));
-        motion = fma(ahead, load_aligned<W>(apart), motion);
+    if constexpr (for_depth) {
+        return bits(less(high[4] + splat<W>(depth), motion)) & lanes;
+    } else {
+        if (any_apart) {
+            // The 8-wide version of step_distance.
+            W speeds_a[8];
+            load_rows(speeds_a, [&](u32 lane) { return as_floats(*a[lane]) + 8; });
+            W speeds_b[8];
+            load_rows(speeds_b, [&](u32 lane) { return as_floats(*b[lane]) + 8; });
+            const Vec3W<W> spin_a{speeds_a[5], speeds_a[6], speeds_a[7]};
+            const Vec3W<W> spin_b{speeds_b[5], speeds_b[6], speeds_b[7]};
+            const Vec3W<W> linear = Vec3W<W>{speeds_b[2], speeds_b[3], speeds_b[4]} -
+                                    Vec3W<W>{speeds_a[2], speeds_a[3], speeds_a[4]} - cross(spin_a, offset);
+            const Vec3W<W> angular = spin_b - spin_a;
+            const W speed = fma(sqrt(dot(angular, angular)), high[5], sqrt(dot(linear, linear)));
+            const W ahead = max(speed * splat<W>(step_dt) - splat<W>(unpredicted_distance), splat<W>(0.0f));
+            motion = fma(ahead, load_aligned<W>(apart), motion);
+        }
+        return bits(less_equal(motion, high[3])) & lanes;
     }
-    return bits(less_equal(motion, high[3])) & lanes;
+}
+
+} // namespace
+
+u32 find_still_pairs(const ContactPair* const (&pairs)[8], u32 lanes, const BodyRecord* records) {
+    return compare_motions<false>(pairs, lanes, records, 0.0f);
+}
+
+u32 find_deep_candidates(const ContactPair* const (&pairs)[8], u32 lanes, const BodyRecord* records, f32 depth) {
+    return compare_motions<true>(pairs, lanes, records, depth);
+}
+
+bool is_deep_candidate(const ContactPair& pair, const BodyRecord& a, const BodyRecord& b, f32 depth) {
+    return motion_since(pair, relative_pose(a, b)) > pair.separation + depth;
+}
+
+f32 known_axis_separation(const ContactPair& pair, const Manifold* manifold, const BodyRecord& a, const BodyRecord& b,
+                          const ShapeTable& shapes, f32 enough) {
+    const Shape& shape_a = shapes[pair.shape_a];
+    const Shape& shape_b = shapes[pair.shape_b];
+    const Quat to_a = conjugate(a.rotation);
+    const Quat turn = to_a * b.rotation;
+    Vec3 axis{}; // in the axes of body A
+    if (manifold != nullptr) {
+        axis = manifold->normal;
+    } else if (shape_a.type == ShapeType::hull && shape_b.type == ShapeType::hull) {
+        const Quat shape_turn = conjugate(shape_a.rotation) * turn * shape_b.rotation;
+        axis = rotate(shape_a.rotation, separating_axis(*shape_a.hull, *shape_b.hull, shape_turn, pair.cache));
+    }
+    if (dot(axis, axis) == 0.0f) {
+        return no_separation;
+    }
+    const Vec3 position = rotate(to_a, to_vec3(b.position - a.position));
+    if (manifold != nullptr) {
+        // Most are settled without looking at the corners: sliding along the surface and turning around its normal do
+        // not bring them closer. A point of B at distance r turns toward A by at most this much.
+        const Quat change = turn * conjugate(pair.rotation);
+        const Vec3 turned{change.x, change.y, change.z};
+        const f32 closer =
+            2.0f * pair.radius_b * (std::abs(change.w) * length(cross(axis, turned)) + dot(turned, turned));
+        const f32 least = pair.separation + dot(axis, position - pair.position) - closer;
+        if (least >= enough) {
+            return least;
+        }
+    }
+    const Vec3 axis_in_b = rotate(conjugate(turn), axis);
+    return dot(axis, position) + project_shape(shape_b, axis_in_b).lower -
+           project_shape(shape_a, axis).upper;
+}
+
+CurrentSurface find_current_surface(const ContactPair& pair, const BodyRecord& a, const BodyRecord& b,
+                                    const ShapeTable& shapes) {
+    const Shape& shape_a = shapes[pair.shape_a];
+    const Shape& shape_b = shapes[pair.shape_b];
+    SatCache cache = pair.cache;
+    const HullContact contact = collide_shapes(shape_a, shape_b, relative_pose(a, b), cache);
+    CurrentSurface surface;
+    surface.normal = rotate(a.rotation, rotate(shape_a.rotation, contact.normal));
+    surface.separation = contact.separation;
+    surface.point_count = contact.point_count;
+    for (u32 i = 0; i < contact.point_count; ++i) {
+        surface.anchors_a[i] = shape_a.offset + rotate(shape_a.rotation, contact.points[i].on_a);
+        surface.anchors_b[i] = shape_b.offset + rotate(shape_b.rotation, contact.points[i].on_b);
+    }
+    return surface;
+}
+
+f32 separation_along(const ContactPair& pair, const BodyRecord& a, const BodyRecord& b, const ShapeTable& shapes,
+                     const Vec3& direction) {
+    return dot(direction, to_vec3(b.position - a.position)) +
+           project_shape(shapes[pair.shape_b], rotate(conjugate(b.rotation), direction)).lower -
+           project_shape(shapes[pair.shape_a], rotate(conjugate(a.rotation), direction)).upper;
+}
+
+CurrentSurface move_surface(const Manifold& manifold, const BodyRecord& a, const BodyRecord& b) {
+    CurrentSurface surface;
+    surface.normal = rotate(a.rotation, manifold.normal);
+    surface.separation = contact_margin;
+    surface.point_count = manifold.point_count;
+    for (u32 i = 0; i < manifold.point_count; ++i) {
+        surface.anchors_a[i] = manifold.points[i].anchor_a;
+        surface.anchors_b[i] = manifold.points[i].anchor_b;
+        const f32 separation = surface.point_separation(i, a, b);
+        surface.separation = separation < surface.separation ? separation : surface.separation;
+    }
+    return surface;
 }
 
 bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a, const BodyRecord& b,
-                     const ShapeTable& shapes, bool spread) {
+                     const ShapeTable& shapes) {
     const Pose pose = relative_pose(a, b);
     const f32 distance = step_distance(a, b, pair.radius_b);
     const bool is_quick = distance > unpredicted_distance;
     const bool is_new = pair.point_count == 0;
-    if (has_kept_still(pair, pose, (is_new || spread) && is_quick ? distance - unpredicted_distance : 0.0f)) {
+    if (has_kept_still(pair, pose, is_new && is_quick ? distance - unpredicted_distance : 0.0f)) {
         if (!is_new) {
             update_separations(manifold, mat3_from_quat(pose.rotation), pose.position);
         }
@@ -869,11 +817,6 @@ bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a,
         predicted = contact.point_count != 0;
     }
 
-    if (spread && is_quick && !predicted && contact.point_count != 0 && shape_a.type == ShapeType::hull &&
-        shape_b.type == ShapeType::hull) {
-        spread_points(shape_a, shape_b, pose, pose_after(a, b, step_dt), pair.cache, contact);
-    }
-
     const OldSurface old = is_new ? OldSurface{} : remember(manifold);
     if (is_new && contact.point_count != 0) {
         start_surface(manifold, pair);
@@ -889,6 +832,7 @@ bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a,
         pair.position = pose.position;
         pair.rotation = pose.rotation;
         pair.allowed_motion = separation - contact_margin;
+        pair.separation = separation;
         return false;
     }
     pair.position = found_at.position;
@@ -896,7 +840,8 @@ bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a,
     // In a face contact the corners within 20 mm are already points of the surface. An edge contact does not know the
     // other corners nearby.
     const bool on_edges = pair.point_count == 1 && (manifold.points[0].id & edge_point_id) != 0;
-    pair.allowed_motion = on_edges ? tuning::edge_reuse * pair.reuse_motion : pair.reuse_motion;
+    pair.allowed_motion = reuse_motion(shape_a, shape_b) * (on_edges ? tuning::edge_reuse : 1.0f);
+    pair.separation = contact.separation;
     return false;
 }
 
@@ -925,7 +870,8 @@ bool refresh_mesh_contact(ContactSet& contacts, ContactPair& pair, const BodyRec
     const u32 kept = found < held ? found : held;
     pair.position = pose.position;
     pair.rotation = pose.rotation;
-    pair.allowed_motion = found == 0 ? separation - contact_margin : (found > held ? -1.0f : pair.reuse_motion);
+    const f32 allowed = found > held ? -1.0f : reuse_motion(shape_a, shape_b);
+    pair.allowed_motion = found == 0 ? separation - contact_margin : allowed;
     pair.cache.b = static_cast<u8>(kept);
 
     OldSurface old[max_mesh_surfaces];

@@ -334,7 +334,7 @@ bool make_scene(const char* name, SceneData& scene) {
     return true;
 }
 
-bool SceneWorld::init(const SceneData& scene, JobSystem& jobs, u32 substeps, bool spread_fast_contacts) {
+bool SceneWorld::init(const SceneData& scene, JobSystem& jobs, u32 substeps) {
     if (std::abs(scene.header.step_seconds - 1.0 / 60.0) > 1e-9) {
         log_error("scene steps by %g s, the engine only by 1/60 s", scene.header.step_seconds);
         return false;
@@ -351,7 +351,6 @@ bool SceneWorld::init(const SceneData& scene, JobSystem& jobs, u32 substeps, boo
     }
     WorldDesc desc = world_for(scene);
     desc.substeps = substeps;
-    desc.spread_fast_contacts = spread_fast_contacts;
     world_.init(desc);
     for (usize i = 0; i < scene.materials.size(); ++i) {
         const format::Material& material = scene.materials[i];

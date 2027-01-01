@@ -124,10 +124,6 @@ struct WorldDesc {
     u32 substeps = 4;
     f32 gravity = 9.81f;
     bool allow_sleep = true;
-    // Gives a pair of hulls that moves fast contact points on the other sides of the body too: a tumbling stone
-    // sinks in less on the corner it lands on, but it still can. For piles that never rest; a drum full of stones gets
-    // about a quarter slower.
-    bool spread_fast_contacts = false;
     // The ground comes from tiles: if the tile below its center of mass is not loaded, a moving body waits where it is.
     bool has_tiles = false;
     // The number of the JobSystem group whose workers run the step. any_core_group, or a group without workers: the one
@@ -153,6 +149,7 @@ struct StepStats {
     u64 joints_ns; // including preparing the joints
     u64 solve_ns; // contacts and integrating the bodies
     u64 finish_ns;
+    u64 separate_ns; // finding pairs that are too deep and pushing them apart
     u64 events_ns; // collision and friction events
     u64 sleep_ns; // finding the groups, putting to sleep and waking
     // The part of the total always spent on one core; excludes stages like the overflow set and small colors, which
@@ -177,6 +174,8 @@ struct StepStats {
     u32 reused_manifolds;
     u32 points;
     u32 swept_bodies; // swept because they are fast
+    u32 deep_pairs; // too deep at the end of the solver, pushed apart
+    u32 separated_bodies; // the ones moved for that
     u32 lifted_bodies; // whose center crossed the terrain from above in this step and was put back
 };
 

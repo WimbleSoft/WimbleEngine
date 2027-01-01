@@ -54,7 +54,7 @@ int main(int argc, char** argv) {
                       "       wimble_bench --crowd-compare <a.bin> <b.bin>\n"
                       "       wimble_bench --physics-scenes <folder>\n"
                       "       wimble_bench --physics-run --scene <file> --threads T --substeps 2|4|6|8 --out <record> "
-                      "[--spread 1] [--pace 60]");
+                      "[--pace 60]");
             return 2;
         }
     }

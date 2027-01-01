@@ -69,12 +69,7 @@ void transform_vertices(const Hull& hull, const Mat3& rotation, const Vec3& posi
     }
 }
 
-struct Range {
-    f32 lower;
-    f32 upper;
-};
-
-Range project(const f32 (&points)[3][Hull::vertex_capacity], u32 count, const Vec3& axis) {
+HullRange project(const f32 (&points)[3][Hull::vertex_capacity], u32 count, const Vec3& axis) {
     const Wide3 wide_axis = splat3(axis);
     f32x8 lower = dot(wide_axis, load_lanes(points, 0));
     f32x8 upper = lower;
@@ -87,7 +82,7 @@ Range project(const f32 (&points)[3][Hull::vertex_capacity], u32 count, const Ve
     alignas(simd_alignment) f32 uppers[8];
     store(lowers, lower);
     store(uppers, upper);
-    Range range{lowers[0], uppers[0]};
+    HullRange range{lowers[0], uppers[0]};
     for (u32 lane = 1; lane < 8; ++lane) {
         range.lower = lowers[lane] < range.lower ? lowers[lane] : range.lower;
         range.upper = uppers[lane] > range.upper ? uppers[lane] : range.upper;
@@ -678,6 +673,10 @@ bool touch_again(const Hull& a, const Hull& b, const Mat3& rotation, const Vec3&
 HullSeparation find_separation(const Hull& a, const Hull& b, const Quat& rotation, const Vec3& position, f32 margin,
                                bool all_edges) {
     return find_separation_with(a, b, mat3_from_quat(rotation), position, margin, all_edges);
+}
+
+HullRange project_hull(const Hull& hull, const Vec3& axis) {
+    return project(hull.vertices, hull.vertex_count, axis);
 }
 
 Vec3 separating_axis(const Hull& a, const Hull& b, const Quat& rotation, const SatCache& cache) {

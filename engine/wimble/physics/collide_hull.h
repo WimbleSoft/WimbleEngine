@@ -43,6 +43,13 @@ struct SatCache {
     u8 b = 0;
 };
 
+// The extent of a hull along an axis given in its own axes.
+struct HullRange {
+    f32 lower;
+    f32 upper;
+};
+[[nodiscard]] HullRange project_hull(const Hull& hull, const Vec3& axis);
+
 // A point with this bit in its id lies between two crossing edges.
 inline constexpr u32 edge_point_id = 1u << 19;
 

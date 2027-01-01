@@ -211,7 +211,7 @@ bool World::measure_contact(const ContactPair& pair, ContactMeasure& result) con
     const bool b_stays = stays(pair.body_b);
     const Vec3 before = velocity_at(motion_of(b, b_stays), arm_b) - velocity_at(motion_of(a, a_stays), arm_a);
 
-    const BodyRecord* const after = records_[(current_ + 1) % 3];
+    const BodyRecord* const after = next_records();
     const BodyMotion a_after = motion_of(after[pair.body_a], a_stays);
     const BodyMotion b_after = motion_of(after[pair.body_b], b_stays);
     const Vec3 slide = along_surface(velocity_at(b_after, arm_b) - velocity_at(a_after, arm_a), normal);
@@ -282,7 +282,7 @@ void World::gather_event_block(u32 begin, u32 end) {
         }
     }
     const BodyRecord* const before = records();
-    const BodyRecord* const after = records_[(current_ + 1) % 3];
+    const BodyRecord* const after = next_records();
     const auto fetch_ahead = [&](u32 number) {
         const ContactPair& pair = contacts_.pair(number);
         const auto* const surface = reinterpret_cast<const std::byte*>(&contacts_.manifold(pair.manifold));
@@ -359,7 +359,7 @@ void World::select_events(u32, u32, u32) {
     events_.impact_count = choose_events(impact_candidates_, true, max_impact_events, events_.dropped_impacts);
     events_.friction_count = choose_events(friction_candidates_, false, max_friction_events, events_.dropped_frictions);
     if (events_.impact_count + events_.friction_count == 0) {
-        end_step(0, 1, 0);
+        start_separation(0, 1, 0);
         return;
     }
     // There may be no awake body at the start of the step, so the origin is the moving body of the first record.
@@ -370,7 +370,7 @@ void World::select_events(u32, u32, u32) {
     runner_.add(&World::stage<&World::fill_impacts>, this, events_.impact_count, fill_grain);
     runner_.add(&World::stage<&World::fill_frictions>, this, events_.friction_count, fill_grain);
     runner_.set_phase(phase_event_lists);
-    runner_.add(&World::stage<&World::end_step>, this, 1, 1);
+    runner_.add(&World::stage<&World::start_separation>, this, 1, 1);
 }
 
 void World::fill_impacts(u32 begin, u32 end, u32) {

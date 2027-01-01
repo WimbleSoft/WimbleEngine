@@ -139,8 +139,8 @@ private:
     friend struct WorldTesting;
     struct SolverStages;
 
-    // The phases in which the stage times are gathered. new_pairs, colors and sleep_lists contain only stages with one
-    // part.
+    // The phases in which the stage times are gathered. new_pairs, colors, sleep_lists, event_lists and separate
+    // contain only stages with one part.
     enum Phase : u32 {
         phase_tree,
         phase_pairs,
@@ -157,6 +157,8 @@ private:
         phase_sleep_lists,
         phase_events,
         phase_event_lists,
+        phase_find_deep,
+        phase_separate,
         phase_count,
     };
     static_assert(phase_count <= StageRunner::max_phases);
@@ -175,12 +177,19 @@ private:
         u32 lifted_bodies;
         u32 lively_bodies;
         u32 suspended_bodies;
+        u32 deep_pairs;
     };
 
     static constexpr u32 event_candidates = 8192;
     struct EventCandidates {
         u64* keys = nullptr; // its strength and the number of the pair
         std::atomic<u32> count{0}; // can exceed event_candidates
+    };
+    // A pair looked at in a round of the separation.
+    struct NearPair {
+        u32 number;
+        bool is_too_deep;
+        CurrentSurface surface; // if it is too deep and not a triangle mesh
     };
     // This step of the touching pair, in world axes.
     struct ContactMeasure {
@@ -235,6 +244,8 @@ private:
     void finish_new_surfaces(u32 begin, u32 end, u32 worker); // words of touched_ and grown_
     void gather_color_changes(u32 begin, u32 end, u32 worker); // words of changed_
     void finish_bodies(u32 begin, u32 end, u32 worker);
+    void find_deep_pairs(u32 begin, u32 end, u32 worker); // blocks of eight pairs
+    void measure_near_pairs(u32 begin, u32 end, u32);
     void wake_bodies(u32 begin, u32 end, u32); // new entries in the awake list
     void list_woken_pairs(u32 begin, u32 end, u32); // words of changing_pairs_
     void settle_bodies(u32 begin, u32 end, u32);
@@ -260,6 +271,9 @@ private:
     void update_colors(u32, u32, u32);
     void finish_step(u32, u32, u32);
     void select_events(u32, u32, u32);
+    void start_separation(u32, u32, u32);
+    void start_rounds(u32, u32, u32);
+    void push_near_pairs(u32, u32, u32);
     void end_step(u32, u32, u32);
     void choose_sleepers(u32, u32, u32);
     void finish_sleep(u32, u32, u32);
@@ -297,7 +311,7 @@ private:
     void cast_all(const Query* queries, Hit* hits, u32 count) const;
     [[nodiscard]] f32 smallest_inner_radius(u32 body) const;
     [[nodiscard]] bool is_fast(u32 body, const SolverBody& moved) const;
-    void stop_at_surface(u32 body, f32 angle, const BodyRecord& from, BodyRecord& to) const;
+    void stop_at_surface(u32 body, const BodyRecord& from, BodyRecord& to) const;
     [[nodiscard]] bool lift_above_terrain(u32 body, const BodyRecord& from, BodyRecord& record) const;
 
     void collect_moved_shapes();
@@ -307,6 +321,11 @@ private:
     void search_later(u32 shape);
     void retry_dropped_pairs();
     void refresh_new_pair(WorkerData& data, u32 index);
+    [[nodiscard]] bool is_free(u32 body) const;
+    [[nodiscard]] bool is_too_deep(const ContactPair& pair, CurrentSurface& surface) const;
+    [[nodiscard]] bool push_apart(const CurrentSurface& surface, u32 a, u32 b);
+    void add_separation_round();
+    bool cover_shape(u32 number, const BodyRecord& record);
     void mark_surface(u32 manifold);
     [[nodiscard]] u32 count_touched_pairs();
     void make_room_for_surfaces(u32 mesh_surfaces);
@@ -335,6 +354,8 @@ private:
     void join_bodies(u32 a, u32 b);
 
     [[nodiscard]] const BodyRecord* records() const { return records_[current_]; }
+    // The result of the running step.
+    [[nodiscard]] BodyRecord* next_records() const { return records_[(current_ + 1) % 3]; }
     [[nodiscard]] BodyState state_in(const BodyRecord* copy, BodyId id) const;
 
     WorldDesc desc_;
@@ -383,7 +404,8 @@ private:
     u8* gyroscopic_lanes_ = nullptr;
     ContactSources contact_sources_{}; // filled at the start of the step
     // ContactBatch<f32x8>, or ContactBatch<f32x8_ref> in tests. While the solver is not running the same memory is
-    // new_pairs_, sort_scratch_ and color_changes_, and during the contact computation staged_.
+    // new_pairs_, sort_scratch_ and color_changes_, during the contact computation staged_ and after the solver
+    // near_pairs_.
     void* batches_ = nullptr;
     SolverRun runs_[ContactSet::color_count] = {};
     u32 run_count_ = 0;
@@ -459,6 +481,14 @@ private:
     bool has_forces_ = false; // the parts are not released until apply_forces after the waking
     AtomicBits placed_; // bodies moved at the start of this step
     bool has_placed_ = false;
+
+    AtomicBits near_; // the pairs of the next separation round: the deep ones, later all those of pushed bodies
+    AtomicBits pushed_; // bodies moved in this round
+    AtomicBits separated_; // in all rounds
+    NearPair* near_pairs_ = nullptr; // those in near_, in number order
+    u32 near_pair_capacity_ = 0;
+    u32 near_pair_count_ = 0;
+    u32 separation_round_ = 0;
 
     AtomicBits lively_; // bodies fast enough to exceed the event threshold, this step
     StepEvents events_{};

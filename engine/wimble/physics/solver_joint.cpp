@@ -237,6 +237,11 @@ void solve_alignment(JointBatch<W>& batch, [[maybe_unused]] const WideSoftness<W
     turning.push(axes.align[0] * neg(removed_0) - axes.align[1] * removed_1);
 }
 
+template <class W>
+Vec3W<W> total_torque(const JointBatch<W>& batch) {
+    return batch.type == JointType::spherical ? total_torque(batch, batch.spherical) : total_torque(batch, batch.hinge);
+}
+
 // Everything that depends only on where the bodies are. moved is the change of the offset between the bodies.
 template <class W>
 void find_pose(JointBatch<W>& batch, const Vec3W<W>& moved, const QuatW<W>& turn_a, const QuatW<W>& turn_b) {
@@ -315,7 +320,15 @@ WIMBLE_FLATTEN void solve_batches(const JointSources& sources, JointBatch<W>* ba
         if constexpr (!use_bias) {
             const Drift<W> drift_a = load_drift<W>(bodies, batch.body_a);
             const Drift<W> drift_b = load_drift<W>(bodies, batch.body_b);
+            const Vec3W<W> arm_a = batch.arm_a;
+            const Vec3W<W> arm_b = batch.arm_b;
             find_pose(batch, drift_b.position - drift_a.position, drift_a.rotation, drift_b.rotation);
+            const Vec3W<W> turned = total_torque(batch) - batch.torque;
+            batch.lag_a = cross(batch.arm_a - arm_a, batch.impulse) + turned;
+            batch.lag_b = cross(batch.arm_b - arm_b, batch.impulse) + turned;
+        } else {
+            a.angular = a.angular - batch.inverse_inertia_a * batch.lag_a;
+            b.angular = b.angular + batch.inverse_inertia_b * batch.lag_b;
         }
 
         Turning<W> turning{sum(batch.inverse_inertia_a, batch.inverse_inertia_b), b.angular - a.angular,
@@ -408,10 +421,10 @@ WIMBLE_FLATTEN void prepare_joints(const JointSources& sources, const JointSet& 
         find_pose(batch, {zero, zero, zero}, unturned, unturned);
         if (batch.type == JointType::spherical) {
             batch.friction_mass = inverse(sum(batch.inverse_inertia_a, batch.inverse_inertia_b));
-            batch.torque = total_torque(batch, batch.spherical);
-        } else {
-            batch.torque = total_torque(batch, batch.hinge);
         }
+        batch.torque = total_torque(batch);
+        batch.lag_a = {zero, zero, zero};
+        batch.lag_b = {zero, zero, zero};
     }
 }
 

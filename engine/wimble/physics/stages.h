@@ -21,7 +21,7 @@ using StageFunction = void (*)(void* context, u32 begin, u32 end, u32 worker);
 // itself right away.
 class StageRunner {
 public:
-    static constexpr u32 max_phases = 16;
+    static constexpr u32 max_phases = 17;
 
     // WIMBLE_CHECK if there is no space.
     void init(Arena& arena, u32 max_stages);

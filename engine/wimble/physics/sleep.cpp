@@ -270,7 +270,7 @@ bool World::is_rested(u32 body) const {
 // finish_bodies writes one that wakes meanwhile.
 void World::settle_bodies(u32 begin, u32 end, u32) {
     const BodyRecord* const from = records();
-    BodyRecord* const to = records_[(current_ + 1) % 3];
+    BodyRecord* const to = next_records();
     for (u32 i = begin; i < end; ++i) {
         const u32 body = sleepers_[i];
         if (solver_index_[body] == 0) {
@@ -405,7 +405,7 @@ void World::choose_sleepers(u32, u32, u32) {
 }
 
 void World::put_to_sleep(u32 begin, u32 end, u32) {
-    BodyRecord* const to = records_[(current_ + 1) % 3];
+    BodyRecord* const to = next_records();
     for (u32 i = begin; i < end; ++i) {
         const u32 body = sleepers_[i];
         to[body].velocity = {};

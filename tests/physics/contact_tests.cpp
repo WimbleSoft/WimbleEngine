@@ -44,8 +44,8 @@ struct OnePair {
     }
     ContactPair& pair() { return contacts.pair(0); }
     Manifold& manifold() { return contacts.manifold(contacts.pair(0).manifold); }
-    bool refresh(const BodyRecord& a, const BodyRecord& b, bool spread = false) {
-        return refresh_contact(pair(), manifold(), a, b, shapes, spread);
+    bool refresh(const BodyRecord& a, const BodyRecord& b) {
+        return refresh_contact(pair(), manifold(), a, b, shapes);
     }
 
     Shape shapes[2];
@@ -156,14 +156,14 @@ TEST_CASE(contact_reuse_updates_distance) {
     for (u32 i = 0; i < 4; ++i) {
         test_pair.manifold().points[i].normal_impulse = static_cast<f32>(i + 1);
     }
-    // Up to 20 mm only the distance is updated, beyond that the surface.
-    REQUIRE(test_pair.refresh(lower, at({1000.015, 1.002, 0.0})));
+    // Up to 40 mm only the distance is updated, beyond that the surface.
+    REQUIRE(test_pair.refresh(lower, at({1000.035, 1.002, 0.0})));
     for (const ManifoldPoint& point : test_pair.manifold().points) {
         REQUIRE_LE(std::abs(point.separation - 0.002f), 1e-5f);
     }
-    REQUIRE(!test_pair.refresh(lower, at({1000.025, 1.002, 0.0})));
+    REQUIRE(!test_pair.refresh(lower, at({1000.045, 1.002, 0.0})));
     // The motion is measured from the last full computation, not from the first.
-    REQUIRE(test_pair.refresh(lower, at({1000.040, 1.002, 0.0})));
+    REQUIRE(test_pair.refresh(lower, at({1000.080, 1.002, 0.0})));
 }
 
 TEST_CASE(contact_keeps_impulses_of_matching_points) {
@@ -336,7 +336,7 @@ TEST_CASE(contact_without_points_waits_for_the_gap) {
 
 TEST_CASE(contact_on_one_edge_is_renewed_sooner) {
     // One is turned 45 degrees around z, the other around x: two edges cross at a single point. A body pressing like
-    // this can roll, and if 20 mm were waited for another corner would go in meanwhile.
+    // this can roll, and if 40 mm were waited for another corner would go in meanwhile.
     const Hull box = make_box({0.5f, 0.5f, 0.5f});
     OnePair test_pair(box, box);
     constexpr f32 eighth = 0.785398163f;
@@ -346,35 +346,7 @@ TEST_CASE(contact_on_one_edge_is_renewed_sooner) {
     REQUIRE(!test_pair.refresh(lower, at({0.0, height, 0.0}, upper)));
     REQUIRE_EQ(test_pair.pair().point_count, 1u);
     REQUIRE(test_pair.refresh(lower, at({0.003, height, 0.0}, upper)));
-    REQUIRE(!test_pair.refresh(lower, at({0.008, height, 0.0}, upper)));
-}
-
-TEST_CASE(fast_contact_reaches_the_side_that_lands) {
-    // The upper box stands on one edge, its other edge is 94 mm up, farther than a usual contact
-    // looks, and comes down within the step.
-    const Hull box = make_box({0.5f, 0.5f, 0.5f});
-    constexpr f32 tilt = 0.095f;
-    const f64 height = 0.5 + 0.5 * (std::cos(tilt) + std::sin(tilt)) - 0.001;
-    const BodyRecord lower = at({0.0, 0.0, 0.0});
-    BodyRecord upper = at({0.0, height, 0.0}, test::rotation_about({0.0f, 0.0f, 1.0f}, tilt));
-    const auto count_points = [&](bool spread, u32& raised) {
-        OnePair test_pair(box, box);
-        REQUIRE(!test_pair.refresh(lower, upper, spread));
-        raised = 0;
-        for (u32 i = 0; i < test_pair.pair().point_count; ++i) {
-            raised += test_pair.manifold().points[i].separation > 0.05f ? 1u : 0u;
-        }
-        return test_pair.pair().point_count;
-    };
-    u32 raised = 0;
-    upper.angular_velocity = {0.0f, 0.0f, -7.0f};
-    REQUIRE_EQ(count_points(false, raised), 2u);
-    REQUIRE_EQ(raised, 0u);
-    REQUIRE_EQ(count_points(true, raised), 4u);
-    REQUIRE_EQ(raised, 2u);
-    // A slow pair does not pay for it.
-    upper.angular_velocity = {};
-    REQUIRE_EQ(count_points(true, raised), 2u);
+    REQUIRE(!test_pair.refresh(lower, at({0.012, height, 0.0}, upper)));
 }
 
 TEST_CASE(contact_uses_shape_offsets) {
