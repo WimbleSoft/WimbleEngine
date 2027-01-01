@@ -4,6 +4,7 @@
 #include "support/test.h"
 #include "wimble/physics/world.h"
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -57,6 +58,33 @@ TEST_CASE(pyramid_55) {
     require_top_stays(world, *jobs, top, test::slow_divisor == 1 ? 1800 : 90);
     // A settled pile does not compute its contacts again.
     REQUIRE_GE(world.stats().reused_manifolds * 100, world.stats().manifolds * 95);
+}
+
+// A game made of stacks can choose two substeps. With contacts stiffer than about 20 Hz the boxes creep apart there.
+TEST_CASE(pyramid_does_not_creep_with_two_substeps) {
+    constexpr u32 boxes = 55;
+    test::JobScope jobs(JobSystemDesc{.worker_count = 2});
+    World world;
+    WorldDesc desc = test::small_world();
+    desc.substeps = 2;
+    world.init(desc);
+    samples::physics::build_pyramids(world, 1, 10);
+    std::vector<DVec3> start;
+    for (u32 i = 1; i <= boxes; ++i) {
+        start.push_back(world.state({i, 1}).position);
+    }
+    for (u32 i = 0; i < 1800 / test::slow_divisor; ++i) {
+        world.step(*jobs);
+        if (i % 100 == 0) {
+            test::progress();
+        }
+    }
+    f64 farthest = 0.0;
+    for (u32 i = 1; i <= boxes; ++i) {
+        const DVec3 now = world.state({i, 1}).position;
+        farthest = std::max(farthest, std::hypot(now.x - start[i - 1].x, now.z - start[i - 1].z));
+    }
+    REQUIRE_LE(farthest, 0.01);
 }
 
 TEST_CASE(thrown_boxes_break_the_pyramids) {

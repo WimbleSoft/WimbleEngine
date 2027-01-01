@@ -21,8 +21,10 @@ inline constexpr f32 max_deep_stiffening = 2.0f; // times that of the contact
 inline constexpr f32 joint_hertz_ratio = 1.0f / 2.4f;
 inline constexpr f32 joint_damping = 2.0f;
 // The frequencies that come out of the ratios are kept in this range.
-inline constexpr f32 min_hertz = 30.0f;
+// With two substeps stacks stand at 15 to 20 Hz, creep 24 mm in S1 at 22 Hz and 20 cm at 30 Hz.
+inline constexpr f32 min_contact_hertz = 15.0f;
 inline constexpr f32 max_contact_hertz = 60.0f;
+inline constexpr f32 min_joint_hertz = 30.0f;
 inline constexpr f32 max_joint_hertz = 120.0f;
 
 // --- Predicting the moment of touching ---

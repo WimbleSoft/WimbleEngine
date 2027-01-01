@@ -74,3 +74,15 @@ What the constraints changed in a body's velocity during a substep is the effect
 | S2 | 0.762 ms | 0.740 ms | -2.8% | 0/5, overlap 53 to 75 mm |
 | S3 | 0.186 ms | 0.163 ms | -12.2% | 5/5, gap at most 23.8 mm |
 | S4 | 0.294 ms | 0.271 ms | -7.7% | 5/5 |
+
+## 8. Two substeps for stacks: possible now
+
+The suspicion about the friction anchors was wrong. What drifted was the contact stiffness: it is a sixth of the substep rate, but a floor of 30 Hz kept it at 30 with two substeps, a quarter of the rate, and a stack creeps there. Solving friction a second time in each substep did not help (222 mm). With the floor lowered to 15 Hz the ratio gives 20 Hz:
+
+| S1, 14 threads | Step | Overlap | Drift | Five starts |
+|---|---|---|---|---|
+| 4 substeps | 0.100 ms | 0.8 mm | 2.2 mm | 5/5 |
+| 2 substeps, before | - | 8.9 mm | 209 mm | 0/5 |
+| 2 substeps, after | 0.070 ms | 3.5 mm | 8.1 mm | 5/5 |
+
+The margin is narrow on one side: 15, 18 and 20 Hz pass, 22 Hz creeps 24 mm. The other three scenes do not pass with two substeps, so the default stays 4 and its results are the same bits as before.

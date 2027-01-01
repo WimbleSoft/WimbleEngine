@@ -237,8 +237,8 @@ bool covers_center(const Shape& shape) {
     return length(Vec3{center.x, center.y - along, center.z}) <= shape.round.radius + slack;
 }
 
-f32 limit_hertz(f32 hertz, f32 max) {
-    return hertz < tuning::min_hertz ? tuning::min_hertz : (hertz > max ? max : hertz);
+f32 limit_hertz(f32 hertz, f32 min, f32 max) {
+    return hertz < min ? min : (hertz > max ? max : hertz);
 }
 
 f32 angle_of(const Quat& turn) {
@@ -816,7 +816,7 @@ void World::step(JobSystem& jobs) {
     // at the contact point. At 30 Hz, for a 1.7 kg arm under a pile, this reaches 4 cm. The upper limit of the
     // stiffness is the stability of piles (tuning.h).
     const f32 substep_rate = 1.0f / substep_dt_;
-    const f32 contact_hertz = limit_hertz(substep_rate * tuning::contact_hertz_ratio, tuning::max_contact_hertz);
+    const f32 contact_hertz = limit_hertz(substep_rate * tuning::contact_hertz_ratio, tuning::min_contact_hertz, tuning::max_contact_hertz);
     const Softness between_dynamic = make_softness(contact_hertz, tuning::contact_damping, substep_dt_);
     f32 stiffening = substep_rate * tuning::deep_hertz_ratio / contact_hertz;
     stiffening = stiffening < 1.0f ? 1.0f : stiffening;
@@ -831,7 +831,7 @@ void World::step(JobSystem& jobs) {
                         between_dynamic.bias_rate * (stiffening * stiffening - 1.0f),
                         bodies_};
 
-    const f32 joint_hertz = limit_hertz(substep_rate * tuning::joint_hertz_ratio, tuning::max_joint_hertz);
+    const f32 joint_hertz = limit_hertz(substep_rate * tuning::joint_hertz_ratio, tuning::min_joint_hertz, tuning::max_joint_hertz);
     joint_sources_ = {records(), inertias_, solver_index_,
                       make_softness(joint_hertz, tuning::joint_damping, substep_dt_), substep_dt_};
     joints_.update_groups();
