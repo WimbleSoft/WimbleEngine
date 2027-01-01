@@ -376,6 +376,7 @@ private:
     SolverBodies solver_{}; // filled at the start of the step
     SolverBody* solver_bodies_ = nullptr;
     BodyInertia* inertias_ = nullptr;
+    UnpushedMotion* unpushed_ = nullptr;
     WorldInertia* gyroscopic_inertias_ = nullptr;
     u8* gyroscopic_lanes_ = nullptr;
     ContactSources contact_sources_{}; // filled at the start of the step

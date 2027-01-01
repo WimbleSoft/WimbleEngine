@@ -27,13 +27,11 @@ struct World::SolverStages {
     StageFunction integrate_velocities;
     StageFunction integrate_positions;
     StageFunction prepare;
-    StageFunction warm_start;
     StageFunction solve;
     StageFunction relax;
     StageFunction relax_and_store;
     StageFunction bounce_and_store;
     StageFunction prepare_joints;
-    StageFunction warm_start_joints;
     StageFunction solve_joints;
     StageFunction relax_joints;
     StageFunction relax_and_store_joints;
@@ -85,10 +83,10 @@ struct World::SolverStages {
             if (world.desc_.has_tiles) {
                 world.hold_suspended(begin * 8, end * 8);
             }
-            physics::integrate_velocities<W>(bodies, begin, end);
+            physics::integrate_velocities<W>(bodies, begin, end, true);
         };
         stages.integrate_velocities = [](void* context, u32 begin, u32 end, u32) {
-            physics::integrate_velocities<W>(static_cast<World*>(context)->solver_, begin, end);
+            physics::integrate_velocities<W>(static_cast<World*>(context)->solver_, begin, end, false);
         };
         stages.integrate_positions = [](void* context, u32 begin, u32 end, u32) {
             physics::integrate_positions<W>(static_cast<World*>(context)->solver_, begin, end);
@@ -104,10 +102,6 @@ struct World::SolverStages {
                                   }
                               });
             warm_start_contacts<W>(batches_of<W>(run), world.solver_bodies_, begin, end);
-        };
-        stages.warm_start = [](void* context, u32 begin, u32 end, u32) {
-            const SolverRun& run = *static_cast<const SolverRun*>(context);
-            warm_start_contacts<W>(batches_of<W>(run), run.world->solver_bodies_, begin, end);
         };
         stages.solve = [](void* context, u32 begin, u32 end, u32) {
             const SolverRun& run = *static_cast<const SolverRun*>(context);
@@ -135,11 +129,6 @@ struct World::SolverStages {
                                     run.first_batch + end);
             physics::warm_start_joints<W>(batches, world.solver_bodies_, run.first_batch + begin,
                                           run.first_batch + end);
-        };
-        stages.warm_start_joints = [](void* context, u32 begin, u32 end, u32) {
-            const SolverRun& run = *static_cast<const SolverRun*>(context);
-            physics::warm_start_joints<W>(joint_batches_of<W>(*run.world), run.world->solver_bodies_,
-                                          run.first_batch + begin, run.first_batch + end);
         };
         stages.solve_joints = [](void* context, u32 begin, u32 end, u32) {
             const SolverRun& run = *static_cast<const SolverRun*>(context);
@@ -384,8 +373,6 @@ void World::add_solver_stages() {
     for (u32 substep = 0; substep < desc_.substeps; ++substep) {
         if (substep != 0) {
             add_bodies(stages.integrate_velocities);
-            add_joints(stages.warm_start_joints, phase_solve);
-            add_runs(stages.warm_start);
         }
         add_joints(stages.solve_joints, phase_solve);
         add_runs(stages.solve);

@@ -3,10 +3,13 @@
 #include "support/test.h"
 #include "wimble/physics/collide_hull.h"
 #include "wimble/physics/mass.h"
+#include "wimble/physics/solver_body.h"
+#include "wimble/physics/solver_contact.h"
 #include "wimble/physics/testing.h"
 #include "wimble/physics/world.h"
 
 #include <cmath>
+#include <cstring>
 #include <random>
 #include <vector>
 
@@ -730,5 +733,104 @@ TEST_CASE(overflow_solves_the_same_with_any_workers) {
             expected = world.state_hash();
         }
         REQUIRE_EQ(world.state_hash(), expected);
+    }
+}
+
+// --- Warm start ---
+
+// A body that got the impulses of its contacts in one substep gets the same again at the start of the next one, as if
+// every contact had been gone over.
+TEST_CASE(warm_start_per_body_matches_per_contact) {
+    SolverBody bodies[9] = {};
+    UnpushedMotion unpushed[9] = {};
+    WorldInertia inertias[1] = {};
+    u8 gyroscopic[1] = {};
+    for (SolverBody& body : bodies) {
+        body.delta_rotation.w = 1.0f;
+    }
+    bodies[1].gravity = bodies[2].gravity = 9.81f;
+    bodies[1].velocity = {1.0f, -2.0f, 0.5f};
+    bodies[2].velocity = {-0.5f, 0.25f, 3.0f};
+    bodies[2].angular_velocity = {0.5f, 1.0f, -2.0f};
+    for (u32 i = 0; i < 9; ++i) {
+        std::memcpy(unpushed[i].value, &bodies[i], sizeof(unpushed[i]));
+    }
+
+    alignas(64) ContactBatch<f32x8_ref> batch;
+    std::memset(&batch, 0, sizeof(batch));
+    batch.body_a[0] = 1;
+    batch.body_b[0] = 2;
+    batch.writes_a = batch.writes_b = 1;
+    const auto first_lane = [](f32x8_ref& wide, f32 value) {
+        alignas(32) f32 lanes[8] = {value};
+        wide = load_aligned<f32x8_ref>(lanes);
+    };
+    first_lane(batch.normal.y, 1.0f);
+    first_lane(batch.tangent.x, 1.0f);
+    first_lane(batch.inverse_mass_a, 0.5f);
+    first_lane(batch.inverse_mass_b, 0.25f);
+    first_lane(batch.inverse_inertia_a.xx, 0.3f);
+    first_lane(batch.inverse_inertia_a.zz, 0.7f);
+    first_lane(batch.inverse_inertia_b.yy, 0.2f);
+    first_lane(batch.inverse_inertia_b.zz, 0.9f);
+    for (u32 i = 0; i < 4; ++i) {
+        const f32 side = i < 2 ? 1.0f : -1.0f;
+        first_lane(batch.points[i].arm_a.x, 0.5f * side);
+        first_lane(batch.points[i].arm_a.z, 0.25f);
+        first_lane(batch.points[i].arm_b.z, -0.75f * side);
+        first_lane(batch.points[i].impulse, 1.0f + static_cast<f32>(i));
+    }
+    first_lane(batch.center_a.y, 0.5f);
+    first_lane(batch.center_b.y, -0.5f);
+    first_lane(batch.friction_impulse[0], 0.8f);
+    first_lane(batch.friction_impulse[1], -0.4f);
+    first_lane(batch.twist_impulse, 0.3f);
+    warm_start_contacts(&batch, bodies, 0, 1);
+
+    const u32 awake[2] = {0, 1};
+    SolverBody expected[9];
+    std::memcpy(expected, bodies, sizeof(bodies));
+    SolverBodies source{nullptr, nullptr, awake, 2, 9.81f, 1.0f / 240.0f, expected, nullptr, unpushed, inertias, gyroscopic};
+    integrate_velocities<f32x8_ref>(source, 0, 1, true); // the first substep takes nothing from the arrays
+    warm_start_contacts(&batch, expected, 0, 1);
+
+    for (u32 i = 0; i < 9; ++i) {
+        // Overwritten by the call above.
+        unpushed[i] = {};
+    }
+    const f32 before[2][6] = {{1.0f, -2.0f, 0.5f, 0.0f, 0.0f, 0.0f}, {-0.5f, 0.25f, 3.0f, 0.5f, 1.0f, -2.0f}};
+    std::memcpy(unpushed[1].value, before[0], sizeof(before[0]));
+    std::memcpy(unpushed[2].value, before[1], sizeof(before[1]));
+    source.solver_bodies = bodies;
+    integrate_velocities<f32x8_ref>(source, 0, 1, false);
+    for (u32 i = 1; i < 3; ++i) {
+        REQUIRE_LE(length(bodies[i].velocity - expected[i].velocity), 1e-5f * length(expected[i].velocity));
+        REQUIRE_LE(length(bodies[i].angular_velocity - expected[i].angular_velocity),
+                   1e-5f * length(expected[i].angular_velocity));
+    }
+}
+
+// A body created in the slot of one that carried a load falls freely from its first step.
+TEST_CASE(reused_body_slot_starts_without_impulse) {
+    const Hull ground = make_box({20.0f, 0.5f, 20.0f});
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    test::JobScope jobs(JobSystemDesc{.worker_count = 1});
+    World world;
+    world.init(test::small_world());
+    test::add_body(world, ground, BodyType::fixed, {0.0, 0.0, 0.0});
+    const BodyId loaded = test::add_body(world, box, BodyType::dynamic, {0.0, 1.0, 0.0});
+    const BodyId load = test::add_body(world, box, BodyType::dynamic, {0.0, 2.0, 0.0});
+    for (u32 i = 0; i < 30; ++i) {
+        world.step(*jobs);
+    }
+    world.destroy_body(loaded);
+    world.destroy_body(load);
+    const BodyId first = test::add_body(world, box, BodyType::dynamic, {0.0, 10.0, 0.0});
+    const BodyId second = test::add_body(world, box, BodyType::dynamic, {5.0, 10.0, 0.0});
+    world.step(*jobs);
+    for (const BodyId id : {first, second}) {
+        const BodyState state = world.state(id);
+        REQUIRE_LE(std::abs(state.velocity.y + 9.81f / 60.0f), 1e-3f);
+        REQUIRE_LE(length(Vec3{state.velocity.x, 0.0f, state.velocity.z}) + length(state.angular_velocity), 1e-6f);
     }
 }

@@ -315,6 +315,7 @@ void World::init(const WorldDesc& desc) {
     solver_bodies_[0] = {};
     solver_bodies_[0].delta_rotation.w = 1.0f;
     inertias_ = require_array<BodyInertia>(memory_, solver_bodies);
+    unpushed_ = require_array<UnpushedMotion>(memory_, solver_bodies);
     inertias_[0] = {};
     gyroscopic_inertias_ = require_array<WorldInertia>(memory_, solver_bodies / 8);
     gyroscopic_lanes_ = require_array<u8>(memory_, solver_bodies / 8);
@@ -360,12 +361,12 @@ void World::init(const WorldDesc& desc) {
     const usize joint_batch_bytes = joints_.group_capacity() * sizeof(JointBatch<f32x8>);
     joint_batches_ = memory_.alloc(joint_batch_bytes, alignof(JointBatch<f32x8>));
     check_memory(joint_batches_ != nullptr, MemoryTag::physics, joint_batch_bytes);
-    // In a substep there are two body stages and at most three rounds of colors. Outside it three at the start, two
+    // In a substep there are two body stages and at most two rounds of colors. Outside it three at the start, two
     // tree builds at the end, the suspended ones, pairs, contacts, two wake-ups, preparation, bounce, finishing, events
     // and putting to sleep.
     constexpr u32 solver_colors = ContactSet::color_count + JointSet::color_count;
-    runner_.init(memory_, 44 +5 * BoxTree::max_build_stages + KeySort::max_stages + 2 * solver_colors +
-                              desc.substeps * (2 + 3 * solver_colors));
+    runner_.init(memory_, 44 + 5 * BoxTree::max_build_stages + KeySort::max_stages + 2 * solver_colors +
+                              desc.substeps * (2 + 2 * solver_colors));
 
     moved_.init(memory_, desc.max_shapes);
     searched_.init(memory_, desc.max_shapes);
@@ -808,6 +809,7 @@ void World::step(JobSystem& jobs) {
                substep_dt_,
                solver_bodies_,
                inertias_,
+               unpushed_,
                gyroscopic_inertias_,
                gyroscopic_lanes_};
     // A contact under load F stays sunk by F / (m w^2) whatever the number of substeps; m is the pair's effective mass

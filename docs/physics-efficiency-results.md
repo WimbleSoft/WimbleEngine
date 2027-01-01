@@ -63,3 +63,14 @@ With 7 and 14 threads everything was in one group before too, so nothing was exp
 ## 6. Stiffer joints: kept
 
 Joint stiffness went from 60 to 100 Hz at four substeps (`joint_hertz_ratio`). Largest joint gap of S3 in the five starts: 29.2, 22.3, 24.5, 20.6, 19.2 mm before, 17.6, 14.7, 17.0, 17.8, 18.0 mm after. The goal was 24 mm. It is only a constant, the work per step is the same. Extra joint passes were tried and were not better: one more relax pass in the last substep gave up to 32 mm, one in every substep 27 mm.
+
+## 7. Warm start per body: kept
+
+What the constraints changed in a body's velocity during a substep is the effect of all their impulses together. The next substep adds that once per body, and the pass over all contacts and joints at its start is gone, with its synchronizations. Changes the results. Against step 6, 14 threads, four turns:
+
+| Scene | Before | After | Change | Five starts |
+|---|---|---|---|---|
+| S1 | 0.112 ms | 0.097 ms | -13.4% | 5/5, overlap 0.9 mm, drift 2.2 mm |
+| S2 | 0.762 ms | 0.740 ms | -2.8% | 0/5, overlap 53 to 75 mm |
+| S3 | 0.186 ms | 0.163 ms | -12.2% | 5/5, gap at most 23.8 mm |
+| S4 | 0.294 ms | 0.271 ms | -7.7% | 5/5 |

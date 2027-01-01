@@ -23,6 +23,7 @@ struct SolverBodies {
     f32 dt; // substep
     SolverBody* solver_bodies;
     BodyInertia* inertias;
+    UnpushedMotion* unpushed; // the velocities of the substep before the constraints
     WorldInertia* gyroscopic_inertias; // per block, written only if gyroscopic_lanes is not 0
     u8* gyroscopic_lanes; // a bit set per block
 };
@@ -30,7 +31,7 @@ struct SolverBodies {
 template <class W>
 void begin_bodies(const SolverBodies& bodies, u32 begin, u32 end);
 template <class W>
-void integrate_velocities(const SolverBodies& bodies, u32 begin, u32 end);
+void integrate_velocities(const SolverBodies& bodies, u32 begin, u32 end, bool first_substep);
 template <class W>
 void integrate_positions(const SolverBodies& bodies, u32 begin, u32 end);
 

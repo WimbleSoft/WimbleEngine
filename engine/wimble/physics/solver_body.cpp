@@ -142,14 +142,31 @@ WIMBLE_FLATTEN void begin_bodies(const SolverBodies& bodies, u32 begin, u32 end)
     }
 }
 
+// This is also the warm start of every substep but the first. What the constraints changed in the velocity of the body
+// during the last substep is the effect of all their impulses together, so it is added once here instead of once per
+// contact and joint.
 template <class W>
-WIMBLE_FLATTEN void integrate_velocities(const SolverBodies& bodies, u32 begin, u32 end) {
+WIMBLE_FLATTEN void integrate_velocities(const SolverBodies& bodies, u32 begin, u32 end, bool first_substep) {
     const W dt = splat<W>(bodies.dt);
     for (u32 group = begin; group < end; ++group) {
         SolverBody* const targets = bodies.solver_bodies + 1 + group * 8;
         const auto address = [&](u32 lane) { return as_floats(targets[lane]); };
         W rows[8];
         load_rows(rows, address);
+        UnpushedMotion* const unpushed = bodies.unpushed + 1 + group * 8;
+        const auto unpushed_address = [&](u32 lane) { return unpushed[lane].value; };
+        W pushed[6];
+        if (first_substep) {
+            for (W& part : pushed) {
+                part = splat<W>(0.0f);
+            }
+        } else {
+            W before[8];
+            load_rows(before, unpushed_address);
+            for (u32 i = 0; i < 6; ++i) {
+                pushed[i] = rows[i] - before[i];
+            }
+        }
         Vec3W<W> velocity{rows[0], fnma(rows[6], dt, rows[1]), rows[2]};
         Vec3W<W> angular_velocity{rows[3], rows[4], rows[5]};
         if (bodies.gyroscopic_lanes[group] != 0) {
@@ -162,7 +179,12 @@ WIMBLE_FLATTEN void integrate_velocities(const SolverBodies& bodies, u32 begin, 
         limit_length(angular_velocity, max_substep_angle / bodies.dt);
         W result[8] = {velocity.x,         velocity.y,         velocity.z, angular_velocity.x,
                        angular_velocity.y, angular_velocity.z, rows[6],    rows[7]};
-        store_rows(result, address);
+        W start[8];
+        for (u32 i = 0; i < 8; ++i) {
+            start[i] = i < 6 ? result[i] + pushed[i] : result[i];
+        }
+        store_rows(result, unpushed_address); // transposes
+        store_rows(start, address);
     }
 }
 
@@ -211,8 +233,8 @@ WIMBLE_FLATTEN void integrate_positions(const SolverBodies& bodies, u32 begin, u
 
 template void begin_bodies<f32x8>(const SolverBodies&, u32, u32);
 template void begin_bodies<f32x8_ref>(const SolverBodies&, u32, u32);
-template void integrate_velocities<f32x8>(const SolverBodies&, u32, u32);
-template void integrate_velocities<f32x8_ref>(const SolverBodies&, u32, u32);
+template void integrate_velocities<f32x8>(const SolverBodies&, u32, u32, bool);
+template void integrate_velocities<f32x8_ref>(const SolverBodies&, u32, u32, bool);
 template void integrate_positions<f32x8>(const SolverBodies&, u32, u32);
 template void integrate_positions<f32x8_ref>(const SolverBodies&, u32, u32);
 

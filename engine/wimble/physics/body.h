@@ -30,6 +30,11 @@ struct alignas(64) SolverBody {
 };
 static_assert(sizeof(SolverBody) == 64);
 
+// The first half of a SolverBody.
+struct alignas(simd_alignment) UnpushedMotion {
+    f32 value[8];
+};
+
 // At the same number as the solver body. All 0 if it does not move.
 struct alignas(simd_alignment) BodyInertia {
     f32 inverse_mass;
