@@ -692,12 +692,13 @@ int32 RunPhysics()
 	int32 Threads = 0;
 	FParse::Value(FCommandLine::Get(), TEXT("-threads="), Threads);
 	// The game thread, two foreground workers and at least one background worker.
-	if (Threads < 4 || Threads > 8)
+	if (Threads < 4 || Threads > 16)
 	{
 		return 2;
 	}
 	// The first cores of the first L3 group: the core count does not exceed the thread count, wimble is run the same way.
-	PlaceThreads(Threads, 0x5555ull & ((1ull << (2 * Threads)) - 1));
+	// With more than 8 threads both threads of each core.
+	PlaceThreads(Threads, Threads > 8 ? (1ull << Threads) - 1 : 0x5555ull & ((1ull << (2 * Threads)) - 1));
 	return RunPhysicsBench(Threads);
 }
 

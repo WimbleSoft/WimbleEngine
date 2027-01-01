@@ -1,6 +1,78 @@
 # Physics: Wimble compared with Chaos, PhysX and Box3D
 
-## PhysX and Box3D, 1 January 2027
+## All four, five starts, 1 January 2027
+
+Engine code `2a8e41e`. Ryzen 9 9950X3D, the 7 physical cores of the first core group; with 14 threads both threads of each. Unreal 5.9 Shipping build, PhysX 5 at `f87feb8a` (processor only), Box3D at `804557e`. The same scene files and the same judge. Every setting runs from five starts that differ by at most 0.1 mm: the time is the median, and a setting passes only if all five starts are inside the limits.
+
+### Back to back, ms per step
+
+| Scene | Threads | Wimble | PhysX | Box3D | Chaos |
+|---|---|---|---|---|---|
+| S1, pyramids | 7 | **0.084**, passed | 0.467, passed | 0.197, passed | 1.69, passed |
+| | 14 | **0.069**, passed | 0.399, passed | 0.218, passed | 1.34, passed |
+| S2, drum | 7 | **0.83**, 0/5 | 2.40, 1/5 | 1.42, 0/5 | 7.21, 0/5 |
+| | 14 | **0.59**, 0/5 | 1.99, 1/5 | 1.41, 0/5 | 5.99, 0/5 |
+| S3, ragdolls | 7 | **0.183**, passed | 1.63, passed | 0.51, 0/5 | 3.83, 0/5 |
+| | 14 | **0.158**, passed | 1.52, passed | 0.53, 0/5 | 3.66, 0/5 |
+| S4, rubble | 7 | **0.298**, passed | 0.970, passed | 0.60, 0/5 | 5.45, 0/5 |
+| | 14 | **0.241**, passed | 0.832, passed | 0.69, 0/5 | 4.73, 0/5 |
+
+Times faster than the rivals that pass, 7 / 14 threads:
+
+| Scene | PhysX | Box3D | Chaos |
+|---|---|---|---|
+| S1 | 5.6 / 5.8 | 2.3 / 3.2 | 20 / 19 |
+| S3 | 8.9 / 9.6 | - | - |
+| S4 | 3.3 / 3.5 | - | - |
+
+No ratio is given for S2: no engine passes it.
+
+### At 60 steps per second, as in a game
+
+One start, mean ms of a step:
+
+| Scene | Threads | Wimble | PhysX | Box3D | Chaos |
+|---|---|---|---|---|---|
+| S1 | 7 / 14 | **0.176 / 0.184** | 0.863 / 0.764 | 0.305 / 0.328 | 2.10 / 1.73 |
+| S2 | 7 / 14 | **1.12 / 0.87** | 3.16 / 2.60 | 1.74 / 1.55 | 7.36 / 6.51 |
+| S3 | 7 / 14 | **0.347 / 0.338** | 2.13 / 2.20 | 0.76 / 0.75 | 4.44 / 4.18 |
+| S4 | 7 / 14 | **0.513 / 0.447** | 1.40 / 1.30 | 0.84 / 0.84 | 6.01 / 5.10 |
+
+### Quality, the worst of five starts
+
+| | Limit | Wimble | PhysX | Box3D | Chaos |
+|---|---|---|---|---|---|
+| S1 drift | 10 mm | 8.1 | 2.9 | 7.6 | 9.7 |
+| S2 overlap, 99% / largest | 10 / 30 mm | 9.2 / **86** | 4.0 / **43** | **31 / 203** | **23 / 265** |
+| S3 overlap | 10 / 30 mm | 5.8 / 13 | 0.7 / 3.5 | **14 / 55** | 6.6 / **241** |
+| S3 joint gap, 99% / largest | 5 / 30 mm | 1.8 / 17 | 2.8 / 28 | **5.9** / 29.5 | 2.8 / 29 |
+| S4 overlap | 10 / 30 mm | 5.0 / 19.5 | 3.1 / 25 | **16 / 146** | **19.5 / 211** |
+
+- **The drum is where we fail, and there PhysX is closer to the limit than we are.** What was tried: section 14 of [physics-efficiency-results.md](physics-efficiency-results.md).
+- S1 is measured with 2 substeps for us and for Box3D, the fastest setting of each that passes. With 4 ours takes 0.119 / 0.099 ms and drifts 2.2 mm.
+- PhysX passed one start of S1, two of S3 and four of S4 with the settings of the earlier comparison. It got safer ones here (S1, S3 and S4 with 6 iterations) and is a little slower for it. In S2 it has its earlier setting.
+- Box3D was also given 8 substeps and two steps per frame in S2, S3 and S4. It did not pass any start.
+- Chaos 5.9 has speed switches that are off by default. Thirteen trials of them, one by one, 14 threads: the synchronous solver waves (`FusedWaves`) gave the most, up to 8%, the others mostly less than 5%. Together they gave 4% to 23%, and they are on in these tables. One switch, `MidPhaseIndexThreshold`, is not in this build of the engine. Iterations were not searched again with the switches on.
+- At 60 steps per second every engine is slower, because its workers have gone to sleep. See section 15 of the results.
+
+### What it does not show
+
+- We chose the scenes and the limits, and we wrote the referee. It uses no engine's code, it only looks at positions.
+- A single computer. Not measured on a console or on ARM.
+- S2 and, for Box3D and Chaos, S3 and S4 are not comparisons at equal stability.
+- The rivals do jobs that are not here, such as cloth, fracture and vehicles. PhysX's version for the graphics card was not measured.
+
+### Settings and measuring again
+
+`bench\rivals\build.ps1`, `bench\unreal\run_physics.ps1` once for the Unreal package, then `python bench\rivals\sweep.py <engine> "<settings>" --threads 14 --starts 5`.
+
+- PhysX: S1 `--solver tgs --iterations 6 --velocity 0`, S2 `--solver tgs --iterations 4 --steps 2`, S3 `--solver tgs --iterations 6 --ccd 2 --push-speed 3 --steps 2`, S4 `--solver tgs --iterations 6`; back to back also `--wait spin`.
+- Box3D and Wimble: S1 `--substeps 2`, the others `--substeps 4`.
+- Chaos: S1 `-iterations=12 -partition=2`, S3 `-iterations=16 -partition=2 -ccd=2`, both with `FusedWaves` and `CollisionScratchUninitialized`; S2 `-iterations=12 -partition=1`, S4 `-iterations=8 -partition=1 -macd`, both with all of the tried ones except `MotionCull`.
+
+# Earlier measurements
+
+## PhysX and Box3D, one start, 1 January 2027
 
 Engine code `3d34d2a`. The 7 physical cores of the first core group of a Ryzen 9 9950X3D. PhysX 5 at `f87feb8a`, processor only, built with AVX2. Box3D at `804557e`, which picks AVX2 itself. The same scene files and the same judge as below. Mean ms of a step; "failed" means outside the judge's limits.
 
@@ -70,7 +142,7 @@ When the steps run back to back, in the same order (best setting): 8.2 / 7.0 / 1
 
 - We chose the scenes and the limits, and we wrote the referee. The referee uses neither engine's code, it only looks at positions.
 - A single computer. Not measured on a console or on ARM.
-- Unreal 5.9 has about 15 speed switches for Chaos that are off by default. They were not tried, so the ratios can become smaller.
+- The speed switches of Unreal 5.9 were off. They are on in the newer table at the top.
 - Chaos also does many jobs that are not here, such as cloth, fracture and vehicles.
 - Some Chaos runs do not end identically (S2). The maximum penetration therefore varies from run to run.
 

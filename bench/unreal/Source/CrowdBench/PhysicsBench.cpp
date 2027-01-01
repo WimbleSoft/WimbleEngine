@@ -47,6 +47,7 @@ struct FPhysicsOptions
 	int32 Velocity = 2;
 	int32 Projection = 1;
 	int32 Partition = 0;
+	FString Switches; // console variables, name=value joined with +
 	int32 Rounds = 5;
 	int32 Pace = 0;
 	float FrictionSpeed = 0.01f; // rad/s, joint friction reaches its largest torque at this speed. 0: no friction
@@ -668,6 +669,23 @@ bool SetVariable(const TCHAR* Name, int32 Value)
 	return Variable->GetInt() == Value;
 }
 
+// False if one is unknown: an engine without it would be measured as if it were on.
+bool SetSwitches(const FString& List)
+{
+	TArray<FString> Parts;
+	List.ParseIntoArray(Parts, TEXT("+"));
+	for (const FString& Part : Parts)
+	{
+		FString Name;
+		FString Value;
+		if (!Part.Split(TEXT("="), &Name, &Value) || !Value.IsNumeric() || !SetVariable(*Name, FCString::Atoi(*Value)))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
 TArray<uint64> MedianSteps(const TArray<FRound>& Rounds, TArray<uint64> FRound::*Times)
 {
 	TArray<uint64> Medians;
@@ -726,7 +744,7 @@ const TCHAR* Measure(const FPhysicsOptions& Options, int32 Threads, FString& Rep
 {
 	// Before the solver is created.
 	if (!SetVariable(TEXT("p.Chaos.Solver.Sleep.Enabled"), 0) ||
-		!SetVariable(TEXT("p.Chaos.Solver.PartitionManager.Partitioning"), Options.Partition))
+		!SetVariable(TEXT("p.Chaos.Solver.PartitionManager.Partitioning"), Options.Partition) || !SetSwitches(Options.Switches))
 	{
 		return TEXT("console variable cannot be set");
 	}
@@ -798,6 +816,7 @@ int32 RunPhysicsBench(int32 Threads)
 	FParse::Value(Line, TEXT("-projection="), Options.Projection);
 	FParse::Value(Line, TEXT("-partition="), Options.Partition);
 	FParse::Value(Line, TEXT("-rounds="), Options.Rounds);
+	FParse::Value(Line, TEXT("-switches="), Options.Switches);
 	FParse::Value(Line, TEXT("-pace="), Options.Pace);
 	FParse::Value(Line, TEXT("-friction_speed="), Options.FrictionSpeed);
 	FParse::Value(Line, TEXT("-ccd="), Options.Ccd);

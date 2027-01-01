@@ -3,7 +3,10 @@
   python bench/rivals/sweep.py physx "--solver tgs --iterations 8; --solver pgs --iterations 8" --scenes S1,S4
   python bench/rivals/sweep.py wimble "--substeps 4" --threads 14
 
-The engines: wimble (build/release), physx and box3d (build/rivals), or the path of a wimble_bench. The scene files come
+  python bench/rivals/sweep.py chaos "-iterations=12 -partition=1 -switches=p.Chaos.Solver.FastBodyBinding=1"
+
+The engines: wimble (build/release), physx and box3d (build/rivals), chaos (the package of bench/unreal/run_physics.ps1)
+or the path of a wimble_bench. The scene files come
 from bench/unreal/run_physics.ps1 or "wimble_bench --physics-scenes build/unreal/physics". One process runs at a time,
 because the times are what is measured.
 """
@@ -20,7 +23,9 @@ RUNS = os.path.join(ROOT, "build", "rivals", "runs")
 JUDGE = os.path.join(ROOT, "build", "release", "wimble_physics_judge.exe")
 ENGINES = {"wimble": os.path.join(ROOT, "build", "release", "wimble_bench.exe"),
            "physx": os.path.join(ROOT, "build", "rivals", "physx_bench.exe"),
-           "box3d": os.path.join(ROOT, "build", "rivals", "box3d_bench.exe")}
+           "box3d": os.path.join(ROOT, "build", "rivals", "box3d_bench.exe"),
+           "chaos": os.path.join(ROOT, "build", "unreal", "package", "Windows", "CrowdBench", "Binaries", "Win64",
+                                 "CrowdBench-Win64-Shipping.exe")}
 # The first 7 or 8 physical cores of the first L3 group, as in run_physics.ps1; with 14 and 16 both threads of each.
 MASKS = {32: 0xFFFFFFFF, 1: 0x1, 7: 0x1555, 8: 0x5555, 14: 0x3FFF, 16: 0xFFFF}
 # PhysX keeps the calling thread besides its workers, mostly asleep. It gets the cores' second threads, so that it does
@@ -47,13 +52,19 @@ def run(engine, settings, scene, threads, rounds=3, paced=False):
     record = os.path.join(RUNS, "last.record")
     result = os.path.join(RUNS, "last.json")
     args = [exe, "--scene", scene_file, "--out", record, "--threads", str(threads), *settings.split()]
-    if engine in ("physx", "box3d"):
+    if engine == "chaos":
+        args = [exe, "-bench=physics", f"-scene={scene_file}", f"-out={record}", f"-threads={threads}",
+                "-velocity=2", "-projection=1", f"-rounds={rounds}", f"-pace={60 if paced else 0}", "-nullrhi",
+                "-nosound", "-unattended", "-nosplash", *settings.split()]
+    elif engine in ("physx", "box3d"):
         args += ["--rounds", str(rounds)]
     else:
         args.insert(1, "--physics-run") # it always makes 5 rounds
-    if paced:
+    if paced and engine != "chaos":
         args += ["--pace", "60"]
-    set_mask((PHYSX_MASKS if engine == "physx" else MASKS)[threads])
+    # Unreal places its threads itself, on the same cores.
+    masks = PHYSX_MASKS if engine == "physx" else MASKS
+    set_mask(masks[32 if engine == "chaos" else threads])
     try:
         done = subprocess.run(args, capture_output=True, text=True, timeout=600)
     finally:

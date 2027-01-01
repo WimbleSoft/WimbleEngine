@@ -140,3 +140,29 @@ Largest overlap of each start, mm:
 - Limiting it to faster turning pairs made it cheaper (S2 +2% to +18%), but then the overlaps came back.
 
 What is left comes from hits inside the step: a neighbor turns the stone after its points were chosen.
+
+## 15. Waking the workers at 60 steps per second: the cause is known, no gain found
+
+Between steps the workers sleep. S1 with 4 substeps, 7 threads: 0.116 ms back to back, 0.238 ms at 60 steps per second, and 0.139 ms at 60 steps per second if the workers never sleep. S3 and S4 look the same with 7 threads: about four fifths of the extra time comes from sleeping.
+
+Most workers arrive 20-40 us after the start of the step, the last two after 100-200 us. Waking them in two levels instead of a chain of halves (2, 3 or 4 wakes by each) did not bring the last two earlier, and the times were within the noise, so nothing was changed.
+
+Keeping the workers awake all the time would cost seven cores. In a game the same workers have other work before the physics step, so they may be awake already; that is a guess until part 2 measures a whole frame.
+
+## 16. The goals
+
+14 threads, back to back, five starts:
+
+| | Goal | Now |
+|---|---|---|
+| S1 | 0.12 ms | 0.099 ms with 4 substeps, 0.069 with 2: met |
+| S2 | 0.90 ms and passes | 0.59 ms, fails: **not met** |
+| S3 | 0.18 ms | 0.158 ms: met |
+| S4 | 0.28 ms | 0.241 ms: met |
+| Faster than the fastest rival that passes | 1.5 times | 3.2 (S1, Box3D), 9.6 (S3, PhysX), 3.5 (S4, PhysX): met |
+| Slower than a passing rival at 60 steps per second | in no scene | in none: met |
+| 4 cores instead of 7 | at most 1.75 times slower | 1.33 to 1.47: met |
+| The whole computer against one core group | never slower | 3% to 9% faster: met |
+| A crowd of 100,000 on the other core group | at most 10% slower | S1 +16%, S2 +9%, S3 +10%, S4 +12%: **not met** |
+
+The crowd row is the median of five turns. Two copies of the crowd program ran almost without a pause on the other group, which is more load than the goal asks for.
