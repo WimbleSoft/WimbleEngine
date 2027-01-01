@@ -59,3 +59,7 @@ The job system knows the L3 groups, can give a job to the workers of one group o
 | S4 | -3.5% | +0.3% | 0.610 ms | 0.271 ms |
 
 With 7 and 14 threads everything was in one group before too, so nothing was expected there. S1 with 14 threads is over the 1% of the keep rule (0.003 ms, four turns). The step is kept for what it does with all threads, which is how the engine runs: 1.5 to 3.9 times faster, on half of the cores.
+
+## 6. Stiffer joints: kept
+
+Joint stiffness went from 60 to 100 Hz at four substeps (`joint_hertz_ratio`). Largest joint gap of S3 in the five starts: 29.2, 22.3, 24.5, 20.6, 19.2 mm before, 17.6, 14.7, 17.0, 17.8, 18.0 mm after. The goal was 24 mm. It is only a constant, the work per step is the same. Extra joint passes were tried and were not better: one more relax pass in the last substep gave up to 32 mm, one in every substep 27 mm.

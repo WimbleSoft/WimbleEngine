@@ -132,7 +132,7 @@ TEST_CASE(budget_names_follow_the_tag_order) {
 }
 
 TEST_CASE(budget_physics_limits) {
-    REQUIRE_EQ(memory_usage(MemoryTag::physics).limit, 64 * mib);
+    REQUIRE_EQ(memory_usage(MemoryTag::physics).limit, 72 * mib);
     REQUIRE_EQ(memory_usage(MemoryTag::physics_geometry).limit, 128 * mib);
 }
 

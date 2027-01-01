@@ -16,11 +16,14 @@ inline constexpr f32 contact_damping = 10.0f;
 inline constexpr f32 deep_contact = 0.005f; // m
 inline constexpr f32 deep_hertz_ratio = 0.25f; // times the substep rate
 inline constexpr f32 max_deep_stiffening = 2.0f; // times that of the contact
-inline constexpr f32 joint_hertz_ratio = 0.25f;
+// At a quarter of the substep rate the ragdolls' joints open to 29 mm in one of five starts, here to 18. Between 80 and
+// 120 Hz at 240 Hz substeps none opens more than 23 mm.
+inline constexpr f32 joint_hertz_ratio = 1.0f / 2.4f;
 inline constexpr f32 joint_damping = 2.0f;
-// The contact and joint frequencies that come out of the ratios are kept in this range.
+// The frequencies that come out of the ratios are kept in this range.
 inline constexpr f32 min_hertz = 30.0f;
-inline constexpr f32 max_hertz = 60.0f;
+inline constexpr f32 max_contact_hertz = 60.0f;
+inline constexpr f32 max_joint_hertz = 120.0f;
 
 // --- Predicting the moment of touching ---
 
