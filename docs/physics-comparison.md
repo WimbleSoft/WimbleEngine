@@ -1,31 +1,31 @@
 # Physics: Wimble compared with Chaos, PhysX and Box3D
 
-## All four, five starts, 1 January 2027
+## All four, five starts, 1-2 January 2027
 
-Engine code `2a8e41e`. Ryzen 9 9950X3D, the 7 physical cores of the first core group; with 14 threads both threads of each. Unreal 5.9 Shipping build, PhysX 5 at `f87feb8a` (processor only), Box3D at `804557e`. The same scene files and the same judge. Every setting runs from five starts that differ by at most 0.1 mm: the time is the median, and a setting passes only if all five starts are inside the limits.
+Engine code `7fe08bb`; the rivals were measured a few hours earlier and have not changed. Ryzen 9 9950X3D, the 7 physical cores of the first core group; with 14 threads both threads of each. Unreal 5.9 Shipping build, PhysX 5 at `f87feb8a` (processor only), Box3D at `804557e`. The same scene files and the same judge. Every setting runs from five starts that differ by at most 0.1 mm: the time is the median, and a setting passes only if all five starts are inside the limits.
 
 ### Back to back, ms per step
 
 | Scene | Threads | Wimble | PhysX | Box3D | Chaos |
 |---|---|---|---|---|---|
-| S1, pyramids | 7 | **0.084**, passed | 0.467, passed | 0.197, passed | 1.69, passed |
-| | 14 | **0.069**, passed | 0.399, passed | 0.218, passed | 1.34, passed |
-| S2, drum | 7 | **0.83**, 0/5 | 2.40, 1/5 | 1.42, 0/5 | 7.21, 0/5 |
-| | 14 | **0.59**, 0/5 | 1.99, 1/5 | 1.41, 0/5 | 5.99, 0/5 |
-| S3, ragdolls | 7 | **0.183**, passed | 1.63, passed | 0.51, 0/5 | 3.83, 0/5 |
-| | 14 | **0.158**, passed | 1.52, passed | 0.53, 0/5 | 3.66, 0/5 |
-| S4, rubble | 7 | **0.298**, passed | 0.970, passed | 0.60, 0/5 | 5.45, 0/5 |
-| | 14 | **0.241**, passed | 0.832, passed | 0.69, 0/5 | 4.73, 0/5 |
+| S1, pyramids | 7 | **0.077**, passed | 0.467, passed | 0.197, passed | 1.69, passed |
+| | 14 | **0.068**, passed | 0.399, passed | 0.218, passed | 1.34, passed |
+| S2, drum | 7 | **0.82**, passed | 2.40, 1/5 | 1.42, 0/5 | 7.21, 0/5 |
+| | 14 | **0.60**, passed | 1.99, 1/5 | 1.41, 0/5 | 5.99, 0/5 |
+| S3, ragdolls | 7 | **0.195**, passed | 1.63, passed | 0.51, 0/5 | 3.83, 0/5 |
+| | 14 | **0.166**, passed | 1.52, passed | 0.53, 0/5 | 3.66, 0/5 |
+| S4, rubble | 7 | **0.327**, passed | 0.970, passed | 0.60, 0/5 | 5.45, 0/5 |
+| | 14 | **0.257**, passed | 0.832, passed | 0.69, 0/5 | 4.73, 0/5 |
 
 Times faster than the rivals that pass, 7 / 14 threads:
 
 | Scene | PhysX | Box3D | Chaos |
 |---|---|---|---|
-| S1 | 5.6 / 5.8 | 2.3 / 3.2 | 20 / 19 |
-| S3 | 8.9 / 9.6 | - | - |
-| S4 | 3.3 / 3.5 | - | - |
+| S1 | 6.1 / 5.9 | 2.6 / 3.2 | 22 / 20 |
+| S3 | 8.4 / 9.2 | - | - |
+| S4 | 3.0 / 3.2 | - | - |
 
-No ratio is given for S2: no engine passes it.
+No ratio is given for S2: no rival passes it. PhysX comes closest, it passes one start of five and takes 2.9 / 3.3 times as long.
 
 ### At 60 steps per second, as in a game
 
@@ -33,23 +33,25 @@ One start, mean ms of a step:
 
 | Scene | Threads | Wimble | PhysX | Box3D | Chaos |
 |---|---|---|---|---|---|
-| S1 | 7 / 14 | **0.176 / 0.184** | 0.863 / 0.764 | 0.305 / 0.328 | 2.10 / 1.73 |
-| S2 | 7 / 14 | **1.12 / 0.87** | 3.16 / 2.60 | 1.74 / 1.55 | 7.36 / 6.51 |
-| S3 | 7 / 14 | **0.347 / 0.338** | 2.13 / 2.20 | 0.76 / 0.75 | 4.44 / 4.18 |
-| S4 | 7 / 14 | **0.513 / 0.447** | 1.40 / 1.30 | 0.84 / 0.84 | 6.01 / 5.10 |
+| S1 | 7 / 14 | **0.176 / 0.174** | 0.863 / 0.764 | 0.305 / 0.328 | 2.10 / 1.73 |
+| S2 | 7 / 14 | **1.16 / 1.00** | 3.16 / 2.60 | 1.74 / 1.55 | 7.36 / 6.51 |
+| S3 | 7 / 14 | **0.361 / 0.362** | 2.13 / 2.20 | 0.76 / 0.75 | 4.44 / 4.18 |
+| S4 | 7 / 14 | **0.508 / 0.493** | 1.40 / 1.30 | 0.84 / 0.84 | 6.01 / 5.10 |
+
+Our S2 with 14 threads took 0.87 ms in the afternoon, when the rivals were measured. Four turns in the night gave 0.96 ms for that same version and 0.98 for the new one, so most of the difference is the state of the computer.
 
 ### Quality, the worst of five starts
 
 | | Limit | Wimble | PhysX | Box3D | Chaos |
 |---|---|---|---|---|---|
 | S1 drift | 10 mm | 8.1 | 2.9 | 7.6 | 9.7 |
-| S2 overlap, 99% / largest | 10 / 30 mm | 9.2 / **86** | 4.0 / **43** | **31 / 203** | **23 / 265** |
-| S3 overlap | 10 / 30 mm | 5.8 / 13 | 0.7 / 3.5 | **14 / 55** | 6.6 / **241** |
-| S3 joint gap, 99% / largest | 5 / 30 mm | 1.8 / 17 | 2.8 / 28 | **5.9** / 29.5 | 2.8 / 29 |
-| S4 overlap | 10 / 30 mm | 5.0 / 19.5 | 3.1 / 25 | **16 / 146** | **19.5 / 211** |
+| S2 overlap, 99% / largest | 10 / 30 mm | 9.0 / 20 | 4.0 / **43** | **31 / 203** | **23 / 265** |
+| S3 overlap | 10 / 30 mm | 6.2 / 15 | 0.7 / 3.5 | **14 / 55** | 6.6 / **241** |
+| S3 joint gap, 99% / largest | 5 / 30 mm | 1.6 / 19 | 2.8 / 28 | **5.9** / 29.5 | 2.8 / 29 |
+| S4 overlap | 10 / 30 mm | 5.3 / 22 | 3.1 / 25 | **16 / 146** | **19.5 / 211** |
 
-- **The drum is where we fail, and there PhysX is closer to the limit than we are.** What was tried: section 14 of [physics-efficiency-results.md](physics-efficiency-results.md).
-- S1 is measured with 2 substeps for us and for Box3D, the fastest setting of each that passes. With 4 ours takes 0.119 / 0.099 ms and drifts 2.2 mm.
+- **The drum passes since 2 January**, with every one of 20 starts. Before, ours reached 86 mm here and PhysX was closer to the limit than we were. What was wrong and what it cost: section 14 of [physics-efficiency-results.md](physics-efficiency-results.md).
+- S1 is measured with 2 substeps for us and for Box3D, the fastest setting of each that passes. With 4 ours takes 0.107 / 0.095 ms and drifts 2.2 mm.
 - PhysX passed one start of S1, two of S3 and four of S4 with the settings of the earlier comparison. It got safer ones here (S1, S3 and S4 with 6 iterations) and is a little slower for it. In S2 it has its earlier setting.
 - Box3D was also given 8 substeps and two steps per frame in S2, S3 and S4. It did not pass any start.
 - Chaos 5.9 has speed switches that are off by default. Thirteen trials of them, one by one, 14 threads: the synchronous solver waves (`FusedWaves`) gave the most, up to 8%, the others mostly less than 5%. Together they gave 4% to 23%, and they are on in these tables. One switch, `MidPhaseIndexThreshold`, is not in this build of the engine. Iterations were not searched again with the switches on.
@@ -59,7 +61,7 @@ One start, mean ms of a step:
 
 - We chose the scenes and the limits, and we wrote the referee. It uses no engine's code, it only looks at positions.
 - A single computer. Not measured on a console or on ARM.
-- S2 and, for Box3D and Chaos, S3 and S4 are not comparisons at equal stability.
+- S2 and, for Box3D and Chaos, S3 and S4 are not comparisons at equal stability: the rivals do not pass there.
 - The rivals do jobs that are not here, such as cloth, fracture and vehicles. PhysX's version for the graphics card was not measured.
 
 ### Settings and measuring again

@@ -90,7 +90,7 @@ Hardware information and sources are in the "Reference numbers" section. The PS6
 | 5 | PlayStation and Xbox | Depends on approval by Sony and Microsoft | No estimate |
 
 - The first comparison with Lumen is 3-6 weeks after the start.
-- **Physics, the first piece of stage 3 (28-31 December):** Part 1 is done and on `main`. Since 1 January it is 3.2 to 9.6 times faster than the fastest rival that passes the same scene (14 threads; PhysX, Box3D, Chaos 5.9), the penetration limit in the drum is still open: `docs/physics-comparison.md`. What was tried and which goals are open: `docs/physics-efficiency-results.md`. Part 2 (vehicle, NPC walking, water) is waiting for approval.
+- **Physics, the first piece of stage 3 (28-31 December):** Part 1 is done and on `main`. Since 2 January it passes all four scenes, the drum too, and is 3.2 to 9.2 times faster than the fastest rival that passes the same scene (14 threads; PhysX, Box3D, Chaos 5.9; no rival passes the drum): `docs/physics-comparison.md`. What was tried and which goals are open: `docs/physics-efficiency-results.md`. Part 2 (vehicle, NPC walking, water) is waiting for approval.
 - The times assume 4-5 evenings a week and 3 test rounds per evening.
 - Stage 3 and later are estimates. When a stage is done, update the table with the actual time and token use.
 - In stage 1 having the code written cost 1.3 times the upper limit of the estimate. Planning, review and verification came to about 11 times that at API prices and were taken from the plan limit. In stage 2, with a different division of work, it stayed below the estimate. The figures of the next stages are calculated when each stage starts.

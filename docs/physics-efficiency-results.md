@@ -62,9 +62,11 @@ With 7 and 14 threads everything was in one group before too, so nothing was exp
 
 ## 6. Stiffer joints: kept
 
-Joint stiffness went from 60 to 100 Hz at four substeps (`joint_hertz_ratio`). Largest joint gap of S3 in the five starts: 29.2, 22.3, 24.5, 20.6, 19.2 mm before, 17.6, 14.7, 17.0, 17.8, 18.0 mm after. The goal was 24 mm. It is only a constant, the work per step is the same. Extra joint passes were tried and were not better: one more relax pass in the last substep gave up to 32 mm, one in every substep 27 mm.
+Joint stiffness went from 60 to 100 Hz at four substeps (`joint_hertz_ratio`). Largest joint gap of S3 in the five starts: 29.2, 22.3, 24.5, 20.6, 19.2 mm before, 17.6, 14.7, 17.0, 17.8, 18.0 mm after. The goal was 24 mm. It is only a constant, the work per step is the same. Section 14 changed it again, to 120 Hz. Extra joint passes were tried and were not better: one more relax pass in the last substep gave up to 32 mm, one in every substep 27 mm.
 
-## 7. Warm start per body: kept
+## 7. Warm start per body: kept, with a correction
+
+Its fault in the joints and the correction are in section 14.
 
 What the constraints changed in a body's velocity during a substep is the effect of all their impulses together. The next substep adds that once per body, and the pass over all contacts and joints at its start is gone, with its synchronizations. Changes the results. Against step 6, 14 threads, four turns:
 
@@ -117,29 +119,40 @@ The margin of the enlarged boxes went from 25% of the radius, at most 10 cm, to 
 
 The sides of a terrain triangle were computed only when a contact needed them. All tests passed and the bits were the same. 14 threads: S3 -0.0% and S4 -1.2% in six turns, S3 -0.5% and S4 +0.8% in eight turns. The gain is not above the noise.
 
-## 14. The drum: the limit is not met
+## 14. The drum: solved by pushing apart at the end of the step
 
-S2 fails all five starts. The largest overlap must be below 30 mm.
+S2 failed all five starts. The largest overlap must be below 30 mm.
 
-Where the overlaps over 30 mm come from was counted in the last 300 steps of five starts: 575 new ones. In 445 the pair touched, its normal was right, and its velocities at the start of the step already led to the overlap: the stone turns at 15-25 rad/s and lands on a corner that is not among the contact's points. The solver itself saw the overlap in only 3.
+Where the overlaps over 30 mm come from was counted in the last 300 steps of five starts: 575 new ones. In 445 the pair touched, its normal was right, and its velocities at the start of the step already led to the overlap: the stone turns at 15-25 rad/s and lands on a corner that is not among the contact's points. In most of the others a neighbor turns the stone after its points were chosen. The solver itself saw the overlap in only 3.
 
-Largest overlap of each start, mm:
+What did not help enough, largest overlap of each start:
 
-| S2 | Starts passed | Largest overlap |
+| S2 | Starts passed | Largest overlap, mm |
 | --- | --- | --- |
 | Before | 0/5 | 59-86 |
 | The whole step at half length (more than searching contacts twice) | 1/5 | 27, 39, 47, 45, 36 |
 | Half length and 8 substeps | 2/5 | 23-38 |
-| Half length and the best trial of the points below | 3/5 | 49, 22, 47, 27, 27 |
-| `spread_fast_contacts` | 0/5 | 31, 49, 50, 35, 72 |
+| Points on all sides of fast pairs (`spread_fast_contacts`, +26.5% in S2) | 0/5 | 31, 49, 50, 35, 72 |
 
-- The design's second contact search (`contact_passes`) was not built: steps of half length do more than it would, and they do not pass either. The 3/5 row is the best of several similar trials (the others passed 0 to 2), so it is not a reliable result.
-- A slower push-out speed (2, 1 and 0.5 m/s) did not help.
-- Added instead: `WorldDesc::spread_fast_contacts`, see [physics-details.md](physics-details.md). In the trial version new overlaps over 30 mm fell from 575 to 96. In the final version the 99th percentile fell from 9.2 to 7.9 mm. S1, S3 and S4 pass all five starts with it; the largest joint gap in S3 goes from 17.3 to 22.1 mm.
-- Its price, 14 threads, four turns: S1 +0.6%, S2 +26.5%, S3 -3.6%, S4 +6.7%. So it is off by default. Off, the bits are the same and the time is within 0.7% (eight turns).
-- Limiting it to faster turning pairs made it cheaper (S2 +2% to +18%), but then the overlaps came back.
+A slower push-out speed (2, 1 and 0.5 m/s) did not help either. `spread_fast_contacts` has been removed again.
 
-What is left comes from hits inside the step: a neighbor turns the stone after its points were chosen.
+**What solved it:** not searching more often, but repairing the few that went wrong. At the end of the step the pairs that are more than 20 mm deep are found and pushed apart, see "Separation" in [physics-details.md](physics-details.md). About 3 of 24,000 pairs need it in a step.
+
+| 20 starts each | Starts passed | Largest overlap, mm | 99% |
+| --- | --- | --- | --- |
+| S2, starts 1-10 | 10/10 | 20.0 | 9.0 |
+| S2, starts 11-20, not looked at before the end | 10/10 | 20.0 | 9.1 |
+| S1, S3, S4 | 60/60 | 0.9, 14.8, 22.0 | 0.8, 6.2, 5.5 |
+
+The starts differ by at most 0.1 mm. Looking at every step instead of every sixth in the last two seconds, the largest overlap of starts 11-20 is 23 mm.
+
+Its price against the version before it, 14 threads, back to back, fastest of five turns: S1 +0.1%, S2 +2.7% (0.584 to 0.600 ms), S3 +2.4%, S4 +6.3%. This is with contact points that are searched again after 40 mm of motion instead of 20, which gives back 3% to 6%: what it misses is found at the end of the step.
+
+### A fault of section 7 found on the way
+
+The warm start per body made ragdolls gain energy. It repeats the impulses of the last substep with the arms they had then. For a contact that is exact, because its arms stay the same within a step. The arms and axes of a joint turn with the body in every substep, and the missing torque grew over the step: limbs turning at 60 rad/s in empty space got faster by themselves. In S3 it made one start of ten fail, and all ten with 6 or 8 substeps. The five starts of the comparison did not show it. Now each joint subtracts the missing torque. A test lets ragdolls whirl in empty space and requires that their energy never grows; without the correction it fails.
+
+With the fault gone the joints could be made stiffer and less damped (half of the substep rate instead of 1/2.4, damping 1 instead of 2). Largest joint gap of S3 on 20 starts: 29 mm before, 19 mm after; 99% of them 2.1 and 1.6 mm.
 
 ## 15. Waking the workers at 60 steps per second: the cause is known, no gain found
 
@@ -151,18 +164,18 @@ Keeping the workers awake all the time would cost seven cores. In a game the sam
 
 ## 16. The goals
 
-14 threads, back to back, five starts:
+14 threads, back to back, five starts, measured again on 2 January with the drum repaired:
 
 | | Goal | Now |
 |---|---|---|
-| S1 | 0.12 ms | 0.099 ms with 4 substeps, 0.069 with 2: met |
-| S2 | 0.90 ms and passes | 0.59 ms, fails: **not met** |
-| S3 | 0.18 ms | 0.158 ms: met |
-| S4 | 0.28 ms | 0.241 ms: met |
-| Faster than the fastest rival that passes | 1.5 times | 3.2 (S1, Box3D), 9.6 (S3, PhysX), 3.5 (S4, PhysX): met |
+| S1 | 0.12 ms | 0.095 ms with 4 substeps, 0.068 with 2: met |
+| S2 | 0.90 ms and passes | 0.60 ms, passes: met |
+| S3 | 0.18 ms | 0.166 ms: met |
+| S4 | 0.28 ms | 0.257 ms: met |
+| Faster than the fastest rival that passes | 1.5 times | 3.2 (S1, Box3D), 9.2 (S3, PhysX), 3.2 (S4, PhysX), no rival passes S2: met |
 | Slower than a passing rival at 60 steps per second | in no scene | in none: met |
-| 4 cores instead of 7 | at most 1.75 times slower | 1.33 to 1.47: met |
-| The whole computer against one core group | never slower | 3% to 9% faster: met |
-| A crowd of 100,000 on the other core group | at most 10% slower | S1 +16%, S2 +9%, S3 +10%, S4 +12%: **not met** |
+| 4 cores instead of 7 | at most 1.75 times slower | 1.33 to 1.47, measured on 1 January: met |
+| The whole computer against one core group | never slower | 3% to 8% faster: met |
+| A crowd of 100,000 on the other core group | at most 10% slower | S1 +16%, S2 +9%, S3 +10%, S4 +12%, measured on 1 January: **not met** |
 
 The crowd row is the median of five turns. Two copies of the crowd program ran almost without a pause on the other group, which is more load than the goal asks for.
