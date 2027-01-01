@@ -53,7 +53,7 @@ The step runs on the `JobSystem` it is given and does not know whether it has al
 - Inside a tile, 32 bits and relative to the tile corner. A rotating 16 x 16 tile table. A body on a tile that has no ground is suspended, not deleted.
 - A static piece is an instance of a hull or triangle mesh placed in a tile (position, rotation, shape, material) and does not use up a body number. At most 100 bytes including its share in the tree.
 - Sleeping bodies are in a small tree per tile. The moving tree holds only awake bodies and near NPCs.
-- Pair search only for a body that leaves its enlarged box: margin `0.25 * radius`, between 2 and 10 cm, plus two steps of velocity.
+- Pair search only for a body that leaves its enlarged box: margin `0.10 * radius`, between 2 and 4 cm, plus three steps of velocity.
 
 ## Material
 

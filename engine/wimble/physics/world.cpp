@@ -36,7 +36,8 @@ constexpr u32 pairs_per_shape = 32;
 constexpr u32 sleep_interval = 8;
 
 constexpr f32 min_box_margin = 0.02f;
-constexpr f32 max_box_margin = 0.10f;
+constexpr f32 max_box_margin = 0.04f;
+constexpr f32 box_steps_ahead = 3.0f;
 
 bool is_finite(const Vec3& v) {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
@@ -164,10 +165,10 @@ Aabb fixed_box(const ShapeBounds& tight) {
 
 // No pairs are searched until the body leaves this box or sphere.
 Aabb grow_box(const ShapeBounds& tight, f32 radius, const Vec3& velocity) {
-    f32 margin = 0.25f * radius;
+    f32 margin = 0.10f * radius;
     margin = margin < min_box_margin ? min_box_margin : margin;
     margin = margin > max_box_margin ? max_box_margin : margin;
-    const Vec3 ahead = velocity * (2.0f * step_dt);
+    const Vec3 ahead = velocity * (box_steps_ahead * step_dt);
     Aabb result = tight.box;
     result.lower.x += (ahead.x < 0.0f ? ahead.x : 0.0f) - margin;
     result.lower.y += (ahead.y < 0.0f ? ahead.y : 0.0f) - margin;

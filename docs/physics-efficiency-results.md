@@ -102,3 +102,13 @@ The direction of an edge pair lies between the normals of the two faces at each 
 Five of six pairs in S2 have no contact point. A bit per pair says so, and the events no longer read the others; what they do read is asked from memory a few pairs ahead. Same bits. 14 threads, four turns: S1 +0.1%, S2 -2.5%, S3 +0.1%, S4 -2.7%.
 
 Filtering eight at a time inside the solver, as the design proposed, was not written: in S2 62% of the pairs that get measured really are friction events, so there is little to filter. Of the 86 us the events take there, 8 are the selection on one core.
+
+## 11. Testing separated pairs along their known direction: dropped
+
+In S2 54% of the separated pairs that were computed again had only moved across their separating axis, or away along it. Skipping them in the 8-wide test gave the same bits in every scene, but 14 threads, four turns: S1 -0.5%, S2 -0.3%, S3 +0.2%, S4 +2.1%. A separated pair already tries its last axis first, so there was little work to save.
+
+## 12. Smaller margin, longer prediction for the pair search: kept
+
+The margin of the enlarged boxes went from 25% of the radius, at most 10 cm, to 10%, at most 4 cm, and the prediction from two steps of velocity to three. Thirteen settings were tried; with a longer prediction than three steps the boxes of fast bodies get long and the contacts slower.
+
+14 threads, four turns: S2 -2.9%, S3 -1.2%, S4 -3.6%. S1 does the same work bit for bit; its time was measured while another program was busy (+0.6% in eight turns). Five starts: S3 and S4 pass all five (largest gap 17.3 mm, largest overlap 19.5 mm); S2 fails all five as before, largest overlap 59-86 mm.
