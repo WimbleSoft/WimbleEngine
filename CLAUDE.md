@@ -10,6 +10,7 @@ A production-level 3D game engine written from scratch. This file is the summary
 - Ask Fatih before downloading a program or library.
 - Installed: Visual Studio 2026 C++ (MSVC 14.52), Windows SDK 10.0.26100, Git. CMake 4.3 and Ninja are inside Visual Studio, not on PATH. Vulkan SDK 1.4.370.0 is under `C:\VulkanSDK`. MSVC's ARM64 compiler is installed only in Visual Studio Build Tools, `build.ps1 -Preset arm64` finds it by itself.
 - `.tools/` (not in git): Godot 4.8, its export template and godot-cpp, used only by `bench/godot/run.ps1`. Box3D (804557e, Fatih allowed it on 28 December) is only a yardstick for speed, it does not go into the engine. In `shared/benchmarks.c` the number of pyramids was reduced from 14x14 to 6x6.
+- PhysX 5 is in `C:\Projects\PhysX` (Fatih allowed it on 1 January 2027), also only a yardstick. `bench/rivals` runs PhysX and Box3D on our physics scenes, result: `docs/physics-comparison.md`.
 - Unreal Engine 5.9 is installed in `D:\Epic Games\UE_5.9`. `bench/unreal/run.ps1` measures the same crowd and light loop with it, result: `docs/unreal-comparison.md`.
 - Build and test: `tools/build.ps1 -Preset release -Test`. The other presets are `debug`, `asan`, `stress`, `arm64` (build only).
 
@@ -25,6 +26,7 @@ A production-level 3D game engine written from scratch. This file is the summary
 - Purpose (27 December): an open world where real events happen and a piece of information can pass between all objects in the game. Interaction is mostly between AI and AI, and between AI and the player. Sound comes from real physics. Vehicles, water, people, animals and gravity move with realistic physics. A more refined engine that fits this purpose, without the excess in Unreal.
 - The focus is engine systems, not game mechanics: lighting and rendering that work better than Lumen and Nanite, physics more efficient than Chaos and PhysX (27 December).
 - The physics engine is built first, "optimum efficiency is needed" (28 December).
+- Every part of the physics gets a better version, the whole engine is built to use many cores, and the graphics card is used where it helps. The result must be more efficient than Unreal, PhysX and CryEngine, "otherwise the effort has no point". Stage 1 may be changed for this. Order: processor first, then debris on the graphics card (1 January 2027). Design: `docs/superpowers/specs/2027-01-01-physics-efficiency-design.md`, waiting for his approval.
 - In physics every body that affects the game is on the CPU, those that are only visual are on the graphics card. The target is 2,000 moving bodies at the same time and 1,000 near NPCs that walk with a full capsule and gravity. A distant NPC only follows the ground height (28 December).
 - Systems communicate with each other. A few cores are dedicated to these systems one by one, the rest carry the backbone together (27 December).
 - The picture that bothers Fatih in Unreal: constant blur and the thin halo around characters (27 December).
