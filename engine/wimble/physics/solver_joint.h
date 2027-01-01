@@ -10,8 +10,25 @@
 
 namespace wimble::physics {
 
+// The directions give the rate of change of the angle when multiplied by the angular velocity of B relative to A.
+template <class W>
+struct SphericalAxes {
+    Vec3W<W> cone;
+    Vec3W<W> twist;
+    W cone_angle;
+    W twist_angle;
+};
+
+template <class W>
+struct HingeAxes {
+    Vec3W<W> axis;
+    Vec3W<W> align[2]; // the lean of B's axis towards A's other two axes
+    W errors[2];
+    W angle;
+};
+
 // Eight joints of the same type. The place and pose at the start of the step are read once in prepare_joints, the
-// solver finds the current ones from the change of the bodies in every round. The bodies of an empty lane are body 0,
+// round at the end of a substep finds the current ones from the change of the bodies. The bodies of an empty lane are body 0,
 // their masses and impulses are 0.
 template <class W>
 struct alignas(64) JointBatch {
@@ -43,8 +60,14 @@ struct alignas(64) JointBatch {
     W cone_impulse;
     W limit_impulses[2]; // lower, upper
 
-    // In the pose solved last. Between the round at the end of the substep and the next warm start the bodies do not
-    // move, so the warm start does not compute any direction again.
+    // In the pose solved last. Between the round at the end of the substep and the first round of the next one the bodies
+    // do not move, so the warm start and that round do not compute any of these again.
+    union {
+        SphericalAxes<W> spherical;
+        HingeAxes<W> hinge;
+    };
+    Vec3W<W> gap; // between the connection points, B - A
+    SymmetricW<W> point_mass;
     Vec3W<W> arm_a;
     Vec3W<W> arm_b;
     Vec3W<W> torque; // the total of the angular impulses, to B

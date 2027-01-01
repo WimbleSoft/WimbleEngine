@@ -263,6 +263,7 @@ WIMBLE_FLATTEN void prepare_contacts(const ContactSources& sources, const Contac
             const Vec3W<W> on_b = keep<W>(used, turn_b * vector_field(at + anchor_b_at));
             const Vec3W<W> between = offset + (on_b - on_a);
             point.separation = dot(normal, between);
+            point.current_separation = point.separation;
             // As a surface is reused, the two points slide away from each other. If the force were not applied to both
             // bodies at the same world point, the middle of the two, it would create angular momentum. The points of a
             // contact made ahead, however, meet at the moment they touch: on each body its own point is right. The

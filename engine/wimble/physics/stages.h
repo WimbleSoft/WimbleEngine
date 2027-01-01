@@ -8,7 +8,7 @@
 
 namespace wimble::physics {
 
-// [begin, end) is one part of the stage. submit, wait and parallel_for are not called from inside it: the other workers
+// [begin, end) is one part of the stage, or several in a row if it was added with add_even. submit, wait and parallel_for are not called from inside it: the other workers
 // do not run jobs while they wait for this part.
 using StageFunction = void (*)(void* context, u32 begin, u32 end, u32 worker);
 
@@ -32,6 +32,9 @@ public:
     // Returns the position of the stage. Parts start at multiples of items_per_part. While run is in progress it can
     // only be called from inside a stage with one part, the added stage goes to the end of the list.
     u32 add(StageFunction function, void* context, u32 item_count, u32 items_per_part);
+    // The same for a stage whose function takes any range. The workers' shares differ by at most one item, and a worker
+    // takes half of what is left of a share at a time: few calls, and the end of a share can still be stolen.
+    u32 add_even(StageFunction function, void* context, u32 item_count);
     // Returns when all stages are done and no worker touches this object any more.
     void run(JobSystem& jobs);
 
@@ -56,6 +59,7 @@ private:
         u32 items_per_part;
         u32 part_count;
         u32 phase;
+        bool halves; // a taker gets half of what is left of a share instead of one part
     };
 
     // The next of the parts reserved for a worker: the ticket number on top, the part below. The ticket never decreases

@@ -48,8 +48,14 @@ u32 StageRunner::add(StageFunction function, void* context, u32 item_count, u32 
     const u32 step = worker_count_ == 1 && item_count != 0 ? item_count : items_per_part;
     const u32 part_count = item_count / step + (item_count % step != 0 ? 1u : 0u);
     WIMBLE_CHECK(part_count < (1u << part_bits), "stage has too many parts: %u", part_count);
-    stages_[stage_count_] = {function, context, item_count, step, part_count, added_phase_};
+    stages_[stage_count_] = {function, context, item_count, step, part_count, added_phase_, false};
     return stage_count_++;
+}
+
+u32 StageRunner::add_even(StageFunction function, void* context, u32 item_count) {
+    const u32 index = add(function, context, item_count, 1);
+    stages_[index].halves = true;
+    return index;
 }
 
 void StageRunner::run(JobSystem& jobs) {
@@ -163,16 +169,17 @@ u32 StageRunner::run_parts(const Stage& stage, u64 ticket, u32 owner, u32 worker
             break;
         }
         WIMBLE_RACE_POINT();
-        const u64 taken = (ticket << part_bits) | (part + 1);
+        const u32 count = stage.halves ? (end - part + 1) / 2 : 1;
+        const u64 taken = (ticket << part_bits) | (part + count);
         if (!next.compare_exchange_weak(seen, taken, std::memory_order_relaxed, std::memory_order_relaxed)) {
             continue;
         }
         WIMBLE_RACE_POINT();
         const u32 begin = part * stage.items_per_part;
         const u32 left = stage.item_count - begin;
-        stage.function(stage.context, begin, begin + (left < stage.items_per_part ? left : stage.items_per_part),
-                       worker);
-        ++done;
+        const u32 wanted = count * stage.items_per_part;
+        stage.function(stage.context, begin, begin + (left < wanted ? left : wanted), worker);
+        done += count;
         seen = next.load(std::memory_order_relaxed);
     }
     return done;

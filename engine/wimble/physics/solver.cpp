@@ -9,15 +9,13 @@ namespace {
 // One pass over a group takes about 0.085 us, one synchronization 0.3 us (computed from S1). A color with this many
 // groups finishes sooner on one core than synchronizing all workers.
 constexpr u32 single_part_batches = 8;
-constexpr u32 batches_per_part = 4;
 // Small colors are solved one after another, always on the same core. When the chain reaches this length the next color
 // is opened to everyone, otherwise a scene made of small colors would stay on one core entirely.
 constexpr u32 max_chained_batches = 16;
-constexpr u32 batches_per_small_part = 2;
+constexpr u32 longest_chained_color = 4; // a color up to this length never opens a stage of its own
 // Overflowed surfaces per step for which a free color is searched.
 constexpr u32 overflow_retries = 64;
 constexpr u32 change_words_per_part = 4;
-constexpr u32 body_groups_per_part = 4;
 constexpr u32 finish_grain = 32;
 constexpr u32 settle_grain = 128;
 
@@ -303,7 +301,7 @@ void World::add_run(SolverRun* runs, u32& run_count, u32 color, u32 first_batch,
     const bool small = batch_count <= single_part_batches;
     SolverRun* const chain = run_count != 0 && runs[run_count - 1].single_part ? &runs[run_count - 1] : nullptr;
     const bool chain_is_full =
-        chain != nullptr && batch_count > batches_per_part && chain->batch_count + batch_count > max_chained_batches;
+        chain != nullptr && batch_count > longest_chained_color && chain->batch_count + batch_count > max_chained_batches;
     if (small && chain != nullptr && !chain_is_full) {
         chain->batch_count += batch_count;
         chain->end_color = color + 1;
@@ -312,8 +310,7 @@ void World::add_run(SolverRun* runs, u32& run_count, u32 color, u32 first_batch,
     const bool single_part = !splittable || (small && !chain_is_full);
     runs[run_count++] = {this,      first_batch,
                          batch_count, color,
-                         color + 1, small ? batches_per_small_part : batches_per_part,
-                         single_part};
+                         color + 1, single_part};
 }
 
 void World::add_solver_stages() {
@@ -352,12 +349,16 @@ void World::add_solver_stages() {
     const SolverStages& stages = reference_solver_ ? reference : native;
     const u32 body_groups = (awake_count_ + 7) / 8;
     const auto add_bodies = [&](StageFunction function) {
-        runner_.add(function, this, body_groups, body_groups_per_part);
+        runner_.add_even(function, this, body_groups);
     };
     const auto add_run_stages = [&](StageFunction function, SolverRun* runs, u32 run_count) {
         for (u32 i = 0; i < run_count; ++i) {
             SolverRun& run = runs[i];
-            runner_.add(function, &run, run.batch_count, run.single_part ? run.batch_count : run.part_batches);
+            if (run.single_part) {
+                runner_.add(function, &run, run.batch_count, run.batch_count);
+            } else {
+                runner_.add_even(function, &run, run.batch_count);
+            }
         }
     };
     const auto add_runs = [&](StageFunction function) { add_run_stages(function, runs_, run_count_); };

@@ -14,6 +14,9 @@ struct ContactBatchPoint {
     Vec3W<W> arm_a; // cross(r_a, normal)
     Vec3W<W> arm_b;
     W separation; // at the start of the step
+    // In the pose solved last. Between the round at the end of a substep and the first round of the next one the bodies
+    // do not move, so the first round does not compute it again.
+    W current_separation;
     W mass; // 0 on an empty point
     W impulse;
 };

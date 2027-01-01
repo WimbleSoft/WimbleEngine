@@ -111,15 +111,6 @@ W twist_angle(const QuatW<W>& a, const QuatW<W>& b) {
     return select(less(y * w, splat<W>(0.0f)), neg(angle), angle);
 }
 
-// The directions give the rate of change of the angle when multiplied by the angular velocity of B relative to A.
-template <class W>
-struct SphericalAxes {
-    Vec3W<W> cone;
-    Vec3W<W> twist;
-    W cone_angle;
-    W twist_angle;
-};
-
 template <class W>
 SphericalAxes<W> find_spherical_axes(const QuatW<W>& frame_a, const QuatW<W>& frame_b) {
     const W one = splat<W>(1.0f);
@@ -133,14 +124,6 @@ SphericalAxes<W> find_spherical_axes(const QuatW<W>& frame_a, const QuatW<W>& fr
     return {swing * (one / max(sine, splat<W>(1e-6f))), (a + b) * (one / max(one + cosine, splat<W>(0.1f))),
             angle_from(sine, cosine), twist_angle(frame_a, frame_b)};
 }
-
-template <class W>
-struct HingeAxes {
-    Vec3W<W> axis;
-    Vec3W<W> align[2]; // the lean of B's axis towards A's other two axes
-    W errors[2];
-    W angle;
-};
 
 template <class W>
 HingeAxes<W> find_hinge_axes(const QuatW<W>& frame_a, const QuatW<W>& frame_b) {
@@ -254,13 +237,32 @@ void solve_alignment(JointBatch<W>& batch, [[maybe_unused]] const WideSoftness<W
     turning.push(axes.align[0] * neg(removed_0) - axes.align[1] * removed_1);
 }
 
-template <bool use_bias, class W>
-void solve_angles(JointBatch<W>& batch, const WideSoftness<W>& soft, const Drift<W>& drift_a, const Drift<W>& drift_b,
-                  Turning<W>& turning) {
-    const QuatW<W> frame_a = drift_a.rotation * batch.frame_a;
-    const QuatW<W> frame_b = drift_b.rotation * batch.frame_b;
+// Everything that depends only on where the bodies are. moved is the change of the offset between the bodies.
+template <class W>
+void find_pose(JointBatch<W>& batch, const Vec3W<W>& moved, const QuatW<W>& turn_a, const QuatW<W>& turn_b) {
+    const QuatW<W> frame_a = turn_a * batch.frame_a;
+    const QuatW<W> frame_b = turn_b * batch.frame_b;
     if (batch.type == JointType::spherical) {
-        const SphericalAxes<W> axes = find_spherical_axes(frame_a, frame_b);
+        batch.spherical = find_spherical_axes(frame_a, frame_b);
+    } else {
+        batch.hinge = find_hinge_axes(frame_a, frame_b);
+    }
+    batch.arm_a = rotate(turn_a, batch.anchor_a);
+    batch.arm_b = rotate(turn_b, batch.anchor_b);
+    batch.gap = (batch.offset + moved) + (batch.arm_b - batch.arm_a);
+    SymmetricW<W> k =
+        sum(turning_response(batch.inverse_inertia_a, batch.arm_a), turning_response(batch.inverse_inertia_b, batch.arm_b));
+    const W mass_sum = batch.inverse_mass_a + batch.inverse_mass_b;
+    k.xx = k.xx + mass_sum;
+    k.yy = k.yy + mass_sum;
+    k.zz = k.zz + mass_sum;
+    batch.point_mass = inverse(k);
+}
+
+template <bool use_bias, class W>
+void solve_angles(JointBatch<W>& batch, const WideSoftness<W>& soft, Turning<W>& turning) {
+    if (batch.type == JointType::spherical) {
+        const SphericalAxes<W>& axes = batch.spherical;
         if constexpr (!use_bias) {
             solve_ball_friction(batch, turning);
         }
@@ -271,7 +273,7 @@ void solve_angles(JointBatch<W>& batch, const WideSoftness<W>& soft, const Drift
         turning.push(axes.cone * neg(closed));
         batch.torque = total_torque(batch, axes);
     } else {
-        const HingeAxes<W> axes = find_hinge_axes(frame_a, frame_b);
+        const HingeAxes<W>& axes = batch.hinge;
         if constexpr (!use_bias) {
             solve_hinge_friction(batch, axes.axis, turning);
         }
@@ -283,25 +285,13 @@ void solve_angles(JointBatch<W>& batch, const WideSoftness<W>& soft, const Drift
 
 // The connection point last: a joint that opens is more visible than a limit exceeded by a few degrees.
 template <bool use_bias, class W>
-void solve_point(JointBatch<W>& batch, [[maybe_unused]] const WideSoftness<W>& soft, const Drift<W>& drift_a,
-                 const Drift<W>& drift_b, Motion<W>& a, Motion<W>& b) {
-    batch.arm_a = rotate(drift_a.rotation, batch.anchor_a);
-    batch.arm_b = rotate(drift_b.rotation, batch.anchor_b);
-    SymmetricW<W> k =
-        sum(turning_response(batch.inverse_inertia_a, batch.arm_a), turning_response(batch.inverse_inertia_b, batch.arm_b));
-    const W mass_sum = batch.inverse_mass_a + batch.inverse_mass_b;
-    k.xx = k.xx + mass_sum;
-    k.yy = k.yy + mass_sum;
-    k.zz = k.zz + mass_sum;
-
+void solve_point(JointBatch<W>& batch, [[maybe_unused]] const WideSoftness<W>& soft, Motion<W>& a, Motion<W>& b) {
     Vec3W<W> speed = (b.linear + cross(b.angular, batch.arm_b)) - (a.linear + cross(a.angular, batch.arm_a));
     if constexpr (use_bias) {
-        const Vec3W<W> gap =
-            (batch.offset + (drift_b.position - drift_a.position)) + (batch.arm_b - batch.arm_a);
-        const W size = max(sqrt(dot(gap, gap)), splat<W>(tiny));
-        speed = add_scaled(speed, gap, min(soft.bias_rate, splat<W>(max_point_speed) / size));
+        const W size = max(sqrt(dot(batch.gap, batch.gap)), splat<W>(tiny));
+        speed = add_scaled(speed, batch.gap, min(soft.bias_rate, splat<W>(max_point_speed) / size));
     }
-    Vec3W<W> removed = inverse(k) * speed;
+    Vec3W<W> removed = batch.point_mass * speed;
     if constexpr (use_bias) {
         removed = add_scaled(removed * soft.mass_scale, batch.impulse, soft.impulse_scale);
     }
@@ -313,7 +303,8 @@ void solve_point(JointBatch<W>& batch, [[maybe_unused]] const WideSoftness<W>& s
 }
 
 template <bool use_bias, class W>
-WIMBLE_FLATTEN void solve_batches(const JointSources& sources, JointBatch<W>* batches, SolverBody* bodies, u32 begin, u32 end) {
+WIMBLE_FLATTEN void solve_batches(const JointSources& sources, JointBatch<W>* batches, SolverBody* bodies, u32 begin,
+                                  u32 end) {
     const W zero = splat<W>(0.0f);
     const WideSoftness<W> soft{splat<W>(sources.softness.bias_rate), splat<W>(sources.softness.mass_scale),
                                splat<W>(sources.softness.impulse_scale), splat<W>(1.0f / sources.dt)};
@@ -321,15 +312,18 @@ WIMBLE_FLATTEN void solve_batches(const JointSources& sources, JointBatch<W>* ba
         JointBatch<W>& batch = batches[i];
         Motion<W> a = load_motion<W>(bodies, batch.body_a);
         Motion<W> b = load_motion<W>(bodies, batch.body_b);
-        const Drift<W> drift_a = load_drift<W>(bodies, batch.body_a);
-        const Drift<W> drift_b = load_drift<W>(bodies, batch.body_b);
+        if constexpr (!use_bias) {
+            const Drift<W> drift_a = load_drift<W>(bodies, batch.body_a);
+            const Drift<W> drift_b = load_drift<W>(bodies, batch.body_b);
+            find_pose(batch, drift_b.position - drift_a.position, drift_a.rotation, drift_b.rotation);
+        }
 
         Turning<W> turning{sum(batch.inverse_inertia_a, batch.inverse_inertia_b), b.angular - a.angular,
                            {zero, zero, zero}};
-        solve_angles<use_bias>(batch, soft, drift_a, drift_b, turning);
+        solve_angles<use_bias>(batch, soft, turning);
         a.angular = a.angular - batch.inverse_inertia_a * turning.impulse;
         b.angular = b.angular + batch.inverse_inertia_b * turning.impulse;
-        solve_point<use_bias>(batch, soft, drift_a, drift_b, a, b);
+        solve_point<use_bias>(batch, soft, a, b);
 
         store_motion(bodies, batch.body_a, batch.writes_a, a);
         store_motion(bodies, batch.body_b, batch.writes_b, b);
@@ -346,7 +340,8 @@ QuatW<W> load_rotation(const BodyRecord* const (&records)[8]) {
 } // namespace
 
 template <class W>
-WIMBLE_FLATTEN void prepare_joints(const JointSources& sources, const JointSet& joints, JointBatch<W>* batches, u32 begin, u32 end) {
+WIMBLE_FLATTEN void prepare_joints(const JointSources& sources, const JointSet& joints, JointBatch<W>* batches,
+                                   u32 begin, u32 end) {
     const W zero = splat<W>(0.0f);
     for (u32 i = begin; i < end; ++i) {
         const JointGroup& group = joints.group(i);
@@ -409,13 +404,13 @@ WIMBLE_FLATTEN void prepare_joints(const JointSources& sources, const JointSet& 
         batch.cone_impulse = impulses[6];
         batch.limit_impulses[0] = max(impulses[7], zero);
         batch.limit_impulses[1] = max(neg(impulses[7]), zero);
-        batch.arm_a = batch.anchor_a;
-        batch.arm_b = batch.anchor_b;
+        const QuatW<W> unturned{zero, zero, zero, splat<W>(1.0f)};
+        find_pose(batch, {zero, zero, zero}, unturned, unturned);
         if (batch.type == JointType::spherical) {
             batch.friction_mass = inverse(sum(batch.inverse_inertia_a, batch.inverse_inertia_b));
-            batch.torque = total_torque(batch, find_spherical_axes(batch.frame_a, batch.frame_b));
+            batch.torque = total_torque(batch, batch.spherical);
         } else {
-            batch.torque = total_torque(batch, find_hinge_axes(batch.frame_a, batch.frame_b));
+            batch.torque = total_torque(batch, batch.hinge);
         }
     }
 }

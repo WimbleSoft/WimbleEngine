@@ -219,7 +219,6 @@ private:
         u32 batch_count;
         u32 first_color;
         u32 end_color;
-        u32 part_batches; // length of one part unless single_part
         bool single_part;
     };
 

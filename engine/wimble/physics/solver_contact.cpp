@@ -165,9 +165,15 @@ WIMBLE_FLATTEN void solve_batches(ContactBatch<W>* batches, SolverBody* bodies, 
         ContactBatch<W>& batch = batches[i];
         Motion<W> a = load_motion<W>(bodies, batch.body_a);
         Motion<W> b = load_motion<W>(bodies, batch.body_b);
-        const NormalDrift<W> drift_a = find_drift(bodies, batch.body_a, batch.normal, batch.center_a);
-        const NormalDrift<W> drift_b = find_drift(bodies, batch.body_b, batch.normal, batch.center_b);
-        const W drift = drift_b.along - drift_a.along;
+        if constexpr (!use_bias) {
+            const NormalDrift<W> drift_a = find_drift(bodies, batch.body_a, batch.normal, batch.center_a);
+            const NormalDrift<W> drift_b = find_drift(bodies, batch.body_b, batch.normal, batch.center_b);
+            const W drift = drift_b.along - drift_a.along;
+            for (ContactBatchPoint<W>& point : batch.points) {
+                point.current_separation = point.separation + drift +
+                                           (dot(point.arm_b, drift_b.turn) - dot(point.arm_a, drift_a.turn));
+            }
+        }
         const W inverse_dt = splat<W>(batch.inverse_dt);
 
         W speeds[4];
@@ -175,8 +181,7 @@ WIMBLE_FLATTEN void solve_batches(ContactBatch<W>* batches, SolverBody* bodies, 
         W changes[4];
         solve_in_turn(batch, speeds, changes, [&](u32 index, const W& speed) -> W {
             ContactBatchPoint<W>& point = batch.points[index];
-            const W separation = point.separation + drift +
-                                 (dot(point.arm_b, drift_b.turn) - dot(point.arm_a, drift_a.turn));
+            const W separation = point.current_separation;
             // If there is a gap, it is allowed to close exactly in this substep.
             const W closing_speed = separation * inverse_dt;
             const W old = point.impulse;

@@ -85,7 +85,11 @@ TEST_CASE(stages_run_each_part_once) {
                 for (u32 item = 0; item < stage.item_count; ++item) {
                     stage.runs[item] = 0;
                 }
-                REQUIRE_EQ(runner.stages.add(&ListCheck::run_part, &stage, stage.item_count, 1 + random.below(40)), i);
+                const u32 index =
+                    random.below(2) == 0
+                        ? runner.stages.add(&ListCheck::run_part, &stage, stage.item_count, 1 + random.below(40))
+                        : runner.stages.add_even(&ListCheck::run_part, &stage, stage.item_count);
+                REQUIRE_EQ(index, i);
                 previous = stage.item_count != 0 ? &stage : previous;
             }
             runner.stages.run(*jobs);
