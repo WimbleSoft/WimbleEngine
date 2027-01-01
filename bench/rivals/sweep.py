@@ -11,6 +11,7 @@ import argparse
 import ctypes
 import json
 import os
+import statistics
 import subprocess
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -25,6 +26,8 @@ MASKS = {1: 0x1, 7: 0x1555, 8: 0x5555, 14: 0x3FFF, 16: 0xFFFF}
 # PhysX keeps the calling thread besides its workers, mostly asleep. It gets the cores' second threads, so that it does
 # not push a worker aside.
 PHYSX_MASKS = {**MASKS, 1: 0x3, 7: 0x3FFF, 8: 0xFFFF}
+
+STARTS = 5 # scene_variations in samples/physics/scene_world.h
 
 
 def set_mask(mask):
@@ -74,7 +77,30 @@ def describe(row):
     return (f"{row['mean_ms']:.3f} ms  1%: {row['slowest_1_percent_ms']:.3f}  "
             f"overlap {number('penetration_p99_mm')}/{number('penetration_max_mm')}  drift {number('drift_max_mm')}  "
             f"gap {number('joint_gap_p99_mm')}/{number('joint_gap_max_mm')}  speed {number('median_speed_m_s')}  "
-            f"fallen {row['fallen_bodies']}  {'PASSED' if row['passed'] else 'failed'}")
+            f"fallen {row['fallen_bodies']}  {'PASSED' if row['passed'] else 'failed'}"
+            + (f" {row['passed_starts']} starts" if "passed_starts" in row else ""))
+
+
+# The larger the worse in all of them.
+MEASURES = ("penetration_p99_mm", "penetration_max_mm", "drift_max_mm", "joint_gap_p99_mm", "joint_gap_max_mm",
+            "median_speed_m_s", "fallen_bodies", "slowest_1_percent_ms")
+
+
+def run_starts(engine, settings, scene, threads, rounds=3, paced=False, starts=STARTS):
+    """One row for starts that differ by at most 0.1 mm: the median time and the worst of every measure."""
+    rows = [run(engine, settings, scene + (f"-{i}" if i else ""), threads, rounds, paced) for i in range(starts)]
+    for row in rows:
+        if "error" in row:
+            return row
+    merged = dict(rows[0])
+    for name in MEASURES:
+        values = [row[name] for row in rows if row[name] is not None]
+        merged[name] = max(values) if values else None
+    merged["mean_ms"] = statistics.median(row["mean_ms"] for row in rows)
+    merged["finite"] = all(row["finite"] for row in rows)
+    merged["passed"] = all(row["passed"] for row in rows)
+    merged["passed_starts"] = sum(row["passed"] for row in rows)
+    return merged
 
 
 def main():
@@ -85,10 +111,13 @@ def main():
     parser.add_argument("--threads", type=int, default=7, choices=sorted(MASKS))
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--pace", action="store_true", help="60 steps a second, as in a game")
+    parser.add_argument("--starts", type=int, default=1, choices=range(1, STARTS + 1),
+                        help="5 judges a setting on five starts that differ by at most 0.1 mm")
     options = parser.parse_args()
     for scene in options.scenes.split(","):
         for settings in options.settings.split(";"):
-            row = run(options.engine, settings, scene, options.threads, options.rounds, options.pace)
+            arguments = (options.engine, settings, scene, options.threads, options.rounds, options.pace)
+            row = run(*arguments) if options.starts == 1 else run_starts(*arguments, options.starts)
             print(f"{scene} {options.threads:2} {settings.strip():60} {describe(row)}", flush=True)
 
 

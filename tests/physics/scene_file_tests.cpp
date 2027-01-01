@@ -127,6 +127,52 @@ TEST_CASE(scene_file_round_trip_s4) {
     require_round_trip("S4");
 }
 
+TEST_CASE(scene_variation_zero_changes_nothing) {
+    SceneData made;
+    REQUIRE(samples::physics::make_scene("S1", made));
+    SceneData varied = made;
+    samples::physics::vary_scene(varied, 0);
+    REQUIRE_EQ(varied.header.content_id, made.header.content_id);
+    REQUIRE_EQ(samples::physics::scene_content_id(varied), made.header.content_id);
+}
+
+TEST_CASE(scene_variations_move_dynamic_bodies_slightly) {
+    for (const char* const name : {"S1", "S2", "S3"}) {
+        SceneData made;
+        REQUIRE(samples::physics::make_scene(name, made));
+        u64 last_id = made.header.content_id;
+        for (u32 variation = 1; variation < samples::physics::scene_variations; ++variation) {
+            SceneData varied = made;
+            samples::physics::vary_scene(varied, variation);
+            SceneData again = made;
+            samples::physics::vary_scene(again, variation);
+            REQUIRE_EQ(varied.header.content_id, again.header.content_id);
+            REQUIRE(varied.header.content_id != last_id);
+            last_id = varied.header.content_id;
+
+            f64 largest = 0.0;
+            const auto offset = [&](u32 body, u32 axis) {
+                return varied.bodies[body].position[axis] - made.bodies[body].position[axis];
+            };
+            for (u32 i = 0; i < made.bodies.size(); ++i) {
+                for (u32 axis = 0; axis < 3; ++axis) {
+                    const f64 distance = std::abs(offset(i, axis));
+                    REQUIRE(distance == 0.0 || made.bodies[i].type == physics_scene::body_dynamic);
+                    REQUIRE(distance <= 0.000100001);
+                    largest = distance > largest ? distance : largest;
+                }
+            }
+            REQUIRE(largest > 0.00009);
+            // The parts of a ragdoll keep their places relative to each other.
+            for (const physics_scene::Joint& joint : made.joints) {
+                for (u32 axis = 0; axis < 3; ++axis) {
+                    REQUIRE(std::abs(offset(joint.body_a, axis) - offset(joint.body_b, axis)) < 1e-12);
+                }
+            }
+        }
+    }
+}
+
 // A triangle mesh, which S1-S4 do not have: a sphere resting on a floor of two triangles.
 TEST_CASE(scene_file_mesh_floor) {
     SceneData scene;

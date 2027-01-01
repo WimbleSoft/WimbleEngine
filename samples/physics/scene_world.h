@@ -17,6 +17,13 @@ inline constexpr const char* scene_names[] = {"S1", "S2", "S3", "S4"};
 // The scene of the comparison, 600 steps. False if the name is not one of scene_names.
 [[nodiscard]] bool make_scene(const char* name, SceneData& scene);
 
+// How deep the deepest contact gets depends on rounding, so a setting is judged on several starts that differ by less
+// than is visible. Moves every dynamic body by at most largest_variation along each axis, bodies connected by joints
+// together. The same number always gives the same scene, 0 leaves it as it is.
+inline constexpr wimble::u32 scene_variations = 5;
+inline constexpr double largest_variation = 0.0001; // m
+void vary_scene(SceneData& scene, wimble::u32 variation);
+
 // A world built from a scene. Only as much memory as the scene needs, sleeping is off.
 class SceneWorld {
 public:

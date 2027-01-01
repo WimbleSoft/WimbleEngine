@@ -67,9 +67,17 @@ bool run_round(const samples::physics::SceneData& scene, JobSystem& jobs, u32 su
 int write_physics_scenes(const char* folder) {
     for (const char* const name : samples::physics::scene_names) {
         samples::physics::SceneData scene;
-        const std::string path = std::string(folder) + "/" + name + ".scene";
-        if (!samples::physics::make_scene(name, scene) || !samples::physics::write_scene(path.c_str(), scene)) {
+        if (!samples::physics::make_scene(name, scene)) {
             return 1;
+        }
+        for (u32 variation = 0; variation < samples::physics::scene_variations; ++variation) {
+            samples::physics::SceneData varied = scene;
+            samples::physics::vary_scene(varied, variation);
+            const std::string number = variation == 0 ? "" : "-" + std::to_string(variation);
+            const std::string path = std::string(folder) + "/" + name + number + ".scene";
+            if (!samples::physics::write_scene(path.c_str(), varied)) {
+                return 1;
+            }
         }
     }
     return 0;

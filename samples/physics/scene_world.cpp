@@ -1,5 +1,7 @@
 #include "physics/scene_world.h"
 
+#include "crowd/random.h"
+
 #include "physics/drum.h"
 #include "physics/ragdoll.h"
 #include "physics/rubble.h"
@@ -255,6 +257,39 @@ bool is_height_field(const SceneData& scene, const format::Body& body) {
 }
 
 } // namespace
+
+void vary_scene(SceneData& scene, u32 variation) {
+    if (variation == 0) {
+        return;
+    }
+    // Bodies connected by joints get the offset of the first one of them, otherwise the joints would start open.
+    std::vector<u32> first(scene.bodies.size());
+    for (u32 i = 0; i < first.size(); ++i) {
+        first[i] = i;
+    }
+    const auto find = [&](u32 body) {
+        while (first[body] != body) {
+            body = first[body];
+        }
+        return body;
+    };
+    for (const format::Joint& joint : scene.joints) {
+        const u32 a = find(joint.body_a);
+        const u32 b = find(joint.body_b);
+        first[std::max(a, b)] = std::min(a, b);
+    }
+    for (u32 i = 0; i < scene.bodies.size(); ++i) {
+        format::Body& body = scene.bodies[i];
+        if (body.type != format::body_dynamic) {
+            continue;
+        }
+        for (u32 axis = 0; axis < 3; ++axis) {
+            const f32 unit = crowd::random_unit(find(i), variation * 3 + axis);
+            body.position[axis] += largest_variation * (2.0 * unit - 1.0);
+        }
+    }
+    scene.header.content_id = scene_content_id(scene);
+}
 
 bool make_scene(const char* name, SceneData& scene) {
     scene = {};
