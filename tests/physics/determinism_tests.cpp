@@ -1,8 +1,10 @@
 #include "memory/no_heap.h"
+#include "physics/drum.h"
 #include "physics/scenes.h"
 #include "support/job_scope.h"
 #include "support/test.h"
 #include "wimble/core/platform.h"
+#include "wimble/memory/arena.h"
 #include "wimble/physics/testing.h"
 #include "wimble/physics/world.h"
 
@@ -122,6 +124,34 @@ TEST_CASE(toppled_pyramids_same_hash_any_workers) {
         }
         REQUIRE_EQ(hash, expected);
     }
+}
+
+TEST_CASE(spread_contacts_same_hash_any_workers) {
+    constexpr u32 steps = test::slow_divisor == 1 ? 120 : 20;
+    constexpr u32 stones = test::slow_divisor == 1 ? 1000 : 200;
+    Arena arena;
+    REQUIRE(arena.init({.tag = MemoryTag::tests, .reserve_bytes = 64 * mib}));
+    const samples::physics::RubbleGeometry geometry = samples::physics::cook_rubble(arena);
+    const auto run = [&](u32 worker_count, bool spread) {
+        test::JobScope jobs(JobSystemDesc{.worker_count = worker_count});
+        WorldDesc desc = samples::physics::drum_world();
+        desc.spread_fast_contacts = spread;
+        World world;
+        world.init(desc);
+        samples::physics::build_drum(world, geometry, stones);
+        for (u32 i = 0; i < steps; ++i) {
+            world.step(*jobs);
+            if (i % 10 == 0) {
+                test::progress();
+            }
+        }
+        REQUIRE_EQ(world.stats().dropped_manifolds, 0u);
+        return world.state_hash();
+    };
+    const u64 expected = run(1, true);
+    REQUIRE_EQ(run(7, true), expected);
+    REQUIRE_EQ(run(32, true), expected);
+    REQUIRE(run(7, false) != expected);
 }
 
 TEST_CASE(pyramid_step_allocates_nothing) {

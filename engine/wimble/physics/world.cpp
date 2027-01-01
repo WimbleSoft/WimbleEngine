@@ -1469,7 +1469,7 @@ void World::refresh_new_pair(WorkerData& data, u32 index) {
         data.staged_surface = place < staged_capacity_ ? place : no_index;
     }
     if (data.staged_surface != no_index) {
-        (void)refresh_contact(pair, staged_[data.staged_surface], a, b, all_shapes_);
+        (void)refresh_contact(pair, staged_[data.staged_surface], a, b, all_shapes_, desc_.spread_fast_contacts);
         if (pair.point_count != 0) {
             pair.manifold = data.staged_surface;
             data.staged_surface = no_index;
@@ -1481,7 +1481,7 @@ void World::refresh_new_pair(WorkerData& data, u32 index) {
     // own slot.
     ContactPair trial = pair;
     Manifold unused{};
-    (void)refresh_contact(trial, unused, a, b, all_shapes_);
+    (void)refresh_contact(trial, unused, a, b, all_shapes_, desc_.spread_fast_contacts);
     if (trial.point_count != 0) {
         touched_.set(index);
     } else {
@@ -1591,7 +1591,7 @@ void World::finish_new_surfaces(u32 begin, u32 end, u32 worker) {
             } else {
                 BodyRecord copies[2];
                 (void)refresh_contact(pair, contacts_.manifold(number), contact_record(pair.body_a, copies[0]),
-                                      contact_record(pair.body_b, copies[1]), all_shapes_);
+                                      contact_record(pair.body_b, copies[1]), all_shapes_, desc_.spread_fast_contacts);
             }
             pair.manifold = number;
             changed_.set(number);
@@ -1633,7 +1633,7 @@ void World::collide_pairs(u32 begin, u32 end, u32 worker) {
             continue;
         }
 
-        u32 still = find_still_pairs(pairs, alive, from);
+        u32 still = find_still_pairs(pairs, alive, from, desc_.spread_fast_contacts);
         // The 8-wide measure uses the velocity in the record. For a separated pair of a body held in place
         // refresh_contact looks again.
         for (u32 left = any_held_ ? still : 0u; left != 0; left &= left - 1) {
@@ -1669,7 +1669,7 @@ void World::collide_pairs(u32 begin, u32 end, u32 worker) {
             BodyRecord copies[2];
             const bool reused =
                 refresh_contact(pair, contacts_.manifold(pair.manifold), contact_record(pair.body_a, copies[0]),
-                                contact_record(pair.body_b, copies[1]), all_shapes_);
+                                contact_record(pair.body_b, copies[1]), all_shapes_, desc_.spread_fast_contacts);
             mark_surface(pair.manifold);
             if (pair.point_count == 0) {
                 pair.manifold = no_index;

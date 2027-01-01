@@ -112,3 +112,31 @@ In S2 54% of the separated pairs that were computed again had only moved across 
 The margin of the enlarged boxes went from 25% of the radius, at most 10 cm, to 10%, at most 4 cm, and the prediction from two steps of velocity to three. Thirteen settings were tried; with a longer prediction than three steps the boxes of fast bodies get long and the contacts slower.
 
 14 threads, four turns: S2 -2.9%, S3 -1.2%, S4 -3.6%. S1 does the same work bit for bit; its time was measured while another program was busy (+0.6% in eight turns). Five starts: S3 and S4 pass all five (largest gap 17.3 mm, largest overlap 19.5 mm); S2 fails all five as before, largest overlap 59-86 mm.
+
+## 13. Terrain neighbors looked up on demand: dropped
+
+The sides of a terrain triangle were computed only when a contact needed them. All tests passed and the bits were the same. 14 threads: S3 -0.0% and S4 -1.2% in six turns, S3 -0.5% and S4 +0.8% in eight turns. The gain is not above the noise.
+
+## 14. The drum: the limit is not met
+
+S2 fails all five starts. The largest overlap must be below 30 mm.
+
+Where the overlaps over 30 mm come from was counted in the last 300 steps of five starts: 575 new ones. In 445 the pair touched, its normal was right, and its velocities at the start of the step already led to the overlap: the stone turns at 15-25 rad/s and lands on a corner that is not among the contact's points. The solver itself saw the overlap in only 3.
+
+Largest overlap of each start, mm:
+
+| S2 | Starts passed | Largest overlap |
+| --- | --- | --- |
+| Before | 0/5 | 59-86 |
+| The whole step at half length (more than searching contacts twice) | 1/5 | 27, 39, 47, 45, 36 |
+| Half length and 8 substeps | 2/5 | 23-38 |
+| Half length and the best trial of the points below | 3/5 | 49, 22, 47, 27, 27 |
+| `spread_fast_contacts` | 0/5 | 31, 49, 50, 35, 72 |
+
+- The design's second contact search (`contact_passes`) was not built: steps of half length do more than it would, and they do not pass either. The 3/5 row is the best of several similar trials (the others passed 0 to 2), so it is not a reliable result.
+- A slower push-out speed (2, 1 and 0.5 m/s) did not help.
+- Added instead: `WorldDesc::spread_fast_contacts`, see [physics-details.md](physics-details.md). In the trial version new overlaps over 30 mm fell from 575 to 96. In the final version the 99th percentile fell from 9.2 to 7.9 mm. S1, S3 and S4 pass all five starts with it; the largest joint gap in S3 goes from 17.3 to 22.1 mm.
+- Its price, 14 threads, four turns: S1 +0.6%, S2 +26.5%, S3 -3.6%, S4 +6.7%. So it is off by default. Off, the bits are the same and the time is within 0.7% (eight turns).
+- Limiting it to faster turning pairs made it cheaper (S2 +2% to +18%), but then the overlaps came back.
+
+What is left comes from hits inside the step: a neighbor turns the stone after its points were chosen.

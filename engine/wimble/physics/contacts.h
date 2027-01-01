@@ -254,7 +254,8 @@ private:
 // Those that have not moved enough since the last full computation to need a new one. Looks only at the pairs in lanes,
 // the address of the others is not read. In a settled scene all pairs pass through here and refresh_contact is never
 // reached.
-[[nodiscard]] u32 find_still_pairs(const ContactPair* const (&pairs)[8], u32 lanes, const BodyRecord* records);
+[[nodiscard]] u32 find_still_pairs(const ContactPair* const (&pairs)[8], u32 lanes, const BodyRecord* records,
+                                   bool spread = false);
 
 // A unit vector perpendicular to the normal, both in A's axes. It is the first friction direction of the surface, the
 // second is cross(normal, this). The same rule as the 8-wide version in solver_prepare.cpp.
@@ -265,7 +266,7 @@ private:
 // now, the distance of its points is the gap between them. manifold is the pair's surface. If the pair was not touching
 // until then an empty slot is given, and if it touches all of its fields are written.
 bool refresh_contact(ContactPair& pair, Manifold& manifold, const BodyRecord& a, const BodyRecord& b,
-                     const ShapeTable& shapes);
+                     const ShapeTable& shapes, bool spread = false);
 // That of a triangle mesh pair. If the chain is too short it does not touch the pair, it only writes the needed count
 // to cache.b. With final it settles for the deepest surfaces that fit and is computed again in the next step.
 bool refresh_mesh_contact(ContactSet& contacts, ContactPair& pair, const BodyRecord& a, const BodyRecord& b,

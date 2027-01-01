@@ -124,6 +124,10 @@ struct WorldDesc {
     u32 substeps = 4;
     f32 gravity = 9.81f;
     bool allow_sleep = true;
+    // Gives a pair of hulls that moves fast contact points on the other sides of the body too: a tumbling stone
+    // sinks in less on the corner it lands on, but it still can. For piles that never rest; a drum full of stones gets
+    // about a quarter slower.
+    bool spread_fast_contacts = false;
     // The ground comes from tiles: if the tile below its center of mass is not loaded, a moving body waits where it is.
     bool has_tiles = false;
     // The number of the JobSystem group whose workers run the step. any_core_group, or a group without workers: the one

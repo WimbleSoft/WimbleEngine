@@ -35,6 +35,11 @@ inline constexpr f32 max_joint_hertz = 120.0f;
 inline constexpr f32 unpredicted_depth = 0.01f; // m
 // For the points of a fast body that can reach a touching surface in this step, at most this distance is looked at.
 inline constexpr f32 max_point_reach = 0.08f; // m
+// A fast body that turns about its contact lands on a corner of another side. Corners up to this far from the other
+// body's surface are candidates for the contact's free points,
+inline constexpr f32 max_side_gap = 0.1f; // m
+// if they are at least this far from the points the contact has.
+inline constexpr f32 min_side_arm = 0.06f; // m
 // A surface of two edges crossing at a single point is renewed before another corner comes down. Times reuse_motion.
 inline constexpr f32 edge_reuse = 0.25f;
 

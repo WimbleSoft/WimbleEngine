@@ -44,8 +44,8 @@ struct OnePair {
     }
     ContactPair& pair() { return contacts.pair(0); }
     Manifold& manifold() { return contacts.manifold(contacts.pair(0).manifold); }
-    bool refresh(const BodyRecord& a, const BodyRecord& b) {
-        return refresh_contact(pair(), manifold(), a, b, shapes);
+    bool refresh(const BodyRecord& a, const BodyRecord& b, bool spread = false) {
+        return refresh_contact(pair(), manifold(), a, b, shapes, spread);
     }
 
     Shape shapes[2];
@@ -347,6 +347,34 @@ TEST_CASE(contact_on_one_edge_is_renewed_sooner) {
     REQUIRE_EQ(test_pair.pair().point_count, 1u);
     REQUIRE(test_pair.refresh(lower, at({0.003, height, 0.0}, upper)));
     REQUIRE(!test_pair.refresh(lower, at({0.008, height, 0.0}, upper)));
+}
+
+TEST_CASE(fast_contact_reaches_the_side_that_lands) {
+    // The upper box stands on one edge, its other edge is 94 mm up, farther than a usual contact
+    // looks, and comes down within the step.
+    const Hull box = make_box({0.5f, 0.5f, 0.5f});
+    constexpr f32 tilt = 0.095f;
+    const f64 height = 0.5 + 0.5 * (std::cos(tilt) + std::sin(tilt)) - 0.001;
+    const BodyRecord lower = at({0.0, 0.0, 0.0});
+    BodyRecord upper = at({0.0, height, 0.0}, test::rotation_about({0.0f, 0.0f, 1.0f}, tilt));
+    const auto count_points = [&](bool spread, u32& raised) {
+        OnePair test_pair(box, box);
+        REQUIRE(!test_pair.refresh(lower, upper, spread));
+        raised = 0;
+        for (u32 i = 0; i < test_pair.pair().point_count; ++i) {
+            raised += test_pair.manifold().points[i].separation > 0.05f ? 1u : 0u;
+        }
+        return test_pair.pair().point_count;
+    };
+    u32 raised = 0;
+    upper.angular_velocity = {0.0f, 0.0f, -7.0f};
+    REQUIRE_EQ(count_points(false, raised), 2u);
+    REQUIRE_EQ(raised, 0u);
+    REQUIRE_EQ(count_points(true, raised), 4u);
+    REQUIRE_EQ(raised, 2u);
+    // A slow pair does not pay for it.
+    upper.angular_velocity = {};
+    REQUIRE_EQ(count_points(true, raised), 2u);
 }
 
 TEST_CASE(contact_uses_shape_offsets) {

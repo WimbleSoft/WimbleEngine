@@ -29,7 +29,8 @@ class SceneWorld {
 public:
     // For a scene that cannot be built, writes the reason to stderr and returns false. Called once, from a worker of
     // jobs.
-    [[nodiscard]] bool init(const SceneData& scene, wimble::JobSystem& jobs, wimble::u32 substeps);
+    [[nodiscard]] bool init(const SceneData& scene, wimble::JobSystem& jobs, wimble::u32 substeps,
+                            bool spread_fast_contacts = false);
 
     [[nodiscard]] wimble::physics::World& world() { return world_; }
     // Adds the current places of all bodies as the frame with number step.

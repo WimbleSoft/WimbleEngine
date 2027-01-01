@@ -36,6 +36,13 @@
 #define WIMBLE_FLATTEN [[msvc::flatten]]
 #endif
 
+// For rarely taken code that would make a hot loop longer.
+#if defined(__clang__)
+#define WIMBLE_NOINLINE [[gnu::noinline]]
+#else
+#define WIMBLE_NOINLINE [[msvc::noinline]]
+#endif
+
 #if defined(__SANITIZE_ADDRESS__)
 #define WIMBLE_ASAN
 #elif defined(__has_feature)

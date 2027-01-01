@@ -45,11 +45,11 @@ u32 parse_count(const char* text, u32 limit) {
 
 // One round. If record is not null the positions are added to it at the end of each step, and the times of that round
 // must not be used.
-bool run_round(const samples::physics::SceneData& scene, JobSystem& jobs, u32 substeps, bool paced,
+bool run_round(const samples::physics::SceneData& scene, JobSystem& jobs, u32 substeps, bool spread, bool paced,
                std::vector<u64>& step_ns, u64 (&part_ns)[part_count], samples::physics::RecordData* record,
                u64& hash) {
     samples::physics::SceneWorld scene_world;
-    if (!scene_world.init(scene, jobs, substeps)) {
+    if (!scene_world.init(scene, jobs, substeps, spread)) {
         return false;
     }
     physics::World& world = scene_world.world();
@@ -107,6 +107,7 @@ int run_physics(int argc, char** argv) {
     u32 threads = 0;
     u32 substeps = 0;
     bool paced = false;
+    bool spread = false;
     bool known = argc % 2 == 0;
     for (int i = 0; known && i < argc; i += 2) {
         const std::string_view name = argv[i];
@@ -119,6 +120,9 @@ int run_physics(int argc, char** argv) {
             threads = parse_count(value, JobSystem::max_workers);
         } else if (name == "--substeps") {
             substeps = parse_count(value, 8);
+        } else if (name == "--spread") {
+            spread = std::string_view(value) == "1";
+            known = spread;
         } else if (name == "--pace") {
             paced = std::string_view(value) == "60";
             known = paced;
@@ -129,7 +133,7 @@ int run_physics(int argc, char** argv) {
     if (!known || threads == 0 || substeps == 0 || substeps % 2 != 0 || scene_path == nullptr ||
         record_path == nullptr) {
         log_error("usage: wimble_bench --physics-run --scene <file> --threads T --substeps 2|4|6|8 --out <record> "
-                  "[--pace 60]");
+                  "[--spread 1] [--pace 60]");
         return 2;
     }
 
@@ -153,7 +157,7 @@ int run_physics(int argc, char** argv) {
     u64 part_ns[rounds + 1][part_count] = {};
     for (u32 round = 0; round < rounds; ++round) {
         measured[round].reserve(steps);
-        if (!run_round(scene, jobs, substeps, paced, measured[round], part_ns[round], nullptr, hashes[round])) {
+        if (!run_round(scene, jobs, substeps, spread, paced, measured[round], part_ns[round], nullptr, hashes[round])) {
             return 1;
         }
     }
@@ -161,7 +165,7 @@ int run_physics(int argc, char** argv) {
     record.poses.reserve(static_cast<usize>(steps) * scene.bodies.size());
     std::vector<u64> unused_ns;
     u64 recorded_hash = 0;
-    if (!run_round(scene, jobs, substeps, false, unused_ns, part_ns[rounds], &record, recorded_hash)) {
+    if (!run_round(scene, jobs, substeps, spread, false, unused_ns, part_ns[rounds], &record, recorded_hash)) {
         return 1;
     }
     for (const u64 hash : hashes) {
@@ -191,8 +195,8 @@ int run_physics(int argc, char** argv) {
 
     record.header.content_id = scene.header.content_id;
     std::snprintf(record.header.engine, sizeof(record.header.engine), "wimble");
-    std::snprintf(record.header.settings, sizeof(record.header.settings), "substeps=%u preset=%s", substeps,
-                  WIMBLE_PRESET_NAME);
+    std::snprintf(record.header.settings, sizeof(record.header.settings), "substeps=%u%s preset=%s", substeps,
+                  spread ? " spread" : "", WIMBLE_PRESET_NAME);
     record.header.body_count = static_cast<u32>(scene.bodies.size());
     record.header.thread_count = threads;
     record.header.rounds = rounds;
