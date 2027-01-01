@@ -1,6 +1,6 @@
 # Physics efficiency: processor first, then debris on the graphics card
 
-Design, 1 January 2027. Builds on `2026-12-28-physics-engine-design.md` (part 1, merged). Waiting for Fatih's approval.
+Design, 1 January 2027. Builds on `2026-12-28-physics-engine-design.md` (part 1, merged). Approved by Fatih on 1 January 2027.
 
 ## Intent
 
