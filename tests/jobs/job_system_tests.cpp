@@ -900,6 +900,46 @@ TEST_CASE(jobs_run_on_group_calls_once_per_worker) {
     }
 }
 
+TEST_CASE(jobs_group_calls_raise_the_priority) {
+    const i32 usual = platform::current_thread_priority();
+    REQUIRE(platform::urgent_thread_priority() > usual);
+    for (const bool urgent : {true, false}) {
+        const i32 inside = urgent ? platform::urgent_thread_priority() : usual;
+        test::JobScope jobs(JobSystemDesc{.urgent_group_calls = urgent});
+        for (u32 round = 0; round < 500 / test::slow_divisor; ++round) {
+            std::atomic<u32> wrong_inside{0};
+            for (u32 group = 0; group < jobs->group_count(); ++group) {
+                if (jobs->group_worker_count(group) == 0) {
+                    continue;
+                }
+                jobs->run_on_group(group, [&](u32) {
+                    wrong_inside.fetch_add(platform::current_thread_priority() == inside ? 0 : 1,
+                                           std::memory_order_relaxed);
+                });
+                REQUIRE_EQ(platform::current_thread_priority(), usual);
+            }
+            REQUIRE_EQ(wrong_inside.load(), 0u);
+
+            // The next job of another kind, bound or not, must not keep it.
+            std::atomic<u32> wrong_outside{0};
+            std::atomic<u32>* const wrong = &wrong_outside;
+            const auto check = [wrong, usual](u32) {
+                wrong->fetch_add(platform::current_thread_priority() == usual ? 0 : 1, std::memory_order_relaxed);
+            };
+            JobCounter counter;
+            for (u32 i = 0; i < 64; ++i) {
+                jobs->submit_bound(jobs->largest_group(), &counter, check);
+                jobs->submit(&counter, check);
+            }
+            jobs->wait(counter);
+            jobs->parallel_for(256, 1, [&](usize, usize, u32 worker) { check(worker); });
+            REQUIRE_EQ(wrong_outside.load(), 0u);
+            test::progress();
+        }
+    }
+    REQUIRE_EQ(platform::current_thread_priority(), usual);
+}
+
 // A chain that hops between the groups while the system shuts down. None may be lost.
 TEST_CASE(jobs_shutdown_finishes_bound_jobs) {
     struct Chain {

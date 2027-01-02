@@ -17,6 +17,7 @@ struct JobSystemDesc {
     u32 queue_capacity = 4096; // per worker, a power of two
     u64 spin_ns = 20'000; // a worker that finds no job spins this long before sleeping
     bool pin_workers = true;
+    bool urgent_group_calls = true; // see run_on_group
 };
 
 // The total since setup.
@@ -81,11 +82,15 @@ public:
     // job runs on the submitting thread.
     template <class F>
     void submit_bound(u32 group, JobCounter* counter, const F& function) {
-        submit_bound_job(group, make_job(counter, function));
+        submit_bound_job(group, make_job(counter, function), false);
     }
 
     // Calls function(u32 worker) once for every worker the group has, usually one call on each. Returns when all are
     // done. The workers wake each other, so the caller pays for only a few wake calls.
+    //
+    // For work whose workers wait for each other: if another program stops one of them, all of them stand still. So the
+    // thread priority of the workers is raised for the call. The caller's goes back at the end, that of the others when
+    // they take a job of another kind. function must be short, a few milliseconds per frame.
     template <class F>
     void run_on_group(u32 group, const F& function) {
         run_group(group, [](const void* context, usize, usize, u32 worker) {
@@ -126,6 +131,7 @@ public:
 private:
     struct Worker;
     struct RangeSet;
+    struct BoundJob;
     struct Group;
     struct GroupCall;
     using RangeFunction = void (*)(const void* context, usize begin, usize end, u32 worker);
@@ -159,8 +165,9 @@ private:
     [[nodiscard]] StealResult search(Worker& worker, Job& job);
     [[nodiscard]] bool next_job(Worker& worker, JobCounter* counter, Job& job);
     [[nodiscard]] SleepResult sleep(Worker& worker, JobCounter* counter, Job& job);
-    void submit_bound_job(u32 group, const Job& job);
-    [[nodiscard]] StealResult take_bound(Group& group, Job& job);
+    void submit_bound_job(u32 group, const Job& job, bool group_call);
+    static void set_urgent(Worker& worker, bool urgent);
+    [[nodiscard]] StealResult take_bound(Group& group, Job& job, bool& group_call);
     [[nodiscard]] bool leave_group(Group& group);
     void run_group(u32 group, RangeFunction function, const void* context);
     void spread_call(GroupCall* call, u32 first, u32 last, u32 worker);
@@ -175,6 +182,7 @@ private:
     u32 group_count_ = 0;
     u32 largest_group_ = 0;
     u64 spin_ns_ = 0;
+    bool urgent_group_calls_ = true;
     u64 caller_mask_ = 0; // worker 0's mask before it was pinned
     Arena storage_;
 

@@ -44,6 +44,12 @@ void thread_join(Thread& thread);
 // dropped. If no bit remains, or an existing processor outside the process mask is requested, returns 0 and the mask
 // does not change.
 [[nodiscard]] u64 set_current_thread_affinity(u64 logical_mask);
+// The priority the calling thread has now. The number only has a meaning for set_current_thread_priority.
+[[nodiscard]] i32 current_thread_priority();
+void set_current_thread_priority(i32 priority);
+// Above everything a program normally runs: while it lasts the other programs get no time on that core. Only for work
+// that is over in a few milliseconds.
+[[nodiscard]] i32 urgent_thread_priority();
 
 // --- Waiting and waking ---
 

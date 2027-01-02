@@ -176,6 +176,28 @@ Keeping the workers awake all the time would cost seven cores. In a game the sam
 | Slower than a passing rival at 60 steps per second | in no scene | in none: met |
 | 4 cores instead of 7 | at most 1.75 times slower | 1.33 to 1.47, measured on 1 January: met |
 | The whole computer against one core group | never slower | 3% to 8% faster: met |
-| A crowd of 100,000 on the other core group | at most 10% slower | S1 +16%, S2 +9%, S3 +10%, S4 +12%, measured on 1 January: **not met** |
+| A crowd of 100,000 on the other core group | at most 10% slower | S1 +6 to 8%, S2 +3%, S3 +5%, S4 +9%, with section 17: met |
 
-The crowd row is the median of five turns. Two copies of the crowd program ran almost without a pause on the other group, which is more load than the goal asks for.
+The crowd row is from section 17. On 1 January it was +16, +9, +10 and +12%, measured with two copies of the crowd program.
+
+## 17. Priority for the physics workers: kept
+
+Why physics got slower next to the crowd. A load without any memory traffic on the other core group slowed the step as much as one that reads memory all the time, so memory is not the main cause. The other programs of the computer are: while the other group is free Windows puts them there, and when the crowd fills it they come to the cores of physics. A step makes its workers wait for each other about a hundred times, so when one of them is stopped all of them stand still.
+
+`run_on_group` now raises the thread priority of the workers for the call (`THREAD_PRIORITY_TIME_CRITICAL`). Other programs get no time on those cores while a step runs, 0.1 to 0.6 ms in these scenes, and get it back right after. The caller's priority returns at the end, a worker's when it takes another kind of job, so steps back to back make no system calls in the workers. Lowering it at once in every worker was tried first and did not help enough: a worker stopped just before it reports that it is done still holds up the caller. `THREAD_PRIORITY_HIGHEST` was tried too and helped less (S1 +22% against +17%, S4 +21% against +13%, in the same session). `JobSystemDesc::urgent_group_calls` turns it off.
+
+14 threads, one crowd of 100,000 agents without a pause on the other core group, sum of the parts of the step, median of three turns unless noted. 2 January, while other programs used 12 to 19% of the computer:
+
+| | Before, with crowd | Now, with crowd | Now, without crowd against before |
+|---|---|---|---|
+| S1 | +14.2% | +7.8% | +0.9% |
+| S2 | +10.3% | +3.3% | -1.3% |
+| S3 | +14.9% | +5.4% | -0.5% |
+| S4 | +14.7% | +8.7% | -0.7% |
+| S1, nine turns, earlier | +14.6% | +5.8% | -0.4% |
+| S1, 60 steps per second, one turn | +13.2% | +4.6% | +1.3% |
+| S4, 60 steps per second, one turn | +5.7% | -6.3% | -0.7% |
+
+The busier the computer, the larger the gain: with more programs running the same old version lost 34 to 56%, and an early version of this change, measured in a later session, 10 to 18%. What is left is probably the clock, which falls when all cores work. That was not separated from the other causes.
+
+The rivals were measured without raised priority. On cores that nobody else wants it changes at most about 1%, so the comparison holds.

@@ -114,6 +114,20 @@ u64 set_current_thread_affinity(u64 logical_mask) {
     return SetThreadAffinityMask(GetCurrentThread(), logical_mask);
 }
 
+i32 current_thread_priority() {
+    return GetThreadPriority(GetCurrentThread());
+}
+
+void set_current_thread_priority(i32 priority) {
+    // A refusal is not an error: the work is the same, only slower on a busy computer.
+    (void)SetThreadPriority(GetCurrentThread(), priority);
+}
+
+i32 urgent_thread_priority() {
+    // The next one down, THREAD_PRIORITY_HIGHEST, was measured and helps less.
+    return THREAD_PRIORITY_TIME_CRITICAL;
+}
+
 void wait_on_address(std::atomic<u32>& address, u32 expected) {
     WaitOnAddress(&address, &expected, sizeof(expected), INFINITE);
 }
